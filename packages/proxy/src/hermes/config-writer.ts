@@ -188,44 +188,55 @@ export function formatHermesConfigSetCommands(env: Record<string, string>, profi
 }
 
 /**
- * The assignments in a dotenv file, last one winning: `KEY=value`,
- * `export KEY=value`, `KEY = value`, with one pair of surrounding quotes
- * removed. `null` when the file cannot be read.
+ * The `hermes config get` invocation that prints one stored setting. `--raw`
+ * because Hermes masks key-shaped values otherwise. aquaman asks Hermes for
+ * the settings it manages, one name at a time, and does not read the
+ * profile's `.env`: the file holds the person's other keys.
  */
-export function readEnvAssignments(filePath: string): Record<string, string> | null {
-  let content: string;
-  try {
-    content = fs.readFileSync(filePath, 'utf-8');
-  } catch {
-    return null;
-  }
-  const out: Record<string, string> = {};
-  for (const line of content.split(/\r?\n/)) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
-    if (!m) continue;
-    let value = m[2];
-    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value[value.length - 1] === value[0]) {
-      value = value.slice(1, -1);
-    }
-    out[m[1]] = value;
-  }
-  return out;
+export function hermesConfigGetArgs(key: string, profile?: string): string[] {
+  return [...hermesProfileArgs(profile), 'config', 'get', key, '--raw'];
 }
 
-/** Which of the settings in `expected` the dotenv file lacks, and which it holds with another value. */
+/** What Hermes said about one setting. `unknown`: it did not answer the question. */
+export type HermesStoredValue =
+  | { state: 'set'; value: string }
+  | { state: 'unset' }
+  | { state: 'unknown'; detail: string };
+
+/**
+ * Read one run of `hermes config get <KEY> --raw`: the value is the last line
+ * of stdout on exit 0, and "Config key not set" with a failing exit means the
+ * setting is not stored. Anything else (no Hermes program, a Hermes without
+ * the command, a timeout) is `unknown`, never "not stored".
+ */
+export function parseHermesConfigGet(r: { code: number | null; stdout: string; stderr: string }): HermesStoredValue {
+  if (r.code === 0) {
+    const out = r.stdout.replace(/\r?\n$/, '');
+    return { state: 'set', value: out.split(/\r?\n/).pop() ?? '' };
+  }
+  if (r.code !== null && /Config key not set/.test(`${r.stderr}\n${r.stdout}`)) return { state: 'unset' };
+  const said = (r.stderr || r.stdout).trim().split('\n').slice(-2).join(' ').slice(0, 300);
+  return { state: 'unknown', detail: said || (r.code === null ? 'could not be run' : `exit ${r.code}`) };
+}
+
+/**
+ * Which of the settings in `expected` Hermes does not have, which it holds
+ * with another value, and which it could not be asked about.
+ */
 export function hermesEnvWiring(
-  filePath: string,
+  stored: Record<string, HermesStoredValue>,
   expected: Record<string, string>,
-): { readable: boolean; missing: string[]; differing: string[] } {
-  const have = readEnvAssignments(filePath);
-  if (have === null) return { readable: false, missing: Object.keys(expected), differing: [] };
+): { missing: string[]; differing: string[]; unknown: string[] } {
   const missing: string[] = [];
   const differing: string[] = [];
+  const unknown: string[] = [];
   for (const [k, v] of Object.entries(expected)) {
-    if (!(k in have)) missing.push(k);
-    else if (have[k] !== v) differing.push(k);
+    const have = stored[k];
+    if (!have || have.state === 'unknown') unknown.push(k);
+    else if (have.state === 'unset') missing.push(k);
+    else if (have.value !== v) differing.push(k);
   }
-  return { readable: true, missing, differing };
+  return { missing, differing, unknown };
 }
 
 /**
@@ -242,17 +253,16 @@ export function hermesEnvOpenToOthers(filePath: string): boolean {
 }
 
 /**
- * Provider key variables in the dotenv file that hold something other than an
- * aquaman placeholder. `hermes config set` replaces the line, so a real key
- * there would be gone from the file: setup stops and says so unless told to
+ * Provider key settings that hold something other than an aquaman
+ * placeholder. `hermes config set` replaces the line, so a real key there
+ * would be gone from the file: setup stops and says so unless told to
  * replace it.
  */
-export function hermesRealKeysInEnv(filePath: string, env: Record<string, string>): string[] {
-  const have = readEnvAssignments(filePath) ?? {};
+export function hermesRealKeysInEnv(stored: Record<string, HermesStoredValue>, env: Record<string, string>): string[] {
   return Object.keys(env).filter((k) => {
     if (!k.endsWith('_API_KEY')) return false;
-    const current = have[k];
-    return typeof current === 'string' && current !== '' && !isAquamanPlaceholder(current);
+    const have = stored[k];
+    return have?.state === 'set' && have.value !== '' && !isAquamanPlaceholder(have.value);
   });
 }
 

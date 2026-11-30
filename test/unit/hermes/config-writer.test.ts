@@ -15,7 +15,9 @@ import {
   isHermesProfileName,
   hermesConfigSetArgs,
   formatHermesConfigSetCommands,
-  readEnvAssignments,
+  hermesConfigGetArgs,
+  parseHermesConfigGet,
+  type HermesStoredValue,
   hermesEnvWiring,
   hermesRealKeysInEnv,
   hermesEnvOpenToOthers,
@@ -136,42 +138,59 @@ describe('storing the settings through `hermes config set`', () => {
     expect(isHermesProfileName(name)).toBe(ok);
   });
 
-  it('reads assignments as Hermes writes them and as people write them', () => {
-    fs.writeFileSync(file(), [
-      '# a comment', '', 'PLAIN=value', 'export EXPORTED=1', '  INDENTED = spaced  ',
-      'QUOTED="has # and space"', "SINGLE='x'", 'EMPTY=', 'not an assignment', 'TWICE=first', 'TWICE=second',
-      'URL=http://127.0.0.1:8585/openai/v1', '9BAD=x',
-    ].join('\r\n'));
-    expect(readEnvAssignments(file())).toEqual({
-      PLAIN: 'value', EXPORTED: '1', INDENTED: 'spaced', QUOTED: 'has # and space', SINGLE: 'x',
-      EMPTY: '', TWICE: 'second', URL: 'http://127.0.0.1:8585/openai/v1',
-    });
-    expect(readEnvAssignments(path.join(dir, 'absent'))).toBeNull();
+  const set = (value: string): HermesStoredValue => ({ state: 'set', value });
+  const storedAs = (values: Record<string, string>): Record<string, HermesStoredValue> =>
+    Object.fromEntries(Object.keys(env).map((k) => [k, k in values ? set(values[k]) : { state: 'unset' as const }]));
+
+  it('asks Hermes for one setting by name, unmasked, for the profile named', () => {
+    expect(hermesConfigGetArgs('ANTHROPIC_BASE_URL')).toEqual(['config', 'get', 'ANTHROPIC_BASE_URL', '--raw']);
+    expect(hermesConfigGetArgs('OPENAI_API_KEY', 'work')).toEqual(['-p', 'work', 'config', 'get', 'OPENAI_API_KEY', '--raw']);
   });
 
-  it('says which settings a file lacks and which it holds with another value', () => {
-    expect(hermesEnvWiring(file(), env)).toEqual({ readable: false, missing: Object.keys(env), differing: [] });
-    fs.writeFileSync(file(), Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
-    expect(hermesEnvWiring(file(), env)).toEqual({ readable: true, missing: [], differing: [] });
-    fs.writeFileSync(file(), 'ANTHROPIC_BASE_URL=https://gateway.example.com\nAQUAMAN_LOOPBACK_URL=http://127.0.0.1:8585\n');
-    expect(hermesEnvWiring(file(), env)).toEqual({
-      readable: true,
+  it.each<[string, { code: number | null; stdout: string; stderr: string }, HermesStoredValue]>([
+    ['a value', { code: 0, stdout: 'http://127.0.0.1:8585/anthropic\n', stderr: '' }, set('http://127.0.0.1:8585/anthropic')],
+    ['a value after other lines', { code: 0, stdout: 'notice\nvalue\n', stderr: '' }, set('value')],
+    ['an empty value', { code: 0, stdout: '\n', stderr: '' }, set('')],
+    ['a value with CRLF', { code: 0, stdout: 'value\r\n', stderr: '' }, set('value')],
+    ['a value with a notice on stderr', { code: 0, stdout: 'v\n', stderr: 'not a recognized config key' }, set('v')],
+    ['not set', { code: 1, stdout: '', stderr: 'Config key not set: OPENAI_API_KEY\n' }, { state: 'unset' }],
+    ['no such command', { code: 2, stdout: '', stderr: "usage: hermes\nhermes: error: unrecognized arguments: --raw\n" },
+      { state: 'unknown', detail: 'usage: hermes hermes: error: unrecognized arguments: --raw' }],
+    ['a failure that says nothing', { code: 1, stdout: '', stderr: '' }, { state: 'unknown', detail: 'exit 1' }],
+    ['a program that could not be run', { code: null, stdout: '', stderr: '' }, { state: 'unknown', detail: 'could not be run' }],
+    ['a timeout that mentions the phrase', { code: null, stdout: '', stderr: 'Config key not set? timed out after 30s' },
+      { state: 'unknown', detail: 'Config key not set? timed out after 30s' }],
+  ])('reads what Hermes answered: %s', (_name, result, expected) => {
+    expect(parseHermesConfigGet(result)).toEqual(expected);
+  });
+
+  it('says which settings Hermes lacks, which it holds with another value, and which it did not answer for', () => {
+    expect(hermesEnvWiring(storedAs({}), env)).toEqual({ missing: Object.keys(env), differing: [], unknown: [] });
+    expect(hermesEnvWiring(storedAs(env), env)).toEqual({ missing: [], differing: [], unknown: [] });
+    expect(hermesEnvWiring(storedAs({
+      ANTHROPIC_BASE_URL: 'https://gateway.example.com', AQUAMAN_LOOPBACK_URL: 'http://127.0.0.1:8585',
+    }), env)).toEqual({
       missing: ['AQUAMAN_LOOPBACK_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY'],
       differing: ['ANTHROPIC_BASE_URL'],
+      unknown: [],
+    });
+    // No answer is never read as "not stored" or as "stored".
+    const { OPENAI_API_KEY: _dropped, ...partial } = storedAs(env);
+    expect(hermesEnvWiring({ ...partial, ANTHROPIC_API_KEY: { state: 'unknown', detail: 'x' } }, env)).toEqual({
+      missing: [], differing: [], unknown: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'],
     });
   });
 
   it('finds a provider key that is not an aquaman placeholder, and only that', () => {
-    expect(hermesRealKeysInEnv(file(), env)).toEqual([]);
-    fs.writeFileSync(file(), [
-      'ANTHROPIC_API_KEY=sk-ant-' + 'a'.repeat(20),
-      'OPENAI_API_KEY=aqm_lb_an_older_token',
-      'AQUAMAN_LOOPBACK_TOKEN=something-else',
-      'ANTHROPIC_BASE_URL=https://gateway.example.com',
-    ].join('\n'));
-    expect(hermesRealKeysInEnv(file(), env)).toEqual(['ANTHROPIC_API_KEY']);
-    fs.writeFileSync(file(), 'ANTHROPIC_API_KEY=\nOPENAI_API_KEY=aquaman-proxy-managed\n');
-    expect(hermesRealKeysInEnv(file(), env)).toEqual([]);
+    expect(hermesRealKeysInEnv(storedAs({}), env)).toEqual([]);
+    expect(hermesRealKeysInEnv(storedAs({
+      ANTHROPIC_API_KEY: 'sk-ant-' + 'a'.repeat(20),
+      OPENAI_API_KEY: 'aqm_lb_an_older_token',
+      AQUAMAN_LOOPBACK_TOKEN: 'something-else',
+      ANTHROPIC_BASE_URL: 'https://gateway.example.com',
+    }), env)).toEqual(['ANTHROPIC_API_KEY']);
+    expect(hermesRealKeysInEnv(storedAs({ ANTHROPIC_API_KEY: '', OPENAI_API_KEY: 'aquaman-proxy-managed' }), env)).toEqual([]);
+    expect(hermesRealKeysInEnv({ ANTHROPIC_API_KEY: { state: 'unknown', detail: 'x' } }, env)).toEqual([]);
   });
 
   it('says when the file can be read by others', () => {

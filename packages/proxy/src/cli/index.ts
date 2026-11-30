@@ -54,7 +54,7 @@ import {
   type ChannelSkipReason
 } from '../openclaw/channel-routing.js';
 import { createHermesIntegration, detectHermes, type HermesIntegration, type HermesApplyResult } from '../hermes/integration.js';
-import { managedScopeShadowedKeys, hermesManagedEnvPath, HERMES_SUPPORTED_SERVICES, hermesSecretSourceRefs, hermesEnvWiring, hermesEnvOpenToOthers, isHermesProfileName, HERMES_CONFIG_SET_ENV_MIN } from '../hermes/config-writer.js';
+import { managedScopeShadowedKeys, hermesManagedEnvPath, HERMES_SUPPORTED_SERVICES, hermesSecretSourceRefs, hermesEnvWiring, hermesEnvOpenToOthers, hermesConfigGetArgs, hermesConfigSetWritesEnv, isHermesProfileName, HERMES_CONFIG_SET_ENV_MIN } from '../hermes/config-writer.js';
 import { createBrokerScope, parseAquamanRef, formatAquamanRef, defaultProjectsPath, isReservedService, RESERVED_SERVICE_REASON, type BrokerScope } from '../broker-scope.js';
 import { startAuditAnchor } from '../audit-anchor.js';
 import { auditVerifyCommand, auditAcceptCommand } from './audit-commands.js';
@@ -1432,7 +1432,7 @@ function reportHermesApply(result: HermesApplyResult, profile: string | undefine
       }
       return 0;
     case 'refused':
-      console.log(`✗ ${result.envPath} holds a key in ${result.realKeys.join(', ')}, and \`hermes config set\` would replace it.`);
+      console.log(`✗ Hermes holds a key in ${result.realKeys.join(', ')} (${result.envPath}), and \`hermes config set\` would replace it.`);
       console.log('  Nothing was stored in Hermes. Put the key in the vault first:');
       for (const name of result.realKeys) {
         const svc = name.replace(/_API_KEY$/, '').toLowerCase();
@@ -1449,15 +1449,30 @@ function reportHermesApply(result: HermesApplyResult, profile: string | undefine
   }
 }
 
-/** Whether the profile's `.env` holds the settings that point Hermes at the proxy. */
+/**
+ * Whether Hermes holds the settings that point it at the proxy, by asking it
+ * for each one. `unknown` names the settings Hermes did not answer for.
+ */
 async function hermesWiringOf(
   integration: HermesIntegration,
   profile: string | undefined,
-): Promise<{ envPath: string; readable: boolean; exists: boolean; absent: string[] }> {
-  const envPath = await integration.resolveEnvPath(profile);
-  const exists = fs.existsSync(envPath);
-  const wiring = hermesEnvWiring(envPath, integration.configureHermes());
-  return { envPath, exists, readable: wiring.readable, absent: [...wiring.missing, ...wiring.differing] };
+): Promise<{ envPath: string; installed: boolean; version?: string; absent: string[]; unknown: string[]; unknownDetail?: string }> {
+  const expected = integration.configureHermes();
+  const [envPath, stored, info] = await Promise.all([
+    integration.resolveEnvPath(profile),
+    integration.storedSettings(Object.keys(expected), profile),
+    integration.detect(),
+  ]);
+  const wiring = hermesEnvWiring(stored, expected);
+  const first = stored[wiring.unknown[0]];
+  let unknownDetail = first?.state === 'unknown' ? first.detail : undefined;
+  for (const v of new Set(Object.values(expected))) {
+    if (v && unknownDetail) unknownDetail = unknownDetail.split(v).join('[value]');
+  }
+  return {
+    envPath, installed: info.installed, version: info.version,
+    absent: [...wiring.missing, ...wiring.differing], unknown: wiring.unknown, unknownDetail,
+  };
 }
 
 // hermes setup — enable loopback listener, generate token, store the settings in Hermes
@@ -1576,7 +1591,9 @@ hermes
     console.log(`  Wired services:    ${integration.wiredServices().join(', ') || '(none)'}`);
 
     const wiring = await hermesWiringOf(integration, profile);
-    const wiringText = wiring.absent.length === 0 ? aqua('wired')
+    const wiringText = !wiring.installed ? 'not checked: aquaman asks the Hermes CLI, which was not found'
+      : wiring.unknown.length > 0 ? 'not checked: this Hermes did not answer `hermes config get --raw`'
+      : wiring.absent.length === 0 ? aqua('wired')
       : wiring.absent.length === Object.keys(integration.configureHermes()).length ? 'not wired'
       : `incomplete: ${wiring.absent.join(', ')} not set to the proxy`;
     console.log(`  Hermes .env:       ${wiringText}  (${wiring.envPath})`);
@@ -1627,7 +1644,7 @@ hermes
       else fail('Loopback listener not responding — start the daemon: aquaman daemon');
     }
 
-    // 3. The profile's .env holds the settings that point Hermes at the proxy
+    // 3. Hermes holds the settings that point it at the proxy
     const integration = createHermesIntegration({
       port: lb?.port || DEFAULT_LOOPBACK_PORT,
       token: lb?.token || '',
@@ -1638,8 +1655,14 @@ hermes
     {
       const wiring = await hermesWiringOf(integration, profile);
       const fix = hermesCommand('setup', profile);
-      if (wiring.exists && !wiring.readable) {
-        fail(`Could not read ${wiring.envPath}`);
+      const ask = `hermes ${hermesConfigGetArgs(wiring.unknown[0] ?? 'ANTHROPIC_BASE_URL', profile).join(' ')}`;
+      if (!wiring.installed) {
+        fail('Hermes CLI not found on PATH, so its settings could not be checked (aquaman asks Hermes for them and does not read its .env)');
+      } else if (wiring.unknown.length > 0 && !hermesConfigSetWritesEnv(wiring.version)) {
+        console.log(`  • Hermes ${wiring.version ?? '(version not recognised)'} cannot be asked for its settings (\`${ask}\`: ${wiring.unknownDetail}), so they were not checked.`);
+        console.log(`    Compare ${wiring.envPath} with the lines that ${hermesCommand('configure', profile)} prints.`);
+      } else if (wiring.unknown.length > 0) {
+        fail(`Hermes did not answer \`${ask}\` (${wiring.unknownDetail}), so its settings could not be checked`);
       } else if (wiring.absent.length === 0) {
         pass(`Hermes .env points at the proxy (${wiring.envPath})`);
         if (hermesEnvOpenToOthers(wiring.envPath)) {

@@ -39,13 +39,16 @@ OPENAI_API_KEY=aqm_lb_...
 
 If the file already holds a real key in `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, setup stops before it changes anything in Hermes, because `hermes config set` would replace that line. Put the key in the vault (`aquaman credentials add openai api_key`), then run `aquaman hermes setup --replace-keys`.
 
+aquaman does not read the `.env` either, since the file holds your other keys too. To see what is stored it asks Hermes, one name at a time and only for the six settings above: `hermes config get <NAME> --raw`. That is how setup finds a real key before replacing it, how it checks afterwards that each setting arrived, and how `aquaman hermes status` and `aquaman hermes doctor` decide whether Hermes points at the proxy. The one thing looked at in the file itself is its permissions.
+
 ## Profiles and Hermes versions
 
 - **A named profile:** `aquaman hermes setup --profile <name>` runs `hermes -p <name> config set ...`, so the settings land in that profile's `.env`. Without the flag they go to the profile Hermes itself selects: the default one, or the one made active with `hermes profile use`. `status`, `doctor` and `configure` take the same flag. Set up each profile that should use the proxy.
 - **Hermes 0.21.4 or later** is needed for setup to store the settings. An earlier Hermes puts the base URLs in `config.yaml` instead of `.env` when asked through `hermes config set`, so setup runs nothing there and tells you to add the lines that `aquaman hermes configure` prints to the `.env` yourself.
-- **Without Hermes installed** setup turns the listener on and stores nothing in Hermes. Run it again once Hermes is there.
+- **Without Hermes installed** setup turns the listener on and stores nothing in Hermes. Run it again once Hermes is there. `status` and `doctor` report the Hermes settings as not checked, because Hermes is the one they ask.
+- **On a Hermes before 0.21.4** `status` and `doctor` also report them as not checked: `hermes config get` has no `--raw` there (run on 0.19.0). Compare the `.env` with the lines `aquaman hermes configure` prints.
 - **File permissions:** Hermes creates its `.env` readable by you only and keeps the permissions of one that already exists. If other users of the machine can read it, setup says so and `aquaman hermes doctor` fails until you run `chmod 600` on it.
-- **What was run:** setup against Hermes 0.23.1 (the settings stored in the default and in a named profile and read back from the file, a real key left alone) and against Hermes 0.19.0 (nothing run). CI repeats both on every change.
+- **What was run:** setup against Hermes 0.23.1 and 0.23.4 (the settings stored in the default and in a named profile and asked for again through `hermes config get`, a real key left alone, a key that is only exported in the shell not taken for a stored one, another key in the file kept and not shown) and against Hermes 0.19.0 (nothing run). CI repeats the 0.23.1 and 0.19.0 runs on every change.
 
 ## On Linux
 

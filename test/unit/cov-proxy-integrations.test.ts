@@ -24,7 +24,6 @@ import {
   createHermesIntegration,
   detectHermes,
 } from '../../packages/proxy/src/hermes/integration.js';
-import { readEnvAssignments } from '../../packages/proxy/src/hermes/config-writer.js';
 import { installFakeHermes, fakeHermesCalls } from '../helpers/fake-hermes.js';
 
 const svc = (name: string): ServiceConfig => ({ name, upstream: `https://${name}.example.com`, authHeader: 'Authorization', credentialKey: 'api_key' });
@@ -262,13 +261,17 @@ describe('host integrations', () => {
         config: { configMethod: 'dotenv', binaryPath: installFakeHermes(dir, opts) },
       });
 
-      it('runs one `hermes config set` per setting, in order, and reads the file back', async () => {
+      it('runs one `hermes config set` per setting, in order, and asks Hermes for each one afterwards', async () => {
         const integration = withHermes();
         const env = integration.configureHermes();
         const result = await integration.applyConfiguration(env);
         expect(result).toEqual({ status: 'applied', envPath: path.join(hermesHome(), '.env'), set: Object.keys(env) });
         expect(setCalls()).toEqual(Object.entries(env).map(([k, v]) => ['config', 'set', k, v]));
-        expect(readEnvAssignments(path.join(hermesHome(), '.env'))).toEqual(env);
+        expect(fs.readFileSync(path.join(hermesHome(), '.env'), 'utf-8')).toBe(Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(''));
+        const gets = fakeHermesCalls(dir).filter((c) => c[1] === 'get');
+        // The key names before anything is stored, every setting after.
+        expect(gets.map((c) => c[2]).sort()).toEqual([...Object.keys(env), 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'].sort());
+        expect(gets.every((c) => c.length === 4 && c[3] === '--raw')).toBe(true);
         expect(fs.statSync(path.join(hermesHome(), '.env')).mode & 0o777).toBe(0o600);
       });
 
@@ -336,6 +339,35 @@ describe('host integrations', () => {
         expect(fs.readFileSync(path.join(hermesHome(), '.env'), 'utf-8')).not.toContain(real);
       });
 
+      it('does not take a key exported in the calling shell for one Hermes has stored', async () => {
+        const names = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_BASE_URL'];
+        const before = names.map((n) => process.env[n]);
+        process.env['ANTHROPIC_API_KEY'] = 'sk-ant-' + 's'.repeat(24);
+        process.env['OPENAI_API_KEY'] = 'sk-' + 's'.repeat(24);
+        process.env['ANTHROPIC_BASE_URL'] = 'https://gateway.example.com';
+        try {
+          const integration = withHermes();
+          const env = integration.configureHermes();
+          // Nothing is stored, so the stand-in, like Hermes, would answer with the shell's variable.
+          expect(await integration.storedSettings(names)).toEqual({
+            ANTHROPIC_API_KEY: { state: 'unset' }, OPENAI_API_KEY: { state: 'unset' }, ANTHROPIC_BASE_URL: { state: 'unset' },
+          });
+          expect((await integration.applyConfiguration(env)).status).toBe('applied');
+          expect(process.env['ANTHROPIC_API_KEY']).toBe('sk-ant-' + 's'.repeat(24));
+        } finally {
+          names.forEach((n, i) => { if (before[i] === undefined) delete process.env[n]; else process.env[n] = before[i]; });
+        }
+      });
+
+      it('stores nothing when Hermes cannot be asked whether it holds a real key', async () => {
+        const integration = withHermes({ noConfigGet: true });
+        const env = integration.configureHermes();
+        const result = await integration.applyConfiguration(env);
+        expect(result).toMatchObject({ status: 'failed', set: [] });
+        expect((result as { detail: string }).detail).toContain('`hermes config get ANTHROPIC_API_KEY` did not answer');
+        expect(setCalls()).toEqual([]);
+      });
+
       it('stops at the setting Hermes refuses, says which, and repeats no value', async () => {
         const integration = withHermes({ refuseKey: 'ANTHROPIC_API_KEY' });
         const env = integration.configureHermes();
@@ -360,7 +392,8 @@ describe('host integrations', () => {
       it('reports a missing profile as Hermes does', async () => {
         const integration = withHermes();
         const result = await integration.applyConfiguration(integration.configureHermes(), { profile: 'nosuch' });
-        expect(result).toMatchObject({ status: 'failed', key: 'AQUAMAN_LOOPBACK_URL', set: [] });
+        expect(result).toMatchObject({ status: 'failed', set: [] });
+        expect(setCalls()).toEqual([]);
         expect((result as { detail: string }).detail).toContain("Profile 'nosuch' does not exist");
       });
 

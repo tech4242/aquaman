@@ -4,8 +4,9 @@
  * Detects a local Hermes install and wires it to the aquaman loopback
  * listener: provider base URLs and a placeholder key, stored as Hermes
  * environment settings. Hermes owns its `.env`, so the settings are stored by
- * running `hermes config set`, for the profile Hermes selects or the one
- * named, and aquaman never edits the file. Unlike the OpenClaw path there is
+ * running `hermes config set` and looked up with `hermes config get`, for the
+ * profile Hermes selects or the one named, and aquaman neither edits nor reads
+ * the file. Unlike the OpenClaw path there is
  * no in-process plugin doing fetch interception — Hermes is a foreign (Python)
  * host, so the contract is purely: loopback listener on the proxy side +
  * native env vars on the Hermes side. See config-writer.ts for the path/auth
@@ -19,12 +20,15 @@ import {
   formatHermesEnvForDisplay,
   formatHermesConfigSetCommands,
   getHermesEnvPath,
+  hermesConfigGetArgs,
   hermesConfigSetArgs,
   hermesConfigSetWritesEnv,
   hermesEnvWiring,
   hermesProfileArgs,
   hermesRealKeysInEnv,
   hermesWiredServices,
+  parseHermesConfigGet,
+  type HermesStoredValue,
 } from './config-writer.js';
 import type { HermesConfig } from '../core/index.js';
 
@@ -50,13 +54,14 @@ export interface HermesIntegrationOptions {
 /**
  * What became of storing the settings in Hermes.
  *
- * `applied`: every setting is in the profile's `.env`, read back from it.
+ * `applied`: Hermes was asked for every setting afterwards and has each one.
  * `manual`: nothing was run, and `commands` or `lines` is what a person does
  * instead (`not_installed`: no Hermes program; `old_hermes`: its
  * `config set` would put some settings in `config.yaml`).
- * `refused`: nothing was run, because the file holds a real provider key that
+ * `refused`: nothing was stored, because Hermes holds a real provider key that
  * `hermes config set` would replace.
- * `failed`: a Hermes command failed, or a setting did not arrive in the file.
+ * `failed`: a Hermes command failed, Hermes could not be asked what it holds,
+ * or a setting is not there afterwards.
  * Settings before the failing one are stored.
  */
 export type HermesApplyResult =
@@ -70,6 +75,7 @@ function runHermes(
   binaryPath: string,
   args: string[],
   timeoutMs = 30_000,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     let stdout = '';
@@ -81,7 +87,7 @@ function runHermes(
       clearTimeout(timer);
       resolve({ code, stdout, stderr });
     };
-    const proc = spawn(binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
     const timer = setTimeout(() => {
       stderr += `timed out after ${timeoutMs / 1000}s`;
       proc.kill('SIGKILL');
@@ -164,6 +170,22 @@ export class HermesIntegration {
     return this.envPath(profile);
   }
 
+  /**
+   * What Hermes holds for each of `keys`, asked one name at a time with
+   * `hermes [-p <name>] config get <KEY> --raw`. Only names aquaman manages
+   * are ever passed. Hermes answers with the calling shell's variable when
+   * the profile has none stored, so the names are taken out of the
+   * environment the command runs in: the answer is what the profile holds.
+   */
+  async storedSettings(keys: string[], profile?: string): Promise<Record<string, HermesStoredValue>> {
+    const env = { ...process.env };
+    for (const k of keys) delete env[k];
+    const answers = await Promise.all(
+      keys.map((k) => runHermes(this.binary(), hermesConfigGetArgs(k, profile), 30_000, env)),
+    );
+    return Object.fromEntries(keys.map((k, i) => [k, parseHermesConfigGet(answers[i])]));
+  }
+
   /** The `hermes config set` commands that store `env`, for a person to run. */
   commandsForDisplay(env: Record<string, string>, profile?: string): string {
     return formatHermesConfigSetCommands(env, profile);
@@ -171,9 +193,9 @@ export class HermesIntegration {
 
   /**
    * Store `env` as Hermes environment settings by running `hermes config set`
-   * once per setting, then read the profile's `.env` to see that each one is
-   * there. Nothing is run when Hermes is missing, when its `config set` would
-   * store part of the settings elsewhere, or when the file holds a real
+   * once per setting, then ask Hermes for each one to see that it is there.
+   * Nothing is stored when Hermes is missing, when its `config set` would
+   * store part of the settings elsewhere, or when Hermes holds a real
    * provider key that the command would replace (`replaceKeys` allows that).
    * The value of a setting is never part of what is returned.
    */
@@ -189,16 +211,26 @@ export class HermesIntegration {
     if (!hermesConfigSetWritesEnv(info.version)) {
       return { status: 'manual', reason: 'old_hermes', envPath, version: info.version };
     }
-    if (!opts.replaceKeys) {
-      const realKeys = hermesRealKeysInEnv(envPath, env);
-      if (realKeys.length > 0) return { status: 'refused', envPath, realKeys };
-    }
-
     const scrub = (text: string) => {
       let out = text;
       for (const v of new Set(Object.values(env))) out = out.split(v).join('[value]');
       return out.trim().split('\n').slice(-3).join(' ').slice(0, 400);
     };
+    const notAnswered = (stored: Record<string, HermesStoredValue>, keys: string[]): string | undefined => {
+      const key = keys.find((k) => stored[k]?.state === 'unknown');
+      if (!key) return undefined;
+      const have = stored[key];
+      return `\`hermes config get ${key}\` did not answer: ${scrub(have.state === 'unknown' ? have.detail : '')}`;
+    };
+    if (!opts.replaceKeys) {
+      const keyNames = Object.keys(env).filter((k) => k.endsWith('_API_KEY'));
+      const stored = await this.storedSettings(keyNames, opts.profile);
+      const detail = notAnswered(stored, keyNames);
+      if (detail) return { status: 'failed', envPath, set: [], detail };
+      const realKeys = hermesRealKeysInEnv(stored, env);
+      if (realKeys.length > 0) return { status: 'refused', envPath, realKeys };
+    }
+
     const set: string[] = [];
     for (const args of hermesConfigSetArgs(env, opts.profile)) {
       const key = args[args.length - 2];
@@ -210,12 +242,15 @@ export class HermesIntegration {
       set.push(key);
     }
 
-    const wiring = hermesEnvWiring(envPath, env);
+    const stored = await this.storedSettings(Object.keys(env), opts.profile);
+    const detail = notAnswered(stored, Object.keys(env));
+    if (detail) return { status: 'failed', envPath, set, detail };
+    const wiring = hermesEnvWiring(stored, env);
     const absent = [...wiring.missing, ...wiring.differing];
     if (absent.length > 0) {
       return {
         status: 'failed', envPath, set,
-        detail: `Hermes reported success, but ${absent.join(', ')} ${absent.length === 1 ? 'is' : 'are'} not in ${envPath} with the value that was set`,
+        detail: `Hermes reported success, but ${absent.join(', ')} ${absent.length === 1 ? 'is' : 'are'} not stored with the value that was set (${envPath})`,
       };
     }
     return { status: 'applied', envPath, set };
