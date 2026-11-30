@@ -10,6 +10,15 @@ openclaw plugins install clawhub:aquaman-plugin   # OpenClaw users
 pip install -U aquaman-hermes                     # Hermes users
 ```
 
+## 0.22.2
+
+One change, for Hermes users. Update with `npm install -g aquaman-proxy`.
+
+- **aquaman no longer reads the Hermes `.env`.** Since 0.21.1 it has not written the file, but setup, `aquaman hermes status` and `aquaman hermes doctor` still read all of it, your other provider keys included, to see whether the settings were there. They now ask Hermes instead, one name at a time and only for the six settings aquaman manages: `hermes config get <NAME> --raw`. The file's permissions are still checked. Asked for in the review of aquaman's entry in the Hermes plugin catalog.
+- Hermes answers that question with a variable exported in your shell when the profile has none stored. aquaman takes its six names out of the environment it runs Hermes in, so a key that is only in your shell is not taken for one in the file.
+- Without the Hermes CLI, and on a Hermes before 0.21.4 (whose `config get` has no `--raw`), `status` and `doctor` say the Hermes settings were not checked. They used to read the file there.
+- What was run: setup, status and doctor against Hermes 0.23.1 and 0.23.4, and against 0.19.0 (nothing stored, settings reported as not checked).
+
 ## 0.22.1
 
 One change, in the OpenClaw plugin. Update it with `openclaw plugins install clawhub:aquaman-plugin`.

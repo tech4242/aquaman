@@ -78,7 +78,7 @@ pass "a second run changes nothing"
 # doctor exits 1 here: no daemon runs and no credential is stored. Only its line about the file is read.
 doctor="$(aquaman hermes doctor || true)"
 echo "$doctor" | grep -q 'Hermes .env points at the proxy' || fail "doctor does not see the settings: $doctor"
-pass "doctor reads the settings from the file Hermes wrote"
+pass "doctor sees the settings Hermes stored"
 
 # --- named profile -------------------------------------------------------
 hermes profile create work > /dev/null
@@ -106,5 +106,25 @@ has_line "$KEYS_ENV" "ANTHROPIC_API_KEY=a-key-the-person-put-here"
 aquaman hermes setup --profile keys --replace-keys > /dev/null || fail "--replace-keys exited non-zero"
 has_line "$KEYS_ENV" "ANTHROPIC_API_KEY=$TOKEN"
 pass "a real key is left alone until --replace-keys"
+
+# --- a key exported in the shell, none stored ----------------------------
+# Hermes answers `config get` with the shell's variable when the profile has
+# none. That is not a key in the file, so setup must not stop for it.
+hermes profile create shell > /dev/null
+out="$(in_home ANTHROPIC_API_KEY=a-key-from-the-shell AQUAMAN_CONFIG_DIR="$WORK/cfg" AQUAMAN_ENCRYPTION_PASSWORD=e2e-password NO_COLOR=1 node "$CLI" hermes setup --profile shell 2>&1)" \
+  || fail "setup stopped for a key that is only in the shell: $out"
+has_line "$HERMES_HOME_DIR/profiles/shell/.env" "ANTHROPIC_API_KEY=$TOKEN"
+pass "a key exported in the shell is not taken for one in the file"
+
+# --- other keys in the file ----------------------------------------------
+# Lines aquaman does not manage stay as they are, and doctor still sees its own.
+hermes profile create other > /dev/null
+hermes -p other config set GROQ_API_KEY a-key-aquaman-does-not-manage > /dev/null
+aquaman hermes setup --profile other > /dev/null || fail "setup beside another key exited non-zero"
+has_line "$HERMES_HOME_DIR/profiles/other/.env" "GROQ_API_KEY=a-key-aquaman-does-not-manage"
+doctor="$(aquaman hermes doctor --profile other || true)"
+echo "$doctor" | grep -q 'Hermes .env points at the proxy' || fail "doctor does not see the settings: $doctor"
+echo "$doctor" | grep -qF 'a-key-aquaman-does-not-manage' && fail "doctor printed another key"
+pass "another key in the file is kept and never shown"
 
 echo "ALL PASSED"

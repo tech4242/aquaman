@@ -173,7 +173,8 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       fakeHermes(sb);
       const r = await runCli(sb, ['hermes', 'setup', '--profile', 'nosuch']);
       expect(r.code).toBe(1);
-      expect(r.stdout).toContain("✗ `hermes config set AQUAMAN_LOOPBACK_URL` failed: Error: Profile 'nosuch' does not exist.");
+      expect(r.stdout).toContain("✗ `hermes config get ANTHROPIC_API_KEY` did not answer: Error: Profile 'nosuch' does not exist.");
+      expect(setKeys(sb)).toEqual([]);
       expect(r.stdout).toContain('aquaman hermes configure --profile nosuch');
       expect(r.all).not.toContain(TOKEN);
     }, T);
@@ -211,7 +212,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
 
       const refused = await runCli(sb, ['hermes', 'setup']);
       expect(refused.code).toBe(1);
-      expect(refused.stdout).toContain(`✗ ${envFile()} holds a key in ANTHROPIC_API_KEY, and \`hermes config set\` would replace it.`);
+      expect(refused.stdout).toContain(`✗ Hermes holds a key in ANTHROPIC_API_KEY (${envFile()}), and \`hermes config set\` would replace it.`);
       expect(refused.stdout).toContain('aquaman credentials add anthropic api_key');
       expect(refused.stdout).toContain('then run: aquaman hermes setup --replace-keys');
       expect(refused.all).not.toContain(real);
@@ -296,7 +297,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.code).toBe(0);
       expect(r.stdout).toContain('Loopback listener: disabled  (enable with: aquaman hermes setup)');
       expect(r.stdout).toContain('Wired services:    anthropic, openai');
-      expect(r.stdout).toContain(`Hermes .env:       not wired  (${envFile()})`);
+      expect(r.stdout).toContain(`Hermes .env:       not checked: aquaman asks the Hermes CLI, which was not found  (${envFile()})`);
       expect(r.stdout).toContain('Hermes CLI:        not found');
       expect(r.stdout).not.toContain('Listener:');
       expect(r.stdout).not.toContain('Managed scope');
@@ -315,7 +316,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       const srv = await healthServer();
       try {
         sb.writeConfig(baseConfig(sb, loopback(srv.port)));
-        fakeHermes(sb, '0.19.0');
+        fakeHermes(sb);
         fs.mkdirSync(sb.hermesHome, { recursive: true });
         // A file from an aquaman that wrote its own block: the settings in it still count.
         fs.writeFileSync(envFile(), [
@@ -334,7 +335,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
         expect(r.stdout).toContain('Token:             aqm_lb_…cdef');
         expect(r.stdout).toContain(`Hermes .env:       wired  (${envFile()})`);
         expect(r.stdout).toContain(`Managed scope:     ⚠ ${path.join(sb.managedDir, '.env')} pins ANTHROPIC_API_KEY — proxy bypassed for these keys`);
-        expect(r.stdout).toContain('Hermes CLI:        v0.19.0');
+        expect(r.stdout).toContain('Hermes CLI:        v0.23.1');
         expect(r.stdout).toContain('Listener:          responding');
         expect(r.stdout).not.toContain(TOKEN);
       } finally {
@@ -349,7 +350,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       const r = await runCli(sb, ['hermes', 'doctor']);
       expect(r.code).toBe(1);
       expect(r.stdout).toContain('✗ Loopback listener is disabled — run: aquaman hermes setup');
-      expect(r.stdout).toContain(`✗ Hermes .env not wired (${envFile()}) — run: aquaman hermes setup`);
+      expect(r.stdout).toContain('✗ Hermes CLI not found on PATH, so its settings could not be checked (aquaman asks Hermes for them and does not read its .env)');
       expect(r.stdout).toContain('✓ No managed-scope override of aquaman env vars');
       expect(r.stdout).toContain('✗ No credential for anthropic/api_key — run: aquaman credentials add anthropic api_key');
       expect(r.stdout).toContain('✗ No credential for openai/api_key — run: aquaman credentials add openai api_key');
@@ -433,16 +434,47 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.stdout).toContain(`✗ 1 secret-source binding(s) in ${hermesConfig}, but broker.enabled is false — none will resolve`);
     }, T);
 
-    it('fails on an unparseable Hermes config and an unreadable .env instead of passing them', async () => {
-      sb.writeConfig(baseConfig(sb));
+    it('fails on an unparseable Hermes config and on a Hermes that does not answer, instead of passing them', async () => {
+      sb.writeConfig(baseConfig(sb, loopback(await deadPort())));
+      fakeHermes(sb, '0.23.1', { noConfigGet: true });
       fs.mkdirSync(sb.hermesHome, { recursive: true });
       fs.writeFileSync(path.join(sb.hermesHome, 'config.yaml'), 'secrets: [unclosed\n  - : :\n');
-      // A directory where the file should be: it exists, and reading it throws.
-      fs.mkdirSync(envFile());
       const r = await runCli(sb, ['hermes', 'doctor']);
       expect(r.code).toBe(1);
-      expect(r.stdout).toContain(`✗ Could not read ${envFile()}`);
+      expect(r.stdout).toContain("✗ Hermes did not answer `hermes config get AQUAMAN_LOOPBACK_URL --raw` (hermes config: error: argument config_command: invalid choice: 'get'), so its settings could not be checked");
       expect(r.stdout).toMatch(/✗ Hermes config unreadable \(cannot parse .*config\.yaml: [\s\S]*\) — can't check secret-source bindings/);
+    }, T);
+
+    it('says the settings were not checked on a Hermes without `config get --raw`, and does not fail for it', async () => {
+      sb.writeConfig(baseConfig(sb, loopback(await deadPort())));
+      fakeHermes(sb, '0.19.0');
+      fs.mkdirSync(sb.hermesHome, { recursive: true });
+      fs.writeFileSync(envFile(), `ANTHROPIC_API_KEY=${TOKEN}\n`, { mode: 0o600 });
+      const r = await runCli(sb, ['hermes', 'doctor']);
+      expect(r.stdout).toContain('• Hermes 0.19.0 cannot be asked for its settings (`hermes config get AQUAMAN_LOOPBACK_URL --raw`: hermes: error: unrecognized arguments: --raw), so they were not checked.');
+      expect(r.stdout).toContain(`Compare ${envFile()} with the lines that aquaman hermes configure prints.`);
+      expect(r.stdout).not.toContain('settings could not be checked');
+      expect(r.all).not.toContain(TOKEN);
+      const status = await runCli(sb, ['hermes', 'status']);
+      expect(status.stdout).toContain('Hermes .env:       not checked: this Hermes did not answer `hermes config get --raw`');
+    }, T);
+
+    it('asks Hermes for the settings it manages, one name each, and for nothing else', async () => {
+      sb.writeConfig(baseConfig(sb, loopback(await deadPort())));
+      fakeHermes(sb);
+      fs.mkdirSync(sb.hermesHome, { recursive: true });
+      const other = 'gsk_' + 'o'.repeat(30);
+      fs.writeFileSync(envFile(), `GROQ_API_KEY=${other}\nOPENROUTER_API_KEY=${other}\n`, { mode: 0o600 });
+      expect((await runCli(sb, ['hermes', 'setup'])).code).toBe(0);
+      await runCli(sb, ['hermes', 'doctor']);
+      await runCli(sb, ['hermes', 'status']);
+      const gets = fakeHermesCalls(sb.bin).filter((c) => c[0] === 'config' && c[1] === 'get');
+      expect(gets.length).toBeGreaterThan(0);
+      for (const call of gets) {
+        expect(call).toHaveLength(4);
+        expect(ALL_KEYS).toContain(call[2]);
+        expect(call[3]).toBe('--raw');
+      }
     }, T);
 
     it('fails when no supported service is proxied, and when the vault backend cannot start', async () => {

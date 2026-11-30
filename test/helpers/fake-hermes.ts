@@ -3,9 +3,14 @@
  *
  * It does what the commands aquaman runs do in Hermes 0.23.1, as read in its
  * source and run by hand against a real install: `--version`,
- * `[-p <profile>] config env-path` and `[-p <profile>] config set KEY VALUE`,
+ * `[-p <profile>] config env-path`, `[-p <profile>] config set KEY VALUE`,
  * which replaces the line in the profile's `.env` or appends one, keeps
- * everything else in the file, and creates the file owner-only. Before 0.21.4
+ * everything else in the file, and creates the file owner-only, and
+ * `[-p <profile>] config get KEY --raw` (run on 0.23.4), which prints the
+ * value the profile has stored, or the calling environment's variable when it
+ * has none, and exits 1 with "Config key not set" when there is neither. An
+ * earlier version has no `--raw` (run on 0.19.0: "unrecognized arguments",
+ * exit 2), and so it is here. Before 0.21.4
  * a name that is not a credential (`*_BASE_URL`, `AQUAMAN_LOOPBACK_URL`) goes
  * to the top of `config.yaml` instead, and so it does here.
  *
@@ -24,6 +29,8 @@ export interface FakeHermesOptions {
   storeNothing?: boolean;
   /** `config env-path` fails. */
   noEnvPath?: boolean;
+  /** `config get` is not a command of this Hermes. */
+  noConfigGet?: boolean;
 }
 
 const SOURCE = String.raw`
@@ -63,6 +70,37 @@ const envPath = path.join(home, '.env');
 if (rest[0] === 'config' && rest[1] === 'env-path') {
   if (opts.noEnvPath) { console.error('unknown command'); process.exit(2); }
   console.log(envPath);
+  process.exit(0);
+}
+
+if (rest[0] === 'config' && rest[1] === 'get' && rest.length >= 3) {
+  if (opts.noConfigGet) {
+    console.error("hermes config: error: argument config_command: invalid choice: 'get'");
+    process.exit(2);
+  }
+  const key = rest[2];
+  const raw = rest.includes('--raw');
+  const [gMajor, gMinor, gPatch] = opts.version.split('.').map(Number);
+  if (raw && !(gMajor > 0 || gMinor > 21 || (gMinor === 21 && gPatch >= 4))) {
+    console.error('hermes: error: unrecognized arguments: --raw');
+    process.exit(2);
+  }
+  let value;
+  try {
+    for (const line of fs.readFileSync(envPath, 'utf-8').split('\n')) {
+      const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+      if (!m || m[1] !== key) continue;
+      value = m[2];
+      if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value[value.length - 1] === value[0]) value = value.slice(1, -1);
+    }
+  } catch {}
+  if (value === undefined) value = process.env[key];
+  if (value === undefined) {
+    console.error('Config key not set: ' + key);
+    process.exit(1);
+  }
+  const secret = /(_API_KEY|_TOKEN|_SECRET)$/.test(key);
+  console.log(!raw && secret && value.length > 8 ? value.slice(0, 4) + '...' + value.slice(-4) : value);
   process.exit(0);
 }
 
