@@ -172,10 +172,10 @@ aquaman hermes doctor                              # 6. verify - listener + env 
 **Optional in-session sugar** - the Python plugin adds a `/aquaman-status` command, an `aquaman_status` tool, and a session-start health probe inside Hermes (holds no credentials):
 
 ```bash
-pip install aquaman-hermes            # or: uv tool install aquaman-hermes
-aquaman-hermes install                # drops the plugin into ~/.hermes/plugins/aquaman/
-hermes plugins enable aquaman
+hermes plugins install aquaman --enable   # from the Hermes plugin catalog
 ```
+
+On a Hermes without the plugin catalog, install it from PyPI: `pip install aquaman-hermes`, `aquaman-hermes install`, `hermes plugins enable aquaman`.
 
 The plugin also registers an `aquaman` **secret source** (Hermes ≥ 0.18.1) for project secrets like `GITHUB_TOKEN`. Bind them under `secrets.aquaman.env` in Hermes' `config.yaml`, then declare each ref with `aquaman broker allow aquaman://github/token` (required since v0.15.0; `aquaman hermes doctor` lists any you missed). Unlike the LLM keys above, these values do enter Hermes' env. See [`packages/hermes/README.md`](packages/hermes/README.md).
 

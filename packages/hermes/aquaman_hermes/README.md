@@ -24,7 +24,13 @@ aquaman daemon &                           # start the proxy
 aquaman hermes doctor                      # verify
 ```
 
-Then install and enable this plugin in Hermes. From the Hermes plugin catalog, install it by name there. From PyPI:
+Then install and enable this plugin in Hermes, from the Hermes plugin catalog:
+
+```bash
+hermes plugins install aquaman --enable
+```
+
+On a Hermes without the plugin catalog, from PyPI:
 
 ```bash
 pip install aquaman-hermes        # or: uv tool install aquaman-hermes
