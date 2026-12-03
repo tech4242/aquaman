@@ -1024,6 +1024,18 @@ openclaw
     const auditAnchor = startAuditAnchor(config, auditLogger, credentialStore);
     vaultOpened.run = () => { void auditAnchor.recheck(); };
 
+    // Registered before anything is printed: whoever started this process may
+    // send the signal as soon as it has read the line it was waiting for.
+    const shutdown = async () => {
+      console.log('\nShutting down...');
+      await credentialProxy.stop();
+      await auditAnchor.stop();
+      process.exit(0);
+    };
+
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+
     console.log(`Credential proxy started on ${socketPath}`);
     reportVaultState(credentialStore);
 
@@ -1077,17 +1089,6 @@ openclaw
       console.log('To use with OpenClaw, set these environment variables:');
       console.log(envDisplay);
     }
-
-    // Handle shutdown
-    const shutdown = async () => {
-      console.log('\nShutting down...');
-      await credentialProxy.stop();
-      await auditAnchor.stop();
-      process.exit(0);
-    };
-
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
   });
 
 // Stop command
@@ -1228,6 +1229,21 @@ program
       }
     }
 
+    // Registered before anything is printed: whoever started this process may
+    // send the signal as soon as it has read the line it was waiting for.
+    const shutdown = async () => {
+      console.log('\nShutting down daemon...');
+      await openshellDriver?.stop();
+      await credentialProxy.stop();
+      await auditAnchor.stop();
+      removePidFile();
+      try { fs.unlinkSync(socketPath); } catch { /* already removed */ }
+      process.exit(0);
+    };
+
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+
     // Write PID file
     writePidFile();
 
@@ -1244,20 +1260,6 @@ program
     console.log(`PID file: ${getPidFile()}`);
     console.log('');
     console.log('Press Ctrl+C to stop, or run: aquaman stop\n');
-
-    // Handle shutdown
-    const shutdown = async () => {
-      console.log('\nShutting down daemon...');
-      await openshellDriver?.stop();
-      await credentialProxy.stop();
-      await auditAnchor.stop();
-      removePidFile();
-      try { fs.unlinkSync(socketPath); } catch { /* already removed */ }
-      process.exit(0);
-    };
-
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
   });
 
 // Plugin mode command - for use when managed by OpenClaw plugin
@@ -1318,6 +1320,18 @@ openclaw
     const auditAnchor = startAuditAnchor(config, auditLogger, credentialStore);
     vaultOpened.run = () => { void auditAnchor.recheck(); };
 
+    // Registered before anything is printed: whoever started this process may
+    // send the signal as soon as it has read the line it was waiting for.
+    const shutdown = async () => {
+      await credentialProxy.stop();
+      await auditAnchor.stop();
+      try { fs.unlinkSync(socketPath); } catch { /* already removed */ }
+      process.exit(0);
+    };
+
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+
     // Build host map from service registry for the plugin's interceptor
     const hostMap = serviceRegistry.buildHostMap();
     const hostMapObj: Record<string, string> = {};
@@ -1335,17 +1349,6 @@ openclaw
     };
 
     console.log(JSON.stringify(connectionInfo));
-
-    // Handle shutdown
-    const shutdown = async () => {
-      await credentialProxy.stop();
-      await auditAnchor.stop();
-      try { fs.unlinkSync(socketPath); } catch { /* already removed */ }
-      process.exit(0);
-    };
-
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
   });
 
 // openclaw configure — write OpenClaw environment configuration
