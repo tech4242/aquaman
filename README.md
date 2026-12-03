@@ -59,7 +59,7 @@ Aquaman ships as four packages sharing one vault and one daemon, plus two host i
 | **[`aquaman-proxy`](packages/proxy/)** | Core: vault, daemon, audit, policy, CLI. The piece everyone needs. | Always. |
 | **[`aquaman-plugin`](packages/plugin/)** | OpenClaw Gateway adapter. Spawns the proxy on Gateway startup; routes model and Telegram traffic through it; 27 builtin services across 6 auth modes. | If you run an OpenClaw Gateway. Also available at https://clawhub.ai/plugins/aquaman-plugin |
 | **[`aquaman-coder`](packages/coder/)** | AI coding-agent adapter. Project-scoped `aquaman://service/key` references resolved per Bash tool call. | If you use Claude Code or Codex. |
-| **[`aquaman-hermes`](packages/hermes/)** | Hermes agent-host plugin (Python, on PyPI). Points Hermes at an opt-in, token-gated loopback listener via its native `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL`; adds an in-session `/aquaman-status` command, tool, and health probe. Isolation is proxy-side; the plugin holds no credentials. | If you run the Hermes agent host. `pip install aquaman-hermes` |
+| **[`aquaman-hermes`](packages/hermes/)** | Hermes agent-host plugin (Python; in the Hermes plugin catalog and on PyPI). Points Hermes at an opt-in, token-gated loopback listener via its native `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL`; adds an in-session `/aquaman-status` command, tool, and health probe. Isolation is proxy-side; the plugin holds no credentials. | If you run the Hermes agent host. `hermes plugins install aquaman` |
 | **Docker Sandboxes** | Not a package: a separate path that needs only `aquaman-proxy`. Docker's own proxy injects the secrets; `aquaman get` supplies them from your vault, with the allow-list and audit log. | If you run agents in Docker Sandboxes. See [Quick Start 5](#5-docker-sandboxes-secrets-from-your-own-vault). |
 | **NVIDIA OpenShell** | Not a package: `aquaman daemon` becomes the OpenShell gateway's credential driver. OpenShell isolates the key from the sandbox; aquaman supplies it from your vault by reference, with the allow-list and audit log. | If you run agents in OpenShell sandboxes. See [Quick Start 6](#6-your-vault-as-the-nvidia-openshell-credential-driver). |
 
@@ -158,24 +158,19 @@ When Claude Code or Codex runs a shell command in `~/code/my-app`, aquaman's hoo
 Hermes is a foreign (Python) host with no transport hook to inject, so isolation is done proxy-side: the proxy exposes an opt-in, token-gated loopback listener and Hermes is pointed at it through its own env vars.
 
 ```bash
-npm install -g aquaman-proxy                       # 1. install daemon
-aquaman setup                                      # 2. vault wizard
-aquaman credentials add anthropic api_key          # 3. store a provider key (prompts, input hidden)
+hermes plugins install aquaman --enable            # 1. the plugin, from the Hermes plugin catalog
+npm install -g aquaman-proxy                       # 2. the proxy it talks to
+aquaman setup                                      # 3. vault wizard
+aquaman credentials add anthropic api_key          # 4. store a provider key (prompts, input hidden)
 
-aquaman hermes setup                               # 4. enable loopback + point Hermes at it
-aquaman daemon &                                   # 5. start the proxy (UDS + loopback)
-aquaman hermes doctor                              # 6. verify - listener + env + vault + Hermes
+aquaman hermes setup                               # 5. enable loopback + point Hermes at it
+aquaman daemon &                                   # 6. start the proxy (UDS + loopback)
+aquaman hermes doctor                              # 7. verify - listener + env + vault + Hermes
 ```
 
 `aquaman hermes setup` enables the loopback listener, generates a per-install token, and stores the settings in Hermes by running `hermes config set` (`--profile <name>` for a named profile; Hermes 0.21.4 or later): the native `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL` plus a placeholder api_key equal to the token. Hermes sends the token as its provider key; the proxy strips it, injects your real vault credential, and forwards upstream. LLM providers only (Anthropic, OpenAI) today.
 
-**Optional in-session sugar** - the Python plugin adds a `/aquaman-status` command, an `aquaman_status` tool, and a session-start health probe inside Hermes (holds no credentials):
-
-```bash
-hermes plugins install aquaman --enable   # from the Hermes plugin catalog
-```
-
-On a Hermes without the plugin catalog, install it from PyPI: `pip install aquaman-hermes`, `aquaman-hermes install`, `hermes plugins enable aquaman`.
+**The plugin** (step 1) adds a `/aquaman-status` command, an `aquaman_status` tool, and a session-start health probe inside Hermes. It holds no credentials and does not install or start the proxy. On a Hermes without the plugin catalog, install it from PyPI: `pip install aquaman-hermes`, `aquaman-hermes install`, `hermes plugins enable aquaman`.
 
 The plugin also registers an `aquaman` **secret source** (Hermes ≥ 0.18.1) for project secrets like `GITHUB_TOKEN`. Bind them under `secrets.aquaman.env` in Hermes' `config.yaml`, then declare each ref with `aquaman broker allow aquaman://github/token` (required since v0.15.0; `aquaman hermes doctor` lists any you missed). Unlike the LLM keys above, these values do enter Hermes' env. See [`packages/hermes/README.md`](packages/hermes/README.md).
 

@@ -13,10 +13,11 @@ The work is done by the **aquaman proxy**, a separate local daemon that is not a
 
 ## Set up
 
-Install the proxy and point Hermes at it. These commands are yours to run: one asks for the key, hidden, and one stays running.
+Install this plugin from the Hermes plugin catalog, then the proxy, and point Hermes at it. The commands are yours to run: one asks for the key, hidden, and one stays running.
 
 ```bash
-npm install -g aquaman-proxy
+hermes plugins install aquaman --enable    # this plugin
+npm install -g aquaman-proxy               # the proxy it talks to
 aquaman setup                              # pick your vault
 aquaman credentials add anthropic api_key  # or: openai api_key
 aquaman hermes setup                       # turns on the local listener, runs `hermes config set`
@@ -24,13 +25,7 @@ aquaman daemon &                           # start the proxy
 aquaman hermes doctor                      # verify
 ```
 
-Then install and enable this plugin in Hermes, from the Hermes plugin catalog:
-
-```bash
-hermes plugins install aquaman --enable
-```
-
-On a Hermes without the plugin catalog, from PyPI:
+On a Hermes without the plugin catalog, install the plugin from PyPI:
 
 ```bash
 pip install aquaman-hermes        # or: uv tool install aquaman-hermes

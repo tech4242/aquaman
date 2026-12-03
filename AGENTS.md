@@ -10,7 +10,7 @@ Four integration paths with code of their own (the public pages list six hosts: 
 
 1. **OpenClaw Gateway** (`aquaman-plugin`, npm + ClawHub). LLM providers and channel credentials, 27 builtin services across 6 auth modes.
 2. **Coding agents** (`aquaman-coder`, v0.12.0+, npm). Claude Code, and Codex since v0.16.0. Per-tool-call materialization through `/broker/resolve`.
-3. **Hermes** (`aquaman-hermes`, v0.13.0+, PyPI). A Python host with no transport hook, so isolation is proxy-side: a token-gated loopback listener plus (v0.14.0+) an `aquaman` secret source for project secrets.
+3. **Hermes** (`aquaman-hermes`, v0.13.0+, Hermes plugin catalog and PyPI). A Python host with no transport hook, so isolation is proxy-side: a token-gated loopback listener plus (v0.14.0+) an `aquaman` secret source for project secrets.
 4. **OpenShell** (v0.17.0+, no extra package; the project moved from NVIDIA to `ai-openshell/openshell`). `aquaman daemon` serves OpenShell's external credential driver protocol; OpenShell isolates, aquaman sources, scopes and audits.
 
 Target platform: Unix-like (Linux, macOS, WSL2).
@@ -375,6 +375,7 @@ The plugin is listed in Hermes's plugin catalog: `plugin-catalog/aquaman.yaml` i
 - **The listing does not follow releases.** Hermes accepts no tag, branch or self-update; a new pin is a new PR to that file (`sha:` and `version:`), and a maintainer there reviews the commit range from the old pin to the new one.
 - **When it is needed:** a release that changes anything in `packages/hermes/aquaman_hermes` beyond the version stamp, or that makes a sentence of the entry untrue (`description`, `known_issues`, `capabilities`, the minimum Hermes version, platforms). The entry's `capabilities` have to match what the plugin registers at the pinned commit, so a new tool or hook needs both `plugin.yaml` and the entry. A release that changes only the proxy needs no PR there: the proxy comes from npm.
 - **What their reviews asked for**, and a change must not undo: aquaman does not write or read the Hermes `.env`, the plugin sends requests to loopback only, follows no redirect and uses no proxy variable, and it does not fetch or replace its own files.
+- **Public text is plugin first**, as for OpenClaw: every list of Hermes commands (the home page picker in `website/src/lib/hosts.ts`, `docs/hermes.md`, the three READMEs) starts with `hermes plugins install aquaman --enable`, then the proxy from npm. PyPI is named only as the path for a Hermes without the catalog. The plugin does not install or start the proxy, and the text says so.
 - The pin is the release commit, after the release is published. The step is in the release procedure in OPERATIONS.md. The PR is posted under the maintainer's name on someone else's repository, so the maintainer reads it first.
 
 ## OpenShell credential driver (v0.17.0+)

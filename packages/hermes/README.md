@@ -57,16 +57,16 @@ Hermes process                         aquaman-proxy (separate process)
 
 ## Install
 
-You need the proxy (`aquaman-proxy`, from npm) and this plugin (from the Hermes plugin catalog, or from PyPI):
+You need this plugin (from the Hermes plugin catalog, or from PyPI) and the proxy (`aquaman-proxy`, from npm):
 
 ```bash
-# 1. Proxy + vault (Node)
+# 1. This plugin, from the Hermes plugin catalog
+hermes plugins install aquaman --enable
+
+# 2. Proxy + vault (Node)
 npm install -g aquaman-proxy
 aquaman setup                                   # pick a backend, store keys
 aquaman credentials add anthropic api_key          # prompts for the value, input hidden
-
-# 2. This plugin, from the Hermes plugin catalog
-hermes plugins install aquaman --enable
 
 # 3. Wire Hermes at the proxy + start it
 aquaman hermes setup              # enables the loopback listener, runs `hermes config set`
@@ -77,7 +77,7 @@ aquaman hermes doctor             # deep diagnostic (proxy side)
 hermes                            # then run: /aquaman-status
 ```
 
-On a Hermes without the plugin catalog, step 2 from PyPI is:
+On a Hermes without the plugin catalog, step 1 from PyPI is:
 
 ```bash
 pip install aquaman-hermes        # or: uv tool install aquaman-hermes
