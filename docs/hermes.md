@@ -3,13 +3,16 @@
 Hermes reads provider keys from its environment. With aquaman, Hermes is pointed at a local proxy and given a placeholder; the proxy injects the real key from your vault, so the key is never in the Hermes process.
 
 ```bash
-npm install -g aquaman-proxy
-aquaman setup                              # 1. pick your vault
-aquaman credentials add anthropic api_key  # 2. store a provider key
-aquaman hermes setup                       # 3. enable the local listener, point Hermes at it
-aquaman daemon &                           # 4. start the proxy
-aquaman hermes doctor                      # 5. verify
+hermes plugins install aquaman --enable    # 1. the plugin, from the Hermes plugin catalog
+npm install -g aquaman-proxy               # 2. the proxy it talks to
+aquaman setup                              # 3. pick your vault
+aquaman credentials add anthropic api_key  # 4. store a provider key
+aquaman hermes setup                       # 5. enable the local listener, point Hermes at it
+aquaman daemon &                           # 6. start the proxy
+aquaman hermes doctor                      # 7. verify
 ```
+
+The plugin is the part inside Hermes: a `/aquaman-status` command, an `aquaman_status` tool, a check at session start and a secret source for project secrets. The proxy is a separate local program that holds the keys, and the plugin does not install or start it.
 
 ## Anthropic and OpenAI
 
@@ -66,13 +69,17 @@ aquaman does not read the `.env` either, since the file holds your other keys to
 - **Starting at login:** `aquaman service install` adds a systemd user unit. It is refused with `encrypted-file`, because the password would have to be stored on disk. On a machine nobody logs in to, the unit starts at boot only with `loginctl enable-linger <user>`, which aquaman reports and does not run. Details: [Start the aquaman daemon at login](autostart.md).
 - **After rotating a key** stored with `systemd-creds`, restart the daemon: it keeps the value it read.
 
-## Inside Hermes
+## The plugin
 
-Optional: a `/aquaman-status` command, an `aquaman_status` tool and a secret source for project secrets.
+`hermes plugins install aquaman --enable` installs the plugin from the [Hermes plugin catalog](https://hermes-agent.nousresearch.com/docs/plugins/aquaman), at the commit Hermes's maintainers reviewed, and enables it. `hermes plugins update aquaman` moves it to a newer reviewed commit when there is one, and `hermes plugins remove aquaman` takes it out. Run on Hermes 0.23.4.
+
+The catalog entry can be a release behind: a new one is reviewed by Hermes before it is listed. The proxy is a separate install and is updated on its own, with `npm install -g aquaman-proxy`.
+
+On a Hermes without the plugin catalog (0.19.0 takes only a Git URL there), install from PyPI:
 
 ```bash
 pip install aquaman-hermes        # or: uv tool install aquaman-hermes
-aquaman-hermes install
+aquaman-hermes install            # copies the plugin into ~/.hermes/plugins/aquaman/
 hermes plugins enable aquaman
 ```
 

@@ -68,7 +68,8 @@ openclaw                                    # the proxy starts with the gateway`
     group: 'personal',
     name: 'Hermes',
     how: 'Hermes is pointed at a local proxy and given a placeholder. The proxy adds the real provider key on the way out.',
-    commands: `npm install -g aquaman-proxy
+    commands: `hermes plugins install aquaman --enable    # the plugin, from the Hermes plugin catalog
+npm install -g aquaman-proxy               # the proxy it talks to
 aquaman setup                              # pick your vault
 aquaman credentials add anthropic api_key  # store a provider key
 aquaman hermes setup                       # enable the local listener, point Hermes at it

@@ -9,7 +9,7 @@ This package is the plugin for the [Hermes](https://github.com/NousResearch/herm
 | [`aquaman-proxy`](https://github.com/tech4242/aquaman/tree/main/packages/proxy) | Everyone: the daemon, vault access, audit log, request policy and the `aquaman` CLI | `npm install -g aquaman-proxy` |
 | [`aquaman-coder`](https://github.com/tech4242/aquaman/tree/main/packages/coder) | Claude Code and Codex | `npm install -g aquaman-coder` |
 | [`aquaman-plugin`](https://github.com/tech4242/aquaman/tree/main/packages/plugin) | OpenClaw | `openclaw plugins install aquaman-plugin` |
-| **`aquaman-hermes`** (this package) | Hermes | `pip install aquaman-hermes` |
+| **`aquaman-hermes`** (this package) | Hermes | `hermes plugins install aquaman` |
 
 **Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [NVIDIA OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
@@ -57,18 +57,16 @@ Hermes process                         aquaman-proxy (separate process)
 
 ## Install
 
-You need the proxy (`aquaman-proxy`, from npm) and this plugin (from PyPI):
+You need this plugin (from the Hermes plugin catalog, or from PyPI) and the proxy (`aquaman-proxy`, from npm):
 
 ```bash
-# 1. Proxy + vault (Node)
+# 1. This plugin, from the Hermes plugin catalog
+hermes plugins install aquaman --enable
+
+# 2. Proxy + vault (Node)
 npm install -g aquaman-proxy
 aquaman setup                                   # pick a backend, store keys
 aquaman credentials add anthropic api_key          # prompts for the value, input hidden
-
-# 2. This plugin (Python)
-pip install aquaman-hermes        # or: uv tool install aquaman-hermes
-aquaman-hermes install            # drops the plugin into ~/.hermes/plugins/aquaman/
-hermes plugins enable aquaman     # add to plugins.enabled
 
 # 3. Wire Hermes at the proxy + start it
 aquaman hermes setup              # enables the loopback listener, runs `hermes config set`
@@ -77,6 +75,14 @@ aquaman daemon &                  # start the proxy
 # 4. Verify
 aquaman hermes doctor             # deep diagnostic (proxy side)
 hermes                            # then run: /aquaman-status
+```
+
+On a Hermes without the plugin catalog, step 1 from PyPI is:
+
+```bash
+pip install aquaman-hermes        # or: uv tool install aquaman-hermes
+aquaman-hermes install            # drops the plugin into ~/.hermes/plugins/aquaman/
+hermes plugins enable aquaman     # add to plugins.enabled
 ```
 
 `aquaman-hermes install` honors `HERMES_HOME` (the same var the Hermes CLI uses to
@@ -142,9 +148,10 @@ cover first-process bootstrap; that's a Hermes design property, not an aquaman g
 ## Uninstall
 
 ```bash
-hermes plugins disable aquaman
-aquaman-hermes uninstall
+hermes plugins remove aquaman      # installed from the catalog
 ```
+
+Installed from PyPI: `hermes plugins disable aquaman`, then `aquaman-hermes uninstall`.
 
 ## Notes
 
