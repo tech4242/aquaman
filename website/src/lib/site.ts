@@ -91,6 +91,11 @@ export const NAV: { heading: string; slugs: string[]; labels?: Record<string, st
     },
   },
   {
+    heading: 'Vaults',
+    slugs: ['1password', 'bitwarden', 'keeper'],
+    labels: { '1password': '1Password', bitwarden: 'Bitwarden', keeper: 'Keeper' },
+  },
+  {
     heading: 'Reference',
     slugs: ['how-it-fits', 'autostart', 'changelog', 'compare', 'security', 'compliance/atlas-mapping', 'compliance/nist-800-53', 'compliance/bsi-tr-02102', 'compliance/agentic-ai-guidance'],
     labels: {
@@ -125,6 +130,9 @@ const META: Record<string, { title?: string; description: string }> = {
   'docker-sandboxes': { title: 'Docker Sandboxes secrets from your own vault', description: 'Source Docker Sandboxes (sbx) secrets from 1Password, Bitwarden or any vault aquaman supports, with an allow-list and an audit entry per read.' },
   'openshell': { title: 'NVIDIA OpenShell credential driver for your vault', description: 'Make aquaman the credential driver for NVIDIA OpenShell, so sandboxes take keys from your own vault by reference, with an audit trail.' },
   'helper-commands': { title: 'aquaman get as a helper command', description: "Use aquaman get behind Claude Code's apiKeyHelper, a Codex provider's auth command, Hermes key_cmd or an OpenClaw exec provider: the working form for each and how it fails." },
+  '1password': { title: '1Password keys for Claude Code and Codex', description: 'Use 1Password items from Claude Code or Codex through aquaman: one vault read per key per 15 minutes instead of a Touch ID prompt per command, and no .env file.' },
+  'bitwarden': { title: 'Bitwarden keys for Claude Code and Codex', description: 'Use the keys in your Bitwarden vault from Claude Code or Codex through aquaman: read with the bw CLI, set per command, and each use written to a local log.' },
+  'keeper': { title: 'Keeper secrets for Codex and Claude Code', description: 'Use Keeper records from Codex or Claude Code through aquaman and Keeper Commander, without the Secrets Manager add-on: set per command, never in your shell.' },
   'how-it-fits': { description: 'How aquaman fits together: one daemon reading your vault, and the three ways it hands a key off, with what each gives you.' },
   'autostart': { description: 'Keep the aquaman daemon running across logins and reboots with a launchd agent or systemd user unit that a person approves, and how to remove it.' },
   'changelog': { description: 'What changed in each release of aquaman, newest first: fixes, new commands, breaking changes and what to check when you update.' },
