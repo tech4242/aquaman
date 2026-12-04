@@ -124,7 +124,7 @@ const scorecard = await scorecardScore();
             </div>
           ))}
         </fieldset>
-        <p class="all-hosts">Every host's guide: {HOSTS.map((h, i) => <>{i > 0 && ', '}<a href={docUrl(h.guide)}>{h.name}</a></>)}. All of them in one file: <a href="/index.md">/index.md</a>. How the hosts differ: <a href={docUrl('how-it-fits')}>how it fits together</a>.</p>
+        <p class="all-hosts">Every host's guide: {HOSTS.map((h, i) => <>{i > 0 && ', '}<a href={docUrl(h.guide)}>{h.name}</a></>)}. All of them in one file: <a href="/index.md">/index.md</a>. How the hosts differ: <a href={docUrl('how-it-fits')}>how it fits together</a>. By vault: <a href={docUrl('1password')}>1Password</a>, <a href={docUrl('bitwarden')}>Bitwarden</a>, <a href={docUrl('keeper')}>Keeper</a>.</p>
         <style set:html={HOSTS.map((h) =>
           `#host-${h.id}:checked ~ .panel[data-host="${h.id}"]{display:block}` +
           `#host-${h.id}:checked ~ .groups label[for="host-${h.id}"]{background:var(--y);color:var(--ink)}` +
