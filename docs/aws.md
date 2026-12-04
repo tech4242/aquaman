@@ -116,8 +116,6 @@ Each forwarded request is one entry in the audit log, and so is each request ref
 - A table of attacks is run against the same proxy and stand-in, one row each: steering the host through the region, the service, the `_host` prefix, the path, the request line and headers; sending the agent hosts' token in place of the route token; malformed and duplicated `Authorization` headers; header smuggling at the byte level; a client-supplied date, body hash or session token; tokens placed in other headers and in the URL; and bodies over the limit. In every row either nothing was sent, or what was sent verified and went to the AWS host the proxy chose.
 - With a real `aquaman daemon` and the encrypted-file vault: `init`, `bind`, the environment `exec` gives a command, `aquaman get` refusing both keys, a policy denial and several of the refusals in the table above.
 
-Every request in these runs went to the stand-in.
-
 ## What this does and does not give you
 
 - The program, its dependencies and its logs hold a token and a placeholder. Neither is of use off your machine, and AWS accepts neither.

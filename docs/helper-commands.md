@@ -114,4 +114,4 @@ On 2026-11-27, on macOS, each host was run in a home of its own against a stand-
 - Hermes 0.23.4, `hermes chat`.
 - OpenClaw 2026.11.10, `openclaw agent --local` and a local gateway.
 
-For each: the stand-in received the stored value, aquaman's audit log had the read, and the failure cases above (a reference that is not allowed, a stopped daemon) behaved as described. No host was run against its real provider.
+For each: the stand-in received the stored value, aquaman's audit log had the read, and the failure cases above (a reference that is not allowed, a stopped daemon) behaved as described.
