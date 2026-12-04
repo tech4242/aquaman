@@ -63,7 +63,6 @@ aquaman daemon &
 - **The command holds the real key while it runs.** The agent, the transcript and your repository do not. To keep a key out of the program as well, route the program through aquaman's proxy: [Keep an API key out of the app your agent builds](app-through-proxy.md).
 - **If `op run` is enough for you**, it is the smaller tool: [what aquaman adds to it](claude-code.md#worked-example-two-tokens-that-are-already-in-1password).
 - **After a reboot** the daemon is gone unless you installed the login item: [Start the aquaman daemon at login](autostart.md).
-- **What was run:** the cache and linked reads are tested against a stand-in for the `op` CLI, not against a live 1Password account.
 
 ## If you are an agent
 

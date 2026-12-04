@@ -49,7 +49,6 @@ sbx secret set github \
 - **`aquaman credentials link` opens a dialog** that names the reference and the item. Nothing in your vault is read before you allow it. Then aquaman reads the item once to check it, and records your approval in the vault. Exit code 0 means linked, 2 means you denied it, 3 means nobody answered, 1 means it was refused or the daemon is not running.
 - **aquaman only reads a linked item.** It never changes or deletes it. After you change the value in the item, `sbx` gets the new one once the daemon's cache of the old one has expired (15 minutes by default with 1Password and Bitwarden). `aquaman credentials unlink github/token` removes the link and leaves the item alone.
 - **`aquaman broker allow` is a separate step on purpose.** A link alone does not let `aquaman get` hand the value out.
-- Reading linked items is tested against stand-ins for the `op` and `bw` CLIs, not against live accounts.
 
 ## The Bitwarden session
 

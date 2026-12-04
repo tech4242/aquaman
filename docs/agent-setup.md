@@ -308,7 +308,6 @@ Then delete the skill directory and the marked block. Stored credentials stay in
 - A daemon that caches values (1Password, Bitwarden, HashiCorp Vault and Keeper, 15 minutes by default) can serve a value it already read for up to that long if a link is removed and written back by hand before the reference is next used. The item itself is not read again.
 - A locator in plain ASCII can still carry words meant to persuade. The dialog shows it on a line of its own, marked as the caller's text, below aquaman's wording.
 - A linked item is read with whatever access the configured vault session has. The link names one field of one item, and aquaman reads only that.
-- Link reads were tested against stand-ins for `op`, `bw`, Keeper Commander, HashiCorp Vault and the keychain library, and against a generated KeePassXC database, not against live accounts.
 - Commands started with Claude Code's Monitor tool are not wrapped.
 - What this page sets up is for one person's machine. It has no team sharing and does not run in CI or production: see [CI and production](#ci-and-production).
 - The project has one maintainer and no third-party audit: [what to know before trusting it](compare.md#what-to-know-before-trusting-it).

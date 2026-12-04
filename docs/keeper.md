@@ -58,7 +58,6 @@ A token that is not in Keeper yet: leave out `--from`, and the dialog asks you t
 - **Each read is logged** on your machine: `aquaman audit tail`.
 - **The command holds the real token while it runs.** The agent, the transcript and your repository do not. To keep a key out of the program as well, route the program through aquaman's proxy: [Keep an API key out of the app your agent builds](app-through-proxy.md).
 - **After a reboot** the daemon is gone unless you installed the login item: [Start the aquaman daemon at login](autostart.md).
-- **What was run:** the Keeper backend and linked reads were written against the source of Keeper Commander 18.1.5 and are tested against a stand-in for it, not against a live Keeper account.
 
 ## If you are an agent
 

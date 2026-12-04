@@ -78,7 +78,6 @@ An entry names the service and the kind of use. It does not record the command t
 
 - **The command holds the real key while it runs.** The agent, the transcript and your repository do not. To keep a key out of the program as well, route the program through aquaman's proxy: [Keep an API key out of the app your agent builds](app-through-proxy.md).
 - **Docker Sandboxes** can take the same Bitwarden items through aquaman: [guide](docker-sandboxes.md).
-- **What was run:** the Bitwarden backend, `aquaman unlock` and linked reads are tested against stand-ins for the `bw` CLI, not against a live Bitwarden account. The session behaviour described above is from Bitwarden's CLI documentation and source.
 - `aquaman doctor` and `aquaman status` show whether the daemon's vault is locked.
 
 ## If you are an agent
