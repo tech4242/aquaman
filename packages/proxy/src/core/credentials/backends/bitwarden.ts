@@ -16,6 +16,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { vaultCliEnv, pinnedPath } from '../vault-cli.js';
 import type { CredentialStore } from '../store.js';
 import type { ParsedLocator } from '../links.js';
 import { VaultLockedError, isVaultLocked, type SessionAdoption, type VaultState } from '../vault-lock.js';
@@ -85,11 +86,11 @@ export class BitwardenStore implements CredentialStore {
   private validateBwCli(): void {
     // Check if bw CLI is installed
     try {
-      const result = spawnSync('which', ['bw'], { encoding: 'utf-8' });
-      if (result.status !== 0) {
+      const result = spawnSync('which', ['bw'], { encoding: 'utf-8', env: vaultCliEnv('bw') });
+      this.bwPath = result.status === 0 ? pinnedPath(result.stdout) : null;
+      if (!this.bwPath) {
         throw new Error('Bitwarden CLI (bw) not found. Install from: https://bitwarden.com/help/cli/');
       }
-      this.bwPath = result.stdout.trim();
     } catch {
       throw new Error('Bitwarden CLI (bw) not found. Install from: https://bitwarden.com/help/cli/');
     }
@@ -135,7 +136,7 @@ export class BitwardenStore implements CredentialStore {
    * ("Vault is locked.") instead of a master password prompt nobody can see.
    */
   private bwEnv(session: string | null): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env, BW_NOINTERACTION: 'true' };
+    const env: NodeJS.ProcessEnv = { ...vaultCliEnv('bw'), BW_NOINTERACTION: 'true' };
     delete env['BW_SESSION'];
     if (session) env['BW_SESSION'] = session;
     return env;
@@ -150,7 +151,7 @@ export class BitwardenStore implements CredentialStore {
   private runStatus(session: string | null): string {
     let result: ReturnType<typeof spawnSync>;
     try {
-      result = spawnSync('bw', ['status'], {
+      result = spawnSync(this.bwPath!, ['status'], {
         encoding: 'utf-8',
         env: this.bwEnv(session),
         maxBuffer: 1024 * 1024
@@ -257,7 +258,7 @@ export class BitwardenStore implements CredentialStore {
 
     let result: ReturnType<typeof spawnSync>;
     try {
-      result = spawnSync('bw', args, {
+      result = spawnSync(this.bwPath!, args, {
         encoding: 'utf-8',
         input,
         env: this.bwEnv(this.session),
@@ -577,12 +578,13 @@ export class BitwardenStore implements CredentialStore {
    */
   static isAvailable(): boolean {
     try {
-      const whichResult = spawnSync('which', ['bw'], { encoding: 'utf-8' });
-      if (whichResult.status !== 0) {
+      const whichResult = spawnSync('which', ['bw'], { encoding: 'utf-8', env: vaultCliEnv('bw') });
+      const bw = whichResult.status === 0 ? pinnedPath(whichResult.stdout) : null;
+      if (!bw) {
         return false;
       }
 
-      const statusResult = spawnSync('bw', ['status'], { encoding: 'utf-8' });
+      const statusResult = spawnSync(bw, ['status'], { encoding: 'utf-8', env: vaultCliEnv('bw') });
       if (statusResult.status !== 0) {
         return false;
       }
@@ -600,7 +602,7 @@ export class BitwardenStore implements CredentialStore {
    */
   static isUnlocked(): boolean {
     try {
-      const statusResult = spawnSync('bw', ['status'], { encoding: 'utf-8' });
+      const statusResult = spawnSync('bw', ['status'], { encoding: 'utf-8', env: vaultCliEnv('bw') });
       if (statusResult.status !== 0) {
         return false;
       }
@@ -615,7 +617,7 @@ export class BitwardenStore implements CredentialStore {
       if (status.status === 'locked' && process.env['BW_SESSION']) {
         const syncResult = spawnSync('bw', ['sync'], {
           encoding: 'utf-8',
-          env: { ...process.env }
+          env: vaultCliEnv('bw')
         });
         return syncResult.status === 0;
       }

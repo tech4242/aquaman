@@ -27,7 +27,7 @@ Three things aquaman does:
 2. **Limits what a key can do, for traffic through the proxy.** Per-service request policies decide which endpoints may be called, and a denied request never gets a credential. This covers OpenClaw, Hermes and any client pointed at the proxy. A coding agent's commands receive the key in their environment by default, so policies do not apply to them unless the app is [routed through the proxy](https://aquaman.sh/docs/app-through-proxy/).
 3. **Keeps evidence.** Every credential use goes into a log chained by SHA-256, so an altered or inserted entry is detectable (unless you switch the log off with `audit.enabled: false`).
 
-**Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [NVIDIA OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
+**Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
 **Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) (latest: [GHSA-9qh6-wffq-9m9v](https://github.com/tech4242/aquaman/security/advisories/GHSA-9qh6-wffq-9m9v), fixed in 0.17.2) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not protect against](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
 
@@ -61,7 +61,7 @@ Aquaman ships as four packages sharing one vault and one daemon, plus two host i
 | **[`aquaman-coder`](packages/coder/)** | AI coding-agent adapter. Project-scoped `aquaman://service/key` references resolved per Bash tool call. | If you use Claude Code or Codex. |
 | **[`aquaman-hermes`](packages/hermes/)** | Hermes agent-host plugin (Python; in the Hermes plugin catalog and on PyPI). Points Hermes at an opt-in, token-gated loopback listener via its native `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL`; adds an in-session `/aquaman-status` command, tool, and health probe. Isolation is proxy-side; the plugin holds no credentials. | If you run the Hermes agent host. `hermes plugins install aquaman` |
 | **Docker Sandboxes** | Not a package: a separate path that needs only `aquaman-proxy`. Docker's own proxy injects the secrets; `aquaman get` supplies them from your vault, with the allow-list and audit log. | If you run agents in Docker Sandboxes. See [Quick Start 5](#5-docker-sandboxes-secrets-from-your-own-vault). |
-| **NVIDIA OpenShell** | Not a package: `aquaman daemon` becomes the OpenShell gateway's credential driver. OpenShell isolates the key from the sandbox; aquaman supplies it from your vault by reference, with the allow-list and audit log. | If you run agents in OpenShell sandboxes. See [Quick Start 6](#6-your-vault-as-the-nvidia-openshell-credential-driver). |
+| **OpenShell** | Not a package: `aquaman daemon` becomes the OpenShell gateway's credential driver. OpenShell isolates the key from the sandbox; aquaman supplies it from your vault by reference, with the allow-list and audit log. | If you run agents in OpenShell sandboxes. See [Quick Start 6](#6-your-vault-as-the-nvidia-openshell-credential-driver). |
 
 A single `aquaman` CLI surfaces all of them: top-level commands for vault and audit, `aquaman openclaw ...` for the OpenClaw integration, `aquaman coder ...` for the coding-agent integration (delegates to `aquaman-coder` under the hood), `aquaman hermes ...` for Hermes, and `aquaman openshell ...` for the OpenShell driver.
 
@@ -172,7 +172,7 @@ aquaman hermes doctor                              # 7. verify - listener + env 
 
 **The plugin** (step 1) adds a `/aquaman-status` command, an `aquaman_status` tool, and a session-start health probe inside Hermes. It holds no credentials and does not install or start the proxy. On a Hermes without the plugin catalog, install it from PyPI: `pip install aquaman-hermes`, `aquaman-hermes install`, `hermes plugins enable aquaman`.
 
-The plugin also registers an `aquaman` **secret source** (Hermes ≥ 0.18.1) for project secrets like `GITHUB_TOKEN`. Bind them under `secrets.aquaman.env` in Hermes' `config.yaml`, then declare each ref with `aquaman broker allow aquaman://github/token` (required since v0.15.0; `aquaman hermes doctor` lists any you missed). Unlike the LLM keys above, these values do enter Hermes' env. See [`packages/hermes/README.md`](packages/hermes/README.md).
+The plugin also registers an `aquaman` **secret source** (Hermes ≥ 0.18.1) for project secrets like `GITHUB_TOKEN`. Bind them under `secrets.aquaman.env` in Hermes' `config.yaml`, then declare each ref with `aquaman request aquaman://github/token` (required since v0.15.0; `aquaman hermes doctor` lists any you missed). Unlike the LLM keys above, these values do enter Hermes' env. See [`packages/hermes/README.md`](packages/hermes/README.md).
 
 ### 5. Docker Sandboxes secrets from your own vault
 
@@ -183,7 +183,7 @@ npm install -g aquaman-proxy
 aquaman setup                                        # 1. vault wizard
 aquaman daemon &                                     # 2. start the proxy
 aquaman credentials add github token                 # 3. store the secret (if not already there)
-aquaman broker allow aquaman://github/token          # 4. allow it to be handed out
+aquaman request aquaman://github/token        # 4. a dialog asks you to allow handing it out
 
 sbx secret set github \
   --command "$(command -v node) $(command -v aquaman) get aquaman://github/token" \
@@ -194,14 +194,14 @@ sbx runs that command from its own background service, which does not have your 
 
 `aquaman get` also fits other settings that take a command printing a secret: Claude Code's `apiKeyHelper`, the auth command of a provider you define in Codex, Hermes's `key_cmd` and an OpenClaw exec secrets provider. Each needs its own form: [helper commands](https://aquaman.sh/docs/helper-commands/).
 
-### 6. Your vault as the NVIDIA OpenShell credential driver
+### 6. Your vault as the OpenShell credential driver
 
 OpenShell keeps credentials out of its sandboxes: the sandbox sees a placeholder and OpenShell's supervisor swaps in the real value on the way out. aquaman can be the gateway's **credential driver**, so OpenShell takes each key from your vault by reference instead of storing its own copy, and every read is checked against the allow-list and written to the audit log.
 
 ```bash
 npm install -g aquaman-proxy @grpc/grpc-js @grpc/proto-loader   # gRPC is an optional add-on
 aquaman setup                                        # 1. vault wizard
-aquaman broker allow aquaman://anthropic/api_key     # 2. allow the key to be handed to OpenShell
+aquaman request aquaman://anthropic/api_key   # 2. a dialog asks you to allow handing it to OpenShell
 aquaman openshell setup                              # 3. enable the driver, prints the gateway config
 aquaman daemon &                                     # 4. start (or restart) the daemon
 ```
@@ -224,14 +224,14 @@ Good to know:
 
 ## How It Works
 
-<img src="docs/assets/how-it-fits.svg" width="880" alt="Your vault at the top. Below it the aquaman-proxy daemon with four parts: vault backends and links, approval dialog, declared scope, audit log. It hands a key off in three ways. Forward and inject, used by OpenClaw for model keys and Telegram, Hermes for model keys, and your own app. Resolve, used by Claude Code, Codex and Hermes project secrets. Hand to the host, used by NVIDIA OpenShell and Docker Sandboxes.">
+<img src="docs/assets/how-it-fits.svg" width="880" alt="Your vault at the top. Below it the aquaman-proxy daemon with four parts: vault backends and links, approval dialog, declared scope, audit log. It hands a key off in three ways. Forward and inject, used by OpenClaw for model keys and Telegram, Hermes for model keys, and your own app. Resolve, used by Claude Code, Codex and Hermes project secrets. Hand to the host, used by OpenShell and Docker Sandboxes.">
 
 One daemon, `aquaman-proxy`, reads your vault and hands a key off in one of three ways. Which one applies depends on what the host lets aquaman do.
 
 | | Forward and inject | Resolve | Hand to the host |
 |---|---|---|---|
 | What happens | aquaman adds the key to the outgoing request | one command, or a host at startup, gets the key in its environment | the host asks for the key and injects it at its own egress |
-| Used by | OpenClaw model keys and Telegram (`aquaman-plugin`), Hermes model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | Claude Code and Codex (`aquaman-coder`), Hermes project secrets (`aquaman-hermes`) | NVIDIA OpenShell, Docker Sandboxes |
+| Used by | OpenClaw model keys and Telegram (`aquaman-plugin`), Hermes model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | Claude Code and Codex (`aquaman-coder`), Hermes project secrets (`aquaman-hermes`) | OpenShell, Docker Sandboxes |
 | Who holds the key | aquaman only | that one process | the host, outside its sandbox |
 | Your vault as the source | yes | yes | yes |
 | Only what you set up for it | proxied services, or a service you routed an app to | declared references | declared references |
@@ -241,7 +241,7 @@ One daemon, `aquaman-proxy`, reads your vault and hands a key off in one of thre
 1. **Store**: Credentials live in the vault backend you already run (Keychain, 1Password, HashiCorp Vault, Bitwarden, Keeper, KeePassXC, systemd-creds), or in an encrypted file if you have none. aquaman runs no vault service.
 2. **Policy**: Proxy checks method + path rules *before* touching credentials. Denied requests get a `403`, never real auth headers.
 3. **Inject**: Proxy looks up the credential and adds the auth header before forwarding. 27 builtin services, 5 injecting auth modes (header, URL-path, HTTP Basic, OAuth, and AWS Signature Version 4, where the proxy signs the request); a 6th, `none`, is at-rest-only (proxy rejects traffic).
-4. **Broker (coder, Hermes secret source, `aquaman get`)**: `POST /broker/resolve` materializes a credential per tool call, scoped to a single command's env. Only `aquaman daemon` serves it, and only for refs you declared (`projects.yaml` or `aquaman broker allow`). The OpenClaw plugin's proxy never serves it (v0.15.0+).
+4. **Broker (coder, Hermes secret source, `aquaman get`)**: `POST /broker/resolve` materializes a credential per tool call, scoped to a single command's env. Only `aquaman daemon` serves it, and only for refs that are declared (`projects.yaml` or `aquaman broker allow`) and that you approved in its dialog (`aquaman request <ref>`). The OpenClaw plugin's proxy never serves it (v0.15.0+).
 5. **Audit**: Every credential use is logged with SHA-256 hash chains, unless you set `audit.enabled: false`.
 
 On the proxy paths the agent sees a local endpoint plus a marker: the `aquaman-proxy-managed` placeholder, or the loopback token, which only works against your local proxy. Never a real key. On the coder path the *child* command gets the declared values and the agent sees redacted output.
@@ -264,7 +264,7 @@ On the proxy paths the agent sees a local endpoint plus a marker: the `aquaman-p
 |---|---|---|
 | Coding agents, any client that can dial a socket | Unix socket `~/.aquaman/proxy.sock` | File permissions (`0600`): only processes running as you |
 | Hermes (v0.13.0+), OpenClaw model and Telegram traffic (v0.15.0+) | Loopback TCP `127.0.0.1:<port>` | Per-install token, constant-time check, loopback bind |
-| NVIDIA OpenShell gateway (v0.17.0+) | Unix socket `~/.aquaman/openshell.sock` | File permissions (`0600`) |
+| OpenShell gateway (v0.17.0+) | Unix socket `~/.aquaman/openshell.sock` | File permissions (`0600`) |
 
 Hermes and OpenClaw each build their own HTTP client and can't dial a socket, so they use the loopback listener. Coding agents and `aquaman get` use the socket.
 

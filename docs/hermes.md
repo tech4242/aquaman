@@ -94,7 +94,7 @@ secrets:
       GITHUB_TOKEN: aquaman://github/token
 ```
 
-Store or link the secret (`aquaman credentials add github token`) and declare each reference with `aquaman broker allow aquaman://github/token`. `aquaman hermes doctor` lists bindings that are not declared. These values do enter Hermes' environment; provider keys do not, and the secret source refuses to hand those out. This needs the `aquaman-hermes` plugin above and Hermes 0.18.1 or later.
+Store or link the secret (`aquaman credentials add github token`) and approve each reference with `aquaman request aquaman://github/token`, which raises a dialog on your machine. `aquaman hermes doctor` lists bindings that are not declared. These values do enter Hermes' environment; provider keys do not, and the secret source refuses to hand those out. This needs the `aquaman-hermes` plugin above and Hermes 0.18.1 or later.
 
 ## If you are an agent
 

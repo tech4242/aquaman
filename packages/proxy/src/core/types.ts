@@ -48,6 +48,20 @@ export interface CredentialAccess {
   error?: string;
   /** Free text for an entry that records something other than a request, such as an anchor reset. */
   note?: string;
+  /** Who asked: `operator`, `loopback`, `route` or `agent:<name>`. */
+  caller?: string;
+  /** For a forwarded request: its HTTP method and its path, without the query. */
+  method?: string;
+  path?: string;
+  /** The status the caller was answered with, or the upstream's for a forwarded request. */
+  status?: number;
+  /**
+   * A forwarded request is recorded twice: `intent` before it is sent and
+   * `outcome` once it is known how it ended. An intent with no outcome is a
+   * request whose outcome is unknown. Both carry the same `request`.
+   */
+  phase?: 'intent' | 'outcome';
+  request?: string;
 }
 
 export interface ServiceConfig {
@@ -166,7 +180,7 @@ export interface BrokerConfig {
   allowedRefs?: string[];
 }
 
-/** NVIDIA OpenShell integration (v0.17.0+). */
+/** OpenShell integration (v0.17.0+). */
 export interface OpenShellConfig {
   driver: {
     /** Serve the external credential driver from `aquaman daemon`. Default false; `aquaman openshell setup` turns it on. */

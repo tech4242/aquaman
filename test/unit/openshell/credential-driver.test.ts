@@ -63,7 +63,7 @@ describe('OpenShell credential driver core', () => {
 
     it('refuses an undeclared ref at create time with the allow fix', async () => {
       await expect(core().store({ provider: 'gh', credential_key: 'GITHUB_TOKEN', value: 'aquaman://github/token' }))
-        .rejects.toThrow(/aquaman broker allow aquaman:\/\/github\/token/);
+        .rejects.toThrow(/aquaman request aquaman:\/\/github\/token/);
       expect(events.at(-1)).toMatchObject({ op: 'store', mode: 'reference', success: false });
     });
 

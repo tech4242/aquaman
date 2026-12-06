@@ -116,6 +116,25 @@ describe('OAuthTokenCache', () => {
     ).rejects.toThrow('OAuth token exchange failed');
   });
 
+  it('does not follow a redirect from the token endpoint: the body is the client secret', async () => {
+    const seen: RequestInit[] = [];
+    globalThis.fetch = async (_input, init) => {
+      seen.push(init ?? {});
+      return new Response(null, { status: 307, headers: { Location: 'https://elsewhere.example/token' } });
+    };
+    await expect(cache.getToken('test-service', testOAuthConfig, store)).rejects.toThrow('answered with a redirect (307), which is not followed');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].redirect).toBe('manual');
+  });
+
+  it('puts one bounded line of what the token endpoint said into the error, which goes to the audit log', async () => {
+    globalThis.fetch = async () => new Response('no\n\u001b[31mred\u001b[0m ' + 'x'.repeat(5000), { status: 400 });
+    const error = await cache.getToken('test-service', testOAuthConfig, store).then(() => null, (e: Error) => e.message);
+    expect(error).toMatch(/^OAuth token exchange failed for test-service: 400 no /);
+    expect([...error!].filter((c) => c < ' ')).toEqual([]);
+    expect(error!.length).toBeLessThan(300);
+  });
+
   it('resolves template variables in token URL', async () => {
     await store.set('azure-service', 'client_id', 'azure-id');
     await store.set('azure-service', 'client_secret', 'azure-secret');

@@ -32,13 +32,15 @@ import { createCredentialStore } from '../../packages/proxy/src/core/credentials
 type Reply = { status?: number | null; stdout?: string; stderr?: string; error?: Error } | Error;
 type Handler = (cmd: string, args: string[], opts: { input?: string; env?: Record<string, string> }) => Reply | undefined;
 
-interface Call { cmd: string; args: string[]; input?: string; env?: Record<string, string> }
+interface Call { cmd: string; started: string; args: string[]; input?: string; env?: Record<string, string> }
 let calls: Call[] = [];
 
 /** Answer every spawnSync through `handler`; an Error reply is thrown, as when the binary cannot be started. */
 function script(handler: Handler): void {
-  cp.spawnSync.mockImplementation((cmd: string, args: string[] = [], opts: { input?: string; env?: Record<string, string> } = {}) => {
-    calls.push({ cmd, args, input: opts.input, env: opts.env });
+  cp.spawnSync.mockImplementation((started: string, args: string[] = [], opts: { input?: string; env?: Record<string, string> } = {}) => {
+    // A store starts its tool by the path `which` answered with.
+    const cmd = started.startsWith('/usr/local/bin/') ? started.slice('/usr/local/bin/'.length) : started;
+    calls.push({ cmd, started, args, input: opts.input, env: opts.env });
     const reply = handler(cmd, args, opts) ?? { status: 0, stdout: '' };
     if (reply instanceof Error) throw reply;
     return { status: reply.status === undefined ? 0 : reply.status, stdout: reply.stdout ?? '', stderr: reply.stderr ?? '', error: reply.error, signal: null, pid: 1, output: [] };
@@ -82,6 +84,32 @@ describe('BitwardenStore: error and branch paths', () => {
   const bwCalls = (...prefix: string[]) => calls.filter((c) => c.cmd === 'bw' && prefix.every((p, i) => c.args[i] === p));
 
   describe('construction', () => {
+    it('starts bw by the path found at construction, every time, and gives it nothing of aquaman\'s or another vault\'s', async () => {
+      process.env['AQUAMAN_ENCRYPTION_PASSWORD'] = 'file-password';
+      process.env['OP_SERVICE_ACCOUNT_TOKEN'] = 'ops_other_vault';
+      try {
+        bw();
+        const store = new BitwardenStore();
+        await store.get('github', 'token');
+        const started = calls.filter((c) => c.cmd === 'bw');
+        expect(started.length).toBeGreaterThan(1);
+        expect([...new Set(started.map((c) => c.started))]).toEqual(['/usr/local/bin/bw']);
+        for (const c of calls) {
+          expect(c.env, `${c.cmd} ${c.args.join(' ')}`).toBeDefined();
+          expect(Object.keys(c.env!).filter((n) => n.startsWith('AQUAMAN_') || n === 'OP_SERVICE_ACCOUNT_TOKEN')).toEqual([]);
+        }
+      } finally {
+        delete process.env['AQUAMAN_ENCRYPTION_PASSWORD'];
+        delete process.env['OP_SERVICE_ACCOUNT_TOKEN'];
+      }
+    });
+
+    it.each([['nothing', ''], ['a relative path', 'bin/bw\n'], ['two lines', '/usr/local/bin/bw\n/opt/bw\n']])('does not start a bw that `which` named with %s', (_name, answer) => {
+      script((cmd) => (cmd === 'which' ? ok(answer) : json({ status: 'unlocked' })));
+      expect(() => new BitwardenStore()).toThrow('Bitwarden CLI (bw) not found');
+      expect(calls.filter((c) => c.cmd !== 'which')).toEqual([]);
+    });
+
     it('reports an unreadable status as a broken CLI', () => {
       bw((_c, args) => (args[0] === 'status' ? ok('not json at all') : undefined));
       expect(() => new BitwardenStore()).toThrow('Failed to check Bitwarden status. Is the CLI installed correctly?');
@@ -346,6 +374,22 @@ describe('OnePasswordStore: error and branch paths', () => {
     expect(() => new OnePasswordStore()).toThrow('Not signed in to 1Password. Run: op signin');
   });
 
+  it('starts op by the path found at construction and gives it nothing of aquaman\'s or another vault\'s', async () => {
+    process.env['AQUAMAN_ENCRYPTION_PASSWORD'] = 'file-password';
+    process.env['BW_SESSION'] = 'another-vaults-session';
+    try {
+      op((_c, args) => (args[0] === 'item' ? notFound : undefined));
+      await new OnePasswordStore().get('github', 'token');
+      const started = calls.filter((c) => c.cmd === 'op');
+      expect(started.length).toBeGreaterThan(1);
+      expect([...new Set(started.map((c) => c.started))]).toEqual(['/usr/local/bin/op']);
+      for (const c of calls) expect(Object.keys(c.env ?? { AQUAMAN_missing_env: '' }).filter((n) => n.startsWith('AQUAMAN_') || n === 'BW_SESSION')).toEqual([]);
+    } finally {
+      delete process.env['AQUAMAN_ENCRYPTION_PASSWORD'];
+      delete process.env['BW_SESSION'];
+    }
+  });
+
   it('adds --account to every command when an account is configured', async () => {
     op((_c, args) => (args[0] === 'item' && args[1] === 'get' ? json({ value: 'sk-123' }) : undefined));
     const store = createOnePasswordStore({ vault: 'work', account: 'team.1password.com' });
@@ -491,6 +535,22 @@ describe('KeeperStore: error paths', () => {
     });
   }
   const folderJson = (records: Array<{ record_uid: string; record_name: string }>) => json({ records });
+
+  it('starts keeper by the path found at construction and gives it nothing of aquaman\'s or another vault\'s', async () => {
+    process.env['AQUAMAN_KEEPASS_PASSWORD'] = 'kdbx-password';
+    process.env['BW_SESSION'] = 'another-vaults-session';
+    try {
+      keeper((cmd) => (cmd === 'keeper' ? folderJson([]) : undefined));
+      await new KeeperStore({ folderUid: FOLDER }).get('github', 'token');
+      const started = calls.filter((c) => c.cmd === 'keeper');
+      expect(started.length).toBeGreaterThan(0);
+      expect([...new Set(started.map((c) => c.started))]).toEqual(['/usr/local/bin/keeper']);
+      for (const c of calls) expect(Object.keys(c.env ?? { AQUAMAN_missing_env: '' }).filter((n) => n.startsWith('AQUAMAN_') || n === 'BW_SESSION')).toEqual([]);
+    } finally {
+      delete process.env['AQUAMAN_KEEPASS_PASSWORD'];
+      delete process.env['BW_SESSION'];
+    }
+  });
 
   it('refuses to construct when Commander is not installed', () => {
     script((cmd) => (cmd === 'which' ? fail('', 1) : undefined));

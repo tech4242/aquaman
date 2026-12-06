@@ -37,6 +37,7 @@ describe('unit text', () => {
     <string>/opt/node/bin/node</string>
     <string>/opt/aquaman/dist/cli/index.js</string>
     <string>daemon</string>
+    <string>--wait-for-config</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -65,7 +66,7 @@ Description=aquaman credential proxy daemon
 
 [Service]
 Type=simple
-ExecStart="/opt/node/bin/node" "/opt/aquaman/dist/cli/index.js" daemon
+ExecStart="/opt/node/bin/node" "/opt/aquaman/dist/cli/index.js" daemon --wait-for-config
 Restart=on-failure
 Environment="PATH=/opt/node/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
@@ -93,7 +94,8 @@ WantedBy=default.target
   it('launchd agent: a path with spaces, &, <, > and quotes is escaped, one string per argument', () => {
     const plist = buildLaunchdPlist({ nodePath: `${awkward}/node`, cliPath: `${awkward}/cli.js`, configDir: awkward, configDirEnv: awkward });
     const escaped = '/Users/a b/R&amp;D &lt;x&gt;/it&apos;s &quot;node&quot;/50%/$HOME/back\\slash';
-    expect(plist).toContain(`    <string>${escaped}/node</string>\n    <string>${escaped}/cli.js</string>\n    <string>daemon</string>`);
+    expect(plist).toContain(`    <string>${escaped}/node</string>\n    <string>${escaped}/cli.js</string>\n    <string>daemon</string>
+    <string>--wait-for-config</string>`);
     expect(plist).toContain(`<string>${escaped}/daemon.log</string>`);
     expect(plist).toContain(`<key>AQUAMAN_CONFIG_DIR</key>\n    <string>${escaped}</string>`);
     expect(plist).toContain(`<string>${escaped}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>`);
@@ -107,7 +109,7 @@ WantedBy=default.target
     const unit = buildSystemdUnit({ nodePath: `${plain}/node`, cliPath: `${plain}/cli.js`, configDir: awkward, configDirEnv: awkward });
     const exec = '/Users/a b/R&D <x>/it\'s \\"node\\"/50%%/HOME/back\\\\slash';
     const envValue = '/Users/a b/R&D <x>/it\'s \\"node\\"/50%%/$HOME/back\\\\slash';
-    expect(unit).toContain(`ExecStart="${exec}/node" "${exec}/cli.js" daemon\n`);
+    expect(unit).toContain(`ExecStart="${exec}/node" "${exec}/cli.js" daemon --wait-for-config\n`);
     // `Environment=` does not expand variables, so nothing is doubled there.
     expect(unit).toContain(`Environment="AQUAMAN_CONFIG_DIR=${envValue}"\n`);
     expect(unit).toContain(`Environment="PATH=${exec}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"\n`);

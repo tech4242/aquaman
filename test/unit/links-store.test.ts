@@ -610,7 +610,7 @@ describe('links: store layer', () => {
         ok: true,
         pending: true,
         locator: GH,
-        manual: `aquaman credentials link github/token '${GH}' && aquaman broker allow aquaman://github/token`,
+        manual: `aquaman credentials link github/token '${GH}' && aquaman request aquaman://github/token`,
       });
       expect(await linkRequestPlan(linker(), 'stripe', 'secret_key', "vault://secret/it's#key", true)).toEqual({
         ok: true,
@@ -684,7 +684,7 @@ describe('links: store layer', () => {
 
     it('a link that is not declared says the proxy adds the value and commands are not given it', () => {
       const lines = promptMessage({ ...base, from: GH, linkOnly: true }, 'approval').split('\n');
-      expect(lines[4]).toBe('Allow makes aquaman read that item whenever this credential is used. aquaman does not change or delete the item. The value is added to requests aquaman forwards for this service; it is not given to commands unless the credential is also declared (aquaman broker allow). Deny if you did not expect this, or if the item named below is not one you want used this way.');
+      expect(lines[4]).toBe('Allow makes aquaman read that item whenever this credential is used. aquaman does not change or delete the item. The value is added to requests aquaman forwards for this service; it is not given to commands unless a person also approves that (aquaman request). Deny if you did not expect this, or if the item named below is not one you want used this way.');
       expect(lines.join('\n')).not.toContain('will be given the value');
       // Everything around that sentence is the ordinary link dialog.
       const ordinary = promptMessage({ ...base, from: GH }, 'approval').split('\n');

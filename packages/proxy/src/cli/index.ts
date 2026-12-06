@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto';
 import {
   loadConfig,
   loadStoredConfig,
+  configFileProblem,
   getConfigDir,
   getConfigPath,
   ensureConfigDir,
@@ -43,6 +44,10 @@ import { registerLinkCommands, refuseIfLinked, listedCredential, reportLinks, ch
 import { fileURLToPath } from 'node:url';
 
 import { createCredentialProxy, SocketPathError } from '../daemon.js';
+import { recordInAuditLog, formatAccess, unansweredIntents } from '../audit-record.js';
+import { vaultCliEnv, pinnedPath } from '../core/credentials/vault-cli.js';
+import { desktopSession, dialogInsteadOfTerminal } from '../desktop-session.js';
+import { RefApprovals } from '../core/credentials/ref-approvals.js';
 import { createServiceRegistry, ServiceRegistry } from '../service-registry.js';
 import { createOpenClawIntegration, authProfilesAreSqliteOnly, legacyAuthProfilesBlockProviders, pluginInstallNeedsCapabilityConsent, pluginProvenanceIsReported } from '../openclaw/integration.js';
 import { supportsSecretRefIntegrations, wireSecretRefProviders, secretRefWiringStatus } from '../openclaw/secretref.js';
@@ -175,13 +180,6 @@ function storeOptionsFromConfig(config: WrapperConfig): CredentialStoreOptions {
  * session taken or dropped change what the proxy holds (`rotate`); everything
  * else injects a credential (`use`).
  */
-function auditOperation(method: string): 'read' | 'rotate' | 'use' {
-  if (method === 'BROKER') return 'read';
-  // A broker request stores or declares a credential; the rest are a person's decisions too.
-  if (method === 'BROKER_REQUEST' || method === 'SERVICE_CONSENT' || method === 'VAULT_UNLOCK' || method === 'VAULT_LOCK') return 'rotate';
-  return 'use';
-}
-
 /** What a serving process prints at start when its vault needs a person's session. */
 function reportVaultState(store: { vaultState?(): string }): void {
   if (store.vaultState?.() === 'locked') {
@@ -213,6 +211,46 @@ function loadLoopbackOptions(config: WrapperConfig): { port: number; token: stri
     return undefined;
   }
   return { port: lb.port || DEFAULT_LOOPBACK_PORT, token: lb.token, host };
+}
+
+/**
+ * A serving process does not start on a config file it cannot use: the
+ * defaults would serve without the request policy and the declared references
+ * the file holds.
+ */
+function loadServingConfig(): ReturnType<typeof loadConfig> {
+  const problem = configFileProblem();
+  if (problem) {
+    console.error(`Not starting: ${problem}.`);
+    console.error('Starting with default settings would drop the request policy and the other settings in that file.');
+    console.error('Fix: correct the file, or move it away to start from the defaults. aquaman doctor reports the same problem until it is gone.');
+    process.exit(1);
+  }
+  return loadConfig();
+}
+
+/**
+ * Under a service manager an exit is answered with a restart, every few
+ * seconds and for good, so a daemon started by the login item waits here on a
+ * config file it refuses: nothing is bound and nothing is served, the reason
+ * is printed once (and again when it changes), and the daemon starts when
+ * the file is corrected.
+ */
+async function waitForUsableConfig(everyMs = 3000): Promise<void> {
+  let said: string | null = null;
+  for (;;) {
+    const problem = configFileProblem();
+    if (!problem) {
+      if (said !== null) console.error('The config file can be used now. Starting.');
+      return;
+    }
+    if (problem !== said) {
+      console.error(`Not starting: ${problem}.`);
+      console.error('Nothing is served until the file is corrected or moved away; this process waits for that. aquaman doctor reports the same problem.');
+      said = problem;
+    }
+    await new Promise((resolve) => setTimeout(resolve, everyMs));
+  }
 }
 
 /** Broker scope for `aquaman daemon`, or undefined when `broker.enabled: false`. */
@@ -254,7 +292,7 @@ function writeBrokerAllowedRefs(refs: string[], mode: 'allow' | 'revoke'): Recor
   return raw;
 }
 
-function updateBrokerAllowedRefs(refs: string[], mode: 'allow' | 'revoke'): void {
+async function updateBrokerAllowedRefs(refs: string[], mode: 'allow' | 'revoke'): Promise<void> {
   const invalid = refs.filter(r => !parseAquamanRef(r));
   if (invalid.length > 0) {
     console.error(`Invalid ref${invalid.length > 1 ? 's' : ''}: ${invalid.join(', ')}`);
@@ -270,10 +308,42 @@ function updateBrokerAllowedRefs(refs: string[], mode: 'allow' | 'revoke'): void
 
   const raw = writeBrokerAllowedRefs(refs, mode);
 
-  const verb = mode === 'allow' ? 'Allowed' : 'Revoked';
+  const verb = mode === 'allow' ? 'Declared' : 'Revoked';
   for (const ref of refs) console.log(`${verb}: ${ref}`);
   if (mode === 'allow') {
-    console.log('\nAny process running as you can now fetch these values from `aquaman daemon`. Only allow refs you intend to materialize.');
+    console.log('\nA declared reference is handed out once a person has approved it. For each one, run:');
+    for (const ref of refs) console.log(`  aquaman request ${ref}`);
+    console.log('After that any process running as you can fetch the value from `aquaman daemon`. Only approve refs you intend to materialize.');
+  } else {
+    // The approval is aquaman's own record in the vault. If the vault cannot
+    // be opened from here it stays, and does nothing for a reference that is
+    // no longer declared.
+    try {
+      const store = await createCredentialStore(storeOptionsFromConfig(loadConfig()));
+      const approvals = new RefApprovals(store);
+      let removed = false;
+      for (const ref of refs) {
+        const { service, key } = parseAquamanRef(ref)!;
+        removed = (await approvals.revoke(service, key)) || removed;
+      }
+      // A running daemon may hold the record, and the value, in memory. If it
+      // cannot be made to forget them the person is told, with the step that
+      // always works: a program can use up the daemon's drops for the minute.
+      if (removed) {
+        const dropped = await proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/_cache/drop', {}, 5000);
+        const backend = loadConfig().credentials.backend;
+        const keptInMemory = backend === 'systemd-creds' || backend === 'keepassxc';
+        const running = !('error' in dropped) || dropped.code !== 'proxy_unreachable';
+        const forgot = !('error' in dropped) && dropped.status === 200 && (dropped.json?.status === 'dropped' || !keptInMemory);
+        if (running && !forgot) {
+          console.error('\nThe running daemon did not forget what it holds in memory, so it can still hand these values out until it is restarted or its cache expires.');
+          console.error('Fix: aquaman stop, then aquaman daemon');
+          process.exitCode = 4;
+        }
+      }
+    } catch (err) {
+      console.error(`The approval record in the vault could not be updated (${err instanceof Error ? err.message : String(err)}). The references are no longer declared in config.yaml; one that a project still binds stays approved until this succeeds.`);
+    }
   }
   if (raw.broker.enabled === false) {
     console.log('Note: broker.enabled is false in config.yaml, so the broker is off regardless.');
@@ -371,8 +441,11 @@ const writePidFile = () => {
 const readPidFile = (): number | null => {
   const pidFile = getPidFile();
   if (!fs.existsSync(pidFile)) return null;
-  const pid = parseInt(fs.readFileSync(pidFile, 'utf-8').trim(), 10);
-  return isNaN(pid) ? null : pid;
+  // A whole number above 1 and nothing else: 0, -1 and a negative number address groups of processes when signalled.
+  const text = fs.readFileSync(pidFile, 'utf-8').trim();
+  if (!/^[0-9]{1,10}$/.test(text)) return null;
+  const pid = Number(text);
+  return pid > 1 ? pid : null;
 };
 
 const removePidFile = () => {
@@ -585,7 +658,7 @@ program
 
       const os_ = byName.get('openshell');
       if (os_) {
-        lines.push(aqua('NVIDIA OpenShell integration'));
+        lines.push(aqua('OpenShell integration'));
         for (const sub of helper.visibleCommands(os_).filter((s: any) => s.name() !== 'help')) {
           lines.push(renderRow(`openshell ${sub.name()}`, sub.description() || ''));
         }
@@ -655,6 +728,10 @@ program
       console.log(`    \u2717 Config missing (${configPath})`);
       console.log('      \u2192 Run: aquaman setup');
       issues++;
+    } else if (configFileProblem()) {
+      console.log(`    \u2717 Config cannot be used: ${configFileProblem()}`);
+      console.log('      \u2192 The daemon does not start on it. Correct the file, or move it away to start from the defaults.');
+      issues++;
     } else {
       // Vault \u2014 backend + creds
       try {
@@ -700,6 +777,13 @@ program
           issues++;
         } else if (vault === 'unlocked') {
           console.log('    \u2713 The daemon\'s vault is unlocked (session in memory only)');
+        }
+        if (vault !== 'locked') {
+          const serving = loadConfig();
+          for (const line of await approvalLines(serving, (daemonBrokerScope(serving)?.declared() ?? []).map((d) => d.ref))) {
+            console.log(`    ${line.text}`);
+            if (line.issue) issues++;
+          }
         }
       } catch {
         console.log(`    \u2717 Proxy not running`);
@@ -950,7 +1034,7 @@ openclaw
   .option('--no-launch', 'Start daemon only, do not launch OpenClaw')
   .option('--dry-run', 'Show what would be done without executing')
   .action(async (options) => {
-    const config = loadConfig();
+    const config = loadServingConfig();
 
     if (options.dryRun) {
       console.log('Dry run - would start with this configuration:\n');
@@ -1012,12 +1096,7 @@ openclaw
       onVaultUnlocked: () => vaultOpened.run(),
       // Returned, so the proxy knows whether the entry was written.
       onRequest: (info) => {
-        return auditLogger.logCredentialAccess('system', 'system', {
-          service: info.service,
-          operation: auditOperation(info.method),
-          success: !info.error,
-          error: info.error
-        });
+        return recordInAuditLog(auditLogger, info);
       }
     });
     await startProxyOrExit(credentialProxy);
@@ -1109,6 +1188,37 @@ program
       return;
     }
 
+    // A pid file is a number in a file: the process it names may have exited
+    // and the number been given to something else. The proxy on the socket
+    // says which process it is, and only that process is signalled unasked.
+    const sockPath = path.join(getConfigDir(), 'proxy.sock');
+    // A daemon waiting on its vault's tool answers late, so it is asked more than once.
+    let serving = await proxyPid(sockPath);
+    for (let i = 0; i < 4 && serving === null; i++) serving = await proxyPid(sockPath);
+    if (serving !== pid) {
+      const found = serving === null
+        ? `No proxy on ${sockPath} says which process it is (none answered in time, or it is busy), so process ${pid} from the PID file cannot be confirmed to be the daemon.`
+        : `The proxy on ${sockPath} is process ${serving}, not process ${pid} from the PID file.`;
+      if (!(process.stdin.isTTY && process.stdout.isTTY)) {
+        console.error(found);
+        console.error(`Nothing was stopped. Fix: check what process ${pid} is (ps -p ${pid}) and stop it yourself, or run aquaman stop in a terminal.`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(found);
+      const rl = (await import('node:readline')).createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await new Promise<string>((resolve) => {
+        rl.once('close', () => resolve(''));
+        rl.question(`Stop process ${pid} anyway? [y/N] `, resolve);
+      });
+      rl.close();
+      if (answer.trim().toLowerCase() !== 'y') {
+        console.log('Nothing was stopped.');
+        process.exitCode = 1;
+        return;
+      }
+    }
+
     console.log(`Stopping daemon (PID ${pid})...`);
     try {
       process.kill(pid, 'SIGTERM');
@@ -1126,8 +1236,10 @@ program
       }
 
       removePidFile();
-      const sockPath = path.join(getConfigDir(), 'proxy.sock');
-      try { fs.unlinkSync(sockPath); } catch { /* already removed */ }
+      // The socket is removed only when it was this daemon's: another proxy may have taken it over since.
+      if (serving === pid || serving === null) {
+        try { fs.unlinkSync(sockPath); } catch { /* already removed */ }
+      }
       console.log('Daemon stopped.');
     } catch (err) {
       console.error('Failed to stop daemon:', err);
@@ -1138,7 +1250,9 @@ program
 program
   .command('daemon')
   .description('Run the credential proxy daemon (for advanced users)')
-  .action(async () => {
+  .option('--wait-for-config', 'With a config file the daemon refuses, wait until it is corrected instead of exiting (the login item starts the daemon this way)')
+  .action(async (daemonOpts: { waitForConfig?: boolean }) => {
+    if (daemonOpts.waitForConfig) await waitForUsableConfig();
     // Check if daemon is already running
     // A pid file can outlive its daemon (a crash, a power loss), and after a
     // reboot its number may belong to some other process. Only a proxy that
@@ -1146,12 +1260,15 @@ program
     // otherwise a daemon started at login would refuse to start for good.
     const existingPid = readPidFile();
     const socketPath = path.join(getConfigDir(), 'proxy.sock');
-    if (existingPid && isProcessRunning(existingPid) && (await proxyPid(socketPath)) === existingPid) {
+    // A daemon waiting on its vault's tool answers late; it is asked more than once before its socket is taken.
+    let answering = existingPid && isProcessRunning(existingPid) ? await proxyPid(socketPath) : null;
+    for (let i = 0; i < 4 && existingPid && isProcessRunning(existingPid) && answering === null; i++) answering = await proxyPid(socketPath);
+    if (existingPid && answering === existingPid) {
       console.error(`Daemon is already running (PID ${existingPid}). Use 'aquaman stop' first.`);
       process.exit(1);
     }
 
-    const config = loadConfig();
+    const config = loadServingConfig();
 
     console.log('Starting aquaman credential proxy daemon...\n');
 
@@ -1172,6 +1289,8 @@ program
       console.error('Fix the backend configuration and retry. Run: aquaman doctor');
       process.exit(1);
     }
+    // Read through the daemon's cache, so an unapproved reference asked for again does not start the vault's tool again.
+    const refApprovals = new RefApprovals(credentialStore);
 
     // Initialize service registry
     const serviceRegistry = createServiceRegistry({ configPath: config.services.configPath });
@@ -1193,6 +1312,7 @@ program
       loopback: loadLoopbackOptions(config),
       onVaultUnlocked: () => vaultOpened.run(),
       broker: brokerScope,
+      refApprovals,
       // `aquaman request`: the human supplies or approves a credential in a
       // dialog this daemon shows. Off when the broker is off.
       credentialRequests: brokerScope
@@ -1204,12 +1324,7 @@ program
         : undefined,
       // Returned, so the proxy knows whether the entry was written.
       onRequest: (info) => {
-        return auditLogger.logCredentialAccess('system', 'system', {
-          service: info.service,
-          operation: auditOperation(info.method),
-          success: !info.error,
-          error: info.error
-        });
+        return recordInAuditLog(auditLogger, info);
       }
     });
     await startProxyOrExit(credentialProxy);
@@ -1223,7 +1338,7 @@ program
     if (config.openshell?.driver?.enabled) {
       try {
         const { startOpenShellDriver } = await import('../openshell/integration.js');
-        openshellDriver = await startOpenShellDriver({ config, store: credentialStore, scope: brokerScope, audit: auditLogger, version: VERSION });
+        openshellDriver = await startOpenShellDriver({ config, store: credentialStore, scope: brokerScope, approved: (service, key) => refApprovals.has(service, key), audit: auditLogger, version: VERSION });
       } catch (err) {
         openshellDriverError = err instanceof Error ? err.message : String(err);
       }
@@ -1267,7 +1382,7 @@ openclaw
   .command('plugin-mode', { hidden: true })
   .description('Run in plugin mode (invoked by OpenClaw plugin, not by humans)')
   .action(async () => {
-    const config = loadConfig();
+    const config = loadServingConfig();
     const socketPath = path.join(getConfigDir(), 'proxy.sock');
 
     // Initialize credential store
@@ -1308,12 +1423,7 @@ openclaw
       onVaultUnlocked: () => vaultOpened.run(),
       // Returned, so the proxy knows whether the entry was written.
       onRequest: (info) => {
-        return auditLogger.logCredentialAccess('system', 'system', {
-          service: info.service,
-          operation: auditOperation(info.method),
-          success: !info.error,
-          error: info.error
-        });
+        return recordInAuditLog(auditLogger, info);
       }
     });
     await startProxyOrExit(credentialProxy);
@@ -1734,9 +1844,13 @@ hermes
           });
           if (undeclared.length === 0) {
             pass(`All ${bound.refs.length} secret-source binding(s) are declared to the broker`);
+            for (const line of await approvalLines(config, bound.refs)) {
+              if (line.issue) fail(line.text.replace(/^\S+\s+/, ''));
+              else console.log(`  ${line.text}`);
+            }
           } else {
             fail(`Secret-source binding(s) not declared to the broker, so the daemon refuses them: ${undeclared.join(', ')}`);
-            console.log(`    → aquaman broker allow ${undeclared.join(' ')}`);
+            for (const u of undeclared) console.log(`    → aquaman request ${u}`);
           }
         }
       }
@@ -1792,6 +1906,45 @@ hermes
     }
   });
 
+
+/** Backends where reading the vault can ask the person, so a check does not read it unasked. */
+const VAULT_READ_CAN_PROMPT = new Set(['1password', 'bitwarden', 'keeper']);
+
+/**
+ * What a doctor says about approvals of declared references: the running
+ * daemon is asked which of them it refuses until a person approved them.
+ * Nothing when it cannot be asked (another check reports a daemon that is
+ * not running).
+ */
+async function approvalLines(config: ReturnType<typeof loadConfig>, refs: string[]): Promise<Array<{ text: string; issue: boolean }>> {
+  const asked = refs.map((ref) => parseAquamanRef(ref)).filter((r): r is NonNullable<typeof r> => r !== null);
+  if (asked.length === 0 || config.broker?.enabled === false) return [];
+  if (VAULT_READ_CAN_PROMPT.has(config.credentials.backend)) {
+    return [{ text: `\u2022 Approvals not checked here (reading them can prompt on ${config.credentials.backend}). To see them: aquaman broker list --approvals`, issue: false }];
+  }
+  const waiting: string[] = [];
+  for (let i = 0; i < asked.length; i += 64) {
+    const answer = await proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/broker/available', { refs: asked.slice(i, i + 64).map((r) => ({ service: r.service, key: r.key })) }, 5000);
+    if ('error' in answer || answer.status !== 200) return [];
+    if (Array.isArray(answer.json?.unapproved)) waiting.push(...answer.json.unapproved.filter((u: unknown): u is string => typeof u === 'string'));
+  }
+  if (waiting.length === 0) return [{ text: '\u2713 Every declared reference the daemon serves has a person\'s approval', issue: false }];
+  return [
+    { text: `\u2717 ${waiting.length} declared reference${waiting.length > 1 ? 's are' : ' is'} refused until a person approves ${waiting.length > 1 ? 'them' : 'it'}`, issue: true },
+    ...waiting.map((ref) => ({ text: `  \u2192 aquaman request ${ref}`, issue: false })),
+  ];
+}
+
+/**
+ * Where a vault's tool is, as one absolute path, so that setup starts that
+ * file with an argument list and not a name through a shell. Throws when it
+ * is not installed, as the `which` call it replaces did.
+ */
+function vaultToolPath(tool: 'op' | 'bw', execFileSync: typeof import('node:child_process').execFileSync): string {
+  const found = pinnedPath(execFileSync('which', [tool], { stdio: 'pipe', encoding: 'utf-8', env: vaultCliEnv(tool) }));
+  if (!found) throw new Error(`${tool} was not found as one absolute path`);
+  return found;
+}
 
 /** One JSON POST to the proxy over its Unix socket. */
 function proxyPost(
@@ -1910,6 +2063,14 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
     fs.writeFileSync(configPath, yamlStringify(config), { encoding: 'utf-8', mode: 0o600 });
     fs.mkdirSync(path.join(getConfigDir(), 'audit'), { recursive: true, mode: 0o700 });
     result.config = { path: configPath, created: true };
+  }
+  const unusable = configFileProblem();
+  if (unusable) {
+    // Before anything is stopped or written: the daemon would not start on this file.
+    result.error = `The config file cannot be used: ${unusable}`;
+    result.fix = 'Correct the file, or move it away to start from the defaults';
+    if (!json) { console.error(result.error); console.error(`  → ${result.fix}`); }
+    finish(1);
   }
   result.config.backend = loadConfig().credentials.backend;
   say(`  ✓ Config ${result.config.created ? 'created' : 'found'} (${configPath}, backend: ${result.config.backend})`);
@@ -2269,10 +2430,10 @@ openclaw
     // Check backend prerequisites before prompting for keys
     if (backend === '1password') {
       try {
-        const { execSync } = await import('node:child_process');
-        execSync('which op', { stdio: 'pipe' });
+        const { execFileSync } = await import('node:child_process');
+        const op = vaultToolPath('op', execFileSync);
         try {
-          execSync('op whoami', { stdio: 'pipe' });
+          execFileSync(op, ['whoami'], { stdio: 'pipe', env: vaultCliEnv('op') });
         } catch {
           console.error('  1Password CLI is installed but not signed in.');
           console.error('  Run: eval $(op signin)');
@@ -2331,10 +2492,10 @@ openclaw
       }
     } else if (backend === 'bitwarden') {
       try {
-        const { execSync } = await import('node:child_process');
-        execSync('which bw', { stdio: 'pipe' });
+        const { execFileSync } = await import('node:child_process');
+        const bw = vaultToolPath('bw', execFileSync);
         // Check status
-        const statusJson = execSync('bw status', { stdio: 'pipe', encoding: 'utf-8' });
+        const statusJson = execFileSync(bw, ['status'], { stdio: 'pipe', encoding: 'utf-8', env: vaultCliEnv('bw') });
         const status = JSON.parse(statusJson);
         if (status.status === 'unauthenticated') {
           console.error('  Bitwarden CLI is installed but not logged in.');
@@ -2350,7 +2511,7 @@ openclaw
           }
           // Verify session works
           try {
-            execSync('bw sync', { stdio: 'pipe', env: { ...process.env, BW_SESSION: session } });
+            execFileSync(bw, ['sync'], { stdio: 'pipe', env: { ...vaultCliEnv('bw'), BW_SESSION: session } });
           } catch {
             console.error('  BW_SESSION is invalid or expired.');
             console.error('  Run: export BW_SESSION=$(bw unlock --raw)');
@@ -2829,7 +2990,11 @@ openclaw
     console.log('');
 
     // 1. Config file
-    if (fs.existsSync(configPath)) {
+    if (fs.existsSync(configPath) && configFileProblem()) {
+      console.log(`  \u2717 ${aqua('Config')} cannot be used: ${configFileProblem()}`);
+      console.log('    \u2192 The proxy does not start on it. Correct the file, or move it away to start from the defaults.');
+      issues++;
+    } else if (fs.existsSync(configPath)) {
       console.log(`  \u2713 ${aqua('Config')} exists (${configPath})`);
     } else {
       console.log(`  \u2717 ${aqua('Config')} missing (${configPath})`);
@@ -3389,10 +3554,11 @@ audit
       return;
     }
 
+    const unanswered = unansweredIntents(entries);
     for (const entry of entries) {
       const time = new Date(entry.timestamp).toISOString();
       const type = entry.type.toUpperCase().padEnd(16);
-      console.log(`${time} [${type}] ${formatEntry(entry)}`);
+      console.log(`${time} [${type}] ${formatEntry(entry, unanswered.has(entry.id))}`);
     }
   });
 
@@ -3555,6 +3721,45 @@ credentials
     for (const cred of creds) {
       console.log(`  ${listedCredential(cred)}`);
     }
+  });
+
+credentials
+  .command('refresh')
+  .description('Make the running daemon forget the credential values it holds in memory, so the next use reads the vault')
+  .addHelpText('after', `
+Use it after changing or removing a credential in the vault itself, when the
+daemon would otherwise go on serving the value it read earlier until its cache
+expires. Nothing in the vault is changed.
+
+Exit codes:
+  0  the daemon dropped its cache, or keeps none
+  3  the daemon is not running
+  4  the daemon did not answer as expected`)
+  .action(async () => {
+    const response = await proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/_cache/drop', {}, 5000);
+    if ('error' in response) {
+      console.error('The daemon is not running, so there is no cache to drop.');
+      console.error('Fix: start it with: aquaman daemon');
+      process.exit(3);
+    }
+    if (response.status !== 200) {
+      console.error(`The daemon did not drop its cache: ${response.json?.error ?? `HTTP ${response.status}`}`);
+      if (response.json?.fix) console.error(`Fix: ${response.json.fix}`);
+      process.exit(4);
+    }
+    if (response.json.status === 'dropped') {
+      console.log('The daemon dropped its cached credential values. The next use of each reads the vault.');
+      return;
+    }
+    const backend = loadConfig().credentials.backend;
+    if (backend === 'systemd-creds' || backend === 'keepassxc') {
+      console.log(`Nothing was dropped: the ${backend} backend keeps what it has read in the daemon's memory, and this command does not reach that.`);
+      console.log('Fix: restart the daemon to make it read the vault again (aquaman stop, then aquaman daemon).');
+      process.exit(4);
+    }
+    console.log(backend === 'encrypted-file'
+      ? 'Nothing to drop: the encrypted-file backend reads the file again whenever it changes.'
+      : 'Nothing to drop: the daemon keeps no cache with this backend, so every use already reads the vault.');
   });
 
 registerLinkCommands(credentials, (config) => createCredentialStore({ ...storeOptionsFromConfig(config), links: 'always' }), proxyPost);
@@ -3781,10 +3986,10 @@ policy
     console.log(result.allowed ? `  \u2713 ALLOWED ${why}` : `  \u2717 DENIED ${why}`);
   });
 
-// ── aquaman openshell …: NVIDIA OpenShell external credential driver (v0.17.0+) ──
+// ── aquaman openshell …: OpenShell external credential driver (v0.17.0+) ──
 const openshell = program
   .command('openshell')
-  .description('NVIDIA OpenShell integration: aquaman as the gateway credential driver');
+  .description('OpenShell integration: aquaman as the gateway credential driver');
 
 /** Edit config.yaml `openshell.driver` in the raw file so env overrides are never persisted. */
 function updateOpenShellDriverConfig(enabled: boolean, socketPath?: string): void {
@@ -3836,7 +4041,7 @@ openshell
     console.log('\n2. Restart aquaman, then the gateway:');
     console.log('   aquaman stop; aquaman daemon');
     console.log('\n3. Create providers by reference. The secret stays in your vault; nothing is copied:');
-    console.log(`   ${aqua('aquaman broker allow aquaman://anthropic/api_key')}`);
+    console.log(`   ${aqua('aquaman request aquaman://anthropic/api_key')}`);
     console.log(`   openshell provider create --name claude --type anthropic --credential ANTHROPIC_API_KEY=aquaman://anthropic/api_key`);
     console.log('\n   A plain value (--credential KEY=sk-...) is stored in your vault under the "openshell" service instead.');
     console.log(`\nCheck everything with: ${aqua('aquaman openshell doctor')}`);
@@ -3889,7 +4094,7 @@ openshell
     } else {
       const n = scope.declared().length;
       if (n > 0) pass(`${n} declared ref${n === 1 ? '' : 's'} usable by reference (aquaman broker list)`);
-      else console.log('  • No declared refs yet: reference-mode providers will be refused until you run aquaman broker allow <ref>');
+      else console.log('  • No declared refs yet: reference-mode providers will be refused until you run aquaman request <ref>');
     }
 
     if (opts.gatewayConfig) {
@@ -3909,6 +4114,17 @@ openshell
     if (failed > 0) { console.log(`  ${failed} check${failed === 1 ? '' : 's'} failed.\n`); process.exit(1); }
     console.log('  All checks passed.\n');
   });
+
+/** A typed `yes` at the terminal, asked on stderr so a `--json` answer on stdout stays one object. */
+async function askYesAtTerminal(question: string): Promise<boolean> {
+  const readline = await import('node:readline');
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    let answered = false;
+    rl.question(question, (answer: string) => { answered = true; rl.close(); resolve(answer.trim().toLowerCase() === 'yes'); });
+    rl.on('close', () => { if (!answered) resolve(false); });
+  });
+}
 
 /** `audit.maxArchives` when it is a usable number; otherwise the logger's own default. */
 function auditMaxArchives(config: WrapperConfig): number | undefined {
@@ -3936,7 +4152,8 @@ const broker = program
 broker
   .command('list')
   .description('List the refs the daemon broker will materialize, and where each is declared')
-  .action(() => {
+  .option('--approvals', 'Also read from the vault which refs a person has approved')
+  .action(async (opts: { approvals?: boolean }) => {
     const config = loadConfig();
     console.log('Credential broker: served by `aquaman daemon` only. OpenClaw-hosted proxies never hand out credential values.\n');
     if (config.broker?.enabled === false) {
@@ -3948,7 +4165,21 @@ broker
     if (declared.length === 0) {
       console.log('  No declared refs — every broker request is refused.');
     }
-    for (const d of declared) console.log(`  ${d.ref}  (${d.source})`);
+    // Which of them a person approved. Reading that needs the vault, which on some backends asks the person, so it is done on request.
+    let approved: Set<string> | null = null;
+    if (opts.approvals) try {
+      approved = new Set(await new RefApprovals(await createCredentialStore(storeOptionsFromConfig(config))).list());
+    } catch {
+      approved = null;
+    }
+    const state = (ref: string) => {
+      const p = parseAquamanRef(ref);
+      if (!approved || !p) return '';
+      return approved.has(`${p.service}/${p.key}`) ? ', approved' : `, not approved yet: aquaman request ${ref}`;
+    };
+    for (const d of declared) console.log(`  ${d.ref}  (${d.source}${state(d.ref)})`);
+    if (opts.approvals && !approved && declared.length > 0) console.log('\n  The vault could not be read, so which of these a person approved is not shown.');
+    if (!opts.approvals && declared.length > 0) console.log('\n  A declared ref is handed out once a person approved it (aquaman request <ref>). To see which are: aquaman broker list --approvals');
     const err = scope.declarationError();
     if (err) console.log(`\n  ⚠ ${err} — refs declared there are refused until it parses`);
     console.log(`\n  Never over the loopback listener: ${HERMES_SUPPORTED_SERVICES.join(', ')} (process-isolated on the proxy path)`);
@@ -3958,18 +4189,18 @@ broker
 
 broker
   .command('allow')
-  .description('Allow aquaman://service/key refs to be materialized (e.g. Hermes secret-source bindings)')
+  .description('Declare aquaman://service/key refs (e.g. Hermes secret-source bindings). A person approves each with `aquaman request <ref>` before it is handed out')
   .argument('<refs...>', 'one or more aquaman://service/key refs')
-  .action((refs: string[]) => {
-    updateBrokerAllowedRefs(refs, 'allow');
+  .action(async (refs: string[]) => {
+    await updateBrokerAllowedRefs(refs, 'allow');
   });
 
 broker
   .command('revoke')
-  .description('Stop materializing refs added with `aquaman broker allow`')
+  .description('Stop materializing refs added with `aquaman broker allow`, and remove their approval')
   .argument('<refs...>', 'one or more aquaman://service/key refs')
-  .action((refs: string[]) => {
-    updateBrokerAllowedRefs(refs, 'revoke');
+  .action(async (refs: string[]) => {
+    await updateBrokerAllowedRefs(refs, 'revoke');
   });
 
 // v0.16.0: fills the "run a command, read the secret from stdout" slot every
@@ -3980,7 +4211,7 @@ broker
 program
   .command('get')
   .description('Print a declared credential to stdout, via the running daemon (for host credential-helper commands)')
-  .argument('<ref>', 'aquaman://service/key, declared with `aquaman broker allow` or in projects.yaml')
+  .argument('<ref>', 'aquaman://service/key, declared and approved by a person (`aquaman request <ref>`)')
   .option('--show', 'Allow printing to an interactive terminal')
   .option('--timeout <ms>', 'How long to wait for the daemon (vaults that prompt may need longer)', '15000')
   .addHelpText('after', `
@@ -4021,7 +4252,7 @@ against the broker scope and written to the audit log.`)
     }
     console.error(`Error: ${result.error}`);
     if (result.code === 'broker_ref_not_declared') {
-      console.error(`Fix: aquaman broker allow ${ref}`);
+      console.error(`Fix: aquaman request ${ref}`);
     } else if (result.code === 'broker_disabled') {
       console.error('Fix: the proxy on this socket does not serve the broker. If the OpenClaw plugin started it, run `aquaman daemon` instead (the last proxy started owns the socket).');
     } else if (result.fix) {
@@ -4152,6 +4383,39 @@ Example:
     const { status, json } = response as { status: number; json: any };
     if (status !== 200) {
       out({ status: 'error', ref, error: json.error, code: json.code, fix: json.fix }, 4);
+    }
+
+    // No dialog can be shown on this machine. At a terminal the question is
+    // put here, for a value that is already stored; this is the only way to
+    // this fallback, as for links.
+    const session = json.status === 'pending' && json.code === 'prompt_unavailable' ? desktopSession() : null;
+    if (session) {
+      // Whatever answered on the socket, a person at this machine can be shown a dialog.
+      const instead = dialogInsteadOfTerminal(session, json.reason);
+      json.reason = instead.reason;
+      json.fix = instead.fix;
+    } else if (json.status === 'pending' && json.code === 'prompt_unavailable' && !routeArgs.length && opts.from === undefined && process.stdin.isTTY && process.stderr.isTTY && !isReservedService(parsed!.service)) {
+      try {
+        const store = await createCredentialStore(storeOptionsFromConfig(loadConfig()));
+        if (await store.exists(parsed!.service, parsed!.key)) {
+          console.error(`No dialog can be shown on this machine (${json.reason}).`);
+          console.error(`Approving ${ref} means commands in a project that binds it are given the value, and other software running as you can ask the daemon for it.`);
+          if (!(await askYesAtTerminal('Type yes to approve it: '))) {
+            out({ status: 'declined', ref, reason: 'not approved at the terminal' }, 2);
+          }
+          await new RefApprovals(store).approve(parsed!.service, parsed!.key);
+          writeBrokerAllowedRefs([ref], 'allow');
+          // A running daemon may have the record in its cache.
+          await proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/_cache/drop', {}, 5000);
+          json.status = 'approved';
+          json.reason = undefined;
+          json.fix = undefined;
+        } else {
+          json.fix = `aquaman credentials add ${parsed!.service} ${parsed!.key}   (then run this command again)`;
+        }
+      } catch (err) {
+        json.reason = `${json.reason}; the vault could not be opened here: ${err instanceof Error ? err.message : String(err)}`;
+      }
     }
 
     const result: Record<string, unknown> = { status: json.status, ref, reason: json.reason, fix: json.fix };
@@ -4720,14 +4984,14 @@ function formatServicePolicy(name: string, sp: ServicePolicy, indent = '  '): st
   return lines.join('\n');
 }
 
-function formatEntry(entry: any): string {
+function formatEntry(entry: any, unanswered = false): string {
   switch (entry.type) {
     case 'tool_call':
       return `${entry.data.tool} ${JSON.stringify(entry.data.params).slice(0, 80)}`;
     case 'tool_result':
       return `Result for ${entry.data.toolCallId}`;
     case 'credential_access':
-      return `${entry.data.service} ${entry.data.operation} ${entry.data.success ? 'OK' : `FAIL: ${entry.data.error || 'unknown'}`}${entry.data.note ? ` (${entry.data.note})` : ''}`;
+      return formatAccess(entry.data, unanswered);
     default:
       return JSON.stringify(entry.data).slice(0, 80);
   }

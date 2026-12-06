@@ -523,6 +523,9 @@ describe('routing a program through the proxy to AWS (sigv4)', () => {
       expect(JSON.parse(res.body)).toMatchObject({ code: 'sigv4_local_token_in_url', fix: expect.any(String) });
       expect(aws.requests.length).toBe(0);
       expect(store.gets).toBe(before);
+      // Neither local token is written to the log with the refusal.
+      expect(JSON.stringify(log)).not.toContain(token);
+      expect(JSON.stringify(log)).not.toContain(LOOPBACK_TOKEN);
     });
 
     it('the stored session token is sent and signed when there is one, and the client\'s never is', async () => {
@@ -826,14 +829,17 @@ describe('routing a program through the proxy to AWS (sigv4)', () => {
       expect(aws.requests.length).toBe(1);
     });
 
-    it('a request the policy allows is signed and forwarded, with one audit entry', async () => {
+    it('a request the policy allows is signed and forwarded, recorded before it is sent and again with its outcome', async () => {
       const token = await routeToken();
       log.length = 0;
       const res = await send(address(), { method: 'DELETE', path: '/aws/other-bucket/key', headers: { Authorization: sigv4(token) } });
       expect(res.status).toBe(200);
-      expect(log).toHaveLength(1);
-      expect(log[0]).toMatchObject({ service: 'aws', method: 'DELETE', statusCode: 200, authenticated: true });
-      expect(log[0].error).toBeUndefined();
+      expect(log).toHaveLength(2);
+      expect(log[0]).toMatchObject({ service: 'aws', method: 'DELETE', phase: 'intent', authenticated: true, caller: 'route' });
+      expect(log[0].statusCode).toBeUndefined();
+      expect(log[1]).toMatchObject({ service: 'aws', method: 'DELETE', phase: 'outcome', statusCode: 200, authenticated: true, caller: 'route' });
+      expect(log[1].id).toBe(log[0].id);
+      expect(log[1].error).toBeUndefined();
     });
 
     // Policy matches the method and the path. Many AWS APIs put the action in

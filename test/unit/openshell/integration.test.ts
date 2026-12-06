@@ -20,8 +20,8 @@ import {
 import type { DriverAccessEvent } from '../../../packages/proxy/src/openshell/credential-driver.js';
 
 function recordingSink() {
-  const calls: { agentId: string; access: Parameters<AuditSink['logCredentialAccess']>[2] }[] = [];
-  const sink: AuditSink = { logCredentialAccess: (_s, agentId, access) => { calls.push({ agentId, access }); } };
+  const calls: { agentId: string; access: Parameters<AuditSink['logCredentialAccess']>[2]; durable: boolean }[] = [];
+  const sink: AuditSink = { logCredentialAccess: (_s, agentId, access, options) => { calls.push({ agentId, access, durable: options?.durable === true }); } };
   return { sink, calls };
 }
 
@@ -63,13 +63,14 @@ describe('OpenShell integration glue', () => {
     it('logs a resolve as a read by the openshell agent', () => {
       const { sink, calls } = recordingSink();
       auditDriverAccess(sink, ev({}));
-      expect(calls).toEqual([{ agentId: 'openshell', access: { service: 'anthropic', operation: 'read', success: true, error: undefined } }]);
+      // Flushed before it returns: the value is handed to the gateway on the strength of this entry.
+      expect(calls).toEqual([{ agentId: 'openshell', access: { service: 'anthropic', operation: 'read', success: true, error: undefined, caller: 'openshell' }, durable: true }]);
     });
 
     it('logs a refused resolve as a failed read naming the ref', () => {
       const { sink, calls } = recordingSink();
       auditDriverAccess(sink, ev({ success: false, error: 'not declared' }));
-      expect(calls[0].access).toEqual({ service: 'anthropic', operation: 'read', success: false, error: 'aquaman://anthropic/api_key: not declared' });
+      expect(calls[0].access).toEqual({ service: 'anthropic', operation: 'read', success: false, error: 'aquaman://anthropic/api_key: not declared', caller: 'openshell' });
     });
 
     it('logs copy-mode writes and deletes as rotations', () => {
@@ -77,6 +78,7 @@ describe('OpenShell integration glue', () => {
       auditDriverAccess(sink, ev({ op: 'store', mode: 'copy', service: 'openshell', ref: 'aquaman://openshell/o.K' }));
       auditDriverAccess(sink, ev({ op: 'delete', mode: 'copy', service: 'openshell', ref: 'aquaman://openshell/o.K' }));
       expect(calls.map((c) => c.access.operation)).toEqual(['rotate', 'rotate']);
+      expect(calls.map((c) => c.durable)).toEqual([false, false]);
     });
 
     it('records nothing for a successful reference validation or reference delete (no value handed out)', () => {

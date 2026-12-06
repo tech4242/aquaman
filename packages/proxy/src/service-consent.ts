@@ -43,7 +43,8 @@ export interface PromptLimiter {
 }
 
 export interface ServiceConsentContext {
-  fromLoopback: boolean;
+  /** Whether the caller is the operator, on the owner-only socket. Nobody else is asked. */
+  operator: boolean;
   /** Absent on a proxy that shows no dialogs (OpenClaw-hosted, or the broker switched off). */
   prompter: CredentialPrompter | undefined;
   limiter: PromptLimiter;
@@ -93,7 +94,7 @@ export async function handleServiceConsent(req: IncomingMessage, res: ServerResp
     });
     return;
   }
-  if (ctx.fromLoopback) {
+  if (!ctx.operator) {
     reply(404, {
       error: 'A login item is only approved over the Unix socket',
       fix: SERVICE_CONSENT_MANUAL,

@@ -18,6 +18,7 @@
  *     proven in nist/au-10-tamper-evident.test.ts.
  */
 
+import * as http from 'node:http';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { CredentialProxy, createCredentialProxy, createServiceRegistry } from 'aquaman-proxy';
 import { MemoryStore } from 'aquaman-core';
@@ -176,15 +177,47 @@ describe('Loopback listener — compliance (Hermes path)', () => {
       expect(entry!.authenticated).toBe(true);
     });
 
-    it('does not emit an audit entry for a token-rejected request', async () => {
-      await fetch(`${baseUrl}/anthropic/v1/messages`, {
+    it('records requests refused for their token as one entry and a count, never one entry each, and never under a service', async () => {
+      const refusedOnce = () => fetch(`${baseUrl}/anthropic/v1/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': 'not-the-token' },
         body: JSON.stringify({ model: 'claude-3', messages: [] }),
       });
-      // A 401 at the gate never reaches credential injection, so there is no
-      // credential-access event to record.
+      for (let i = 0; i < 25; i++) expect((await refusedOnce()).status).toBe(401);
+      // The first is written at once.
+      expect(requestLog.map((r) => `${r.service} ${r.method} ${r.caller}`)).toEqual(['aquaman-proxy REFUSED anonymous']);
+      expect(requestLog[0].error).toMatch(/^no_valid_token: /);
+      // The rest of the window is one entry, written when the window closes or the proxy stops.
+      await proxy.stop();
+      expect(requestLog).toHaveLength(2);
+      expect(requestLog[1].error).toBe('no_valid_token: 24 more requests on the loopback listener refused the same way within 60 s');
+      // What the caller sent is in neither: the path it asked for and the token it tried are its own text.
+      expect(JSON.stringify(requestLog)).not.toContain('not-the-token');
       expect(requestLog.find((r) => r.service === 'anthropic')).toBeUndefined();
+    });
+
+    it('records a request refused for its Host header the same way', async () => {
+      const [host, port] = proxy.getLoopbackAddress()!.split(':');
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = http.request({ host, port: Number(port), path: '/anthropic/v1/messages', headers: { Host: 'attacker.example', 'x-api-key': TOKEN } }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+        req.on('error', reject);
+        req.end();
+      });
+      expect(status).toBe(403);
+      expect(requestLog).toHaveLength(1);
+      expect(requestLog[0]).toMatchObject({ service: 'aquaman-proxy', method: 'REFUSED' });
+      expect(requestLog[0].error).toMatch(/^host_not_loopback: /);
+    });
+
+    it('a request refused for its Host is recorded even when refused tokens came first in the same minute', async () => {
+      expect((await fetch(`${baseUrl}/anthropic/v1/messages`, { headers: { 'x-api-key': 'not-the-token' } })).status).toBe(401);
+      const [host, port] = proxy.getLoopbackAddress()!.split(':');
+      await new Promise<void>((resolve, reject) => {
+        const req = http.request({ host, port: Number(port), path: '/anthropic/v1/messages', headers: { Host: 'attacker.example' } }, (res) => { res.resume(); resolve(); });
+        req.on('error', reject);
+        req.end();
+      });
+      expect(requestLog.map((r) => `${r.statusCode} ${r.error!.split(':')[0]}`)).toEqual(['401 no_valid_token', '403 host_not_loopback']);
     });
   });
 });

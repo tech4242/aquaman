@@ -319,3 +319,49 @@
 /* A ranking and a score that someone else publishes, stated plainly: a footnote to the buttons, not a third one. */
 .surface .rank { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1.5rem; margin: 1.75rem 0 0; padding-top: 0.6rem; border-top: var(--px) solid var(--ink); font-size: 0.9rem; opacity: 0.85; }
 .surface .rank .item { display: inline-flex; align-items: center; gap: 0.5rem; color: inherit; }
+
+/* Hero: what it is on the left, what each side holds on the right. */
+.herogrid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr); gap: 3.5rem; align-items: start; max-width: 92%; }
+.herogrid h1 { max-width: none; font-size: clamp(1.2rem, 2.6vw, 2.05rem); }
+.surface .herogrid .what { font-size: 1.3rem; opacity: 1; max-width: 38ch; margin-top: 1.6rem; }
+.sides { margin-top: 2.2rem; }
+.sides pre { font-size: 0.8rem; overflow-x: auto; }
+.sides .mid-arrow { font-family: var(--pixel); font-size: 0.6rem; margin: 1.1rem 0; text-align: center; }
+.sky .sun, .sky .cloud { opacity: 0.55; }
+
+/* Where it fits: the kinds of host above, one broker, the vault below. */
+.fit { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.6rem 1.1rem; max-width: 88%; }
+.uses { display: contents; }
+.use { position: relative; display: flex; flex-direction: column; gap: 0.5rem; padding: 1.2rem 1.1rem 1.4rem; }
+.use .ucap { font-family: var(--pixel); font-size: 0.56rem; line-height: 1.6; margin: 0; color: var(--deep); }
+.use b { font-size: 1.14rem; line-height: 1.25; font-weight: 650; }
+.use span { font-size: 0.95rem; line-height: 1.4; }
+.use i { position: absolute; left: 50%; bottom: -1.55rem; transform: translateX(-50%); font-style: normal; font-family: var(--pixel); font-size: 0.7rem; color: var(--y); }
+.core { grid-column: 1 / -1; display: flex; align-items: center; gap: 1.6rem; background: var(--y); }
+.core b { display: block; font-family: var(--pixel); font-weight: 400; font-size: 1rem; margin-bottom: 0.6rem; }
+.core span { font-size: 1.1rem; max-width: 60ch; display: block; }
+.core.vault { background: var(--foam); grid-column: 2 / 4; }
+.fit .updown { grid-column: 1 / -1; text-align: center; margin: -0.9rem 0; font-family: var(--pixel); font-size: 0.7rem; color: var(--y); }
+
+.d5 .proof pre { min-height: 4.6rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.d5 .proof .box p { min-height: 4.7em; }
+.swipe { display: none; font-family: var(--pixel); font-size: 0.55rem; color: var(--y); margin: 0 0 0.9rem; }
+
+/* On a narrow screen the boxes and the tiles scroll sideways, so each box still sits above the broker. */
+@media (max-width: 62rem) {
+  .herogrid { grid-template-columns: minmax(0, 1fr); max-width: none; }
+  .fit { display: flex; flex-direction: column; max-width: none; gap: 1.4rem; }
+  .uses, .d5 .proof { display: grid; grid-auto-flow: column; grid-template-columns: none; overflow-x: auto; scroll-snap-type: x mandatory; gap: 1rem; margin-inline: -1rem; padding: 0 1.4rem 1.6rem 1rem; scrollbar-width: none; }
+  .uses { grid-auto-columns: 62%; }
+  .d5 .proof { grid-auto-columns: 82%; max-width: none; padding-bottom: 1rem; }
+  .uses > *, .d5 .proof > * { scroll-snap-align: start; }
+  .use i { bottom: -1.5rem; }
+  .fit .updown { margin: -0.6rem 0; }
+  .swipe { display: block; }
+}
+/* On a phone the sprite goes above its text: side by side the text ran out of the box. */
+@media (max-width: 46rem) {
+  .core { flex-direction: column; align-items: flex-start; gap: 0.9rem; }
+  .core > div { min-width: 0; }
+  .core.vault { grid-column: 1 / -1; }
+}

@@ -43,7 +43,8 @@ export interface AuditSink {
   logCredentialAccess(
     sessionId: string,
     agentId: string,
-    access: { service: string; operation: 'read' | 'use' | 'rotate'; success: boolean; error?: string },
+    access: { service: string; operation: 'read' | 'use' | 'rotate'; success: boolean; error?: string; caller?: string },
+    options?: { durable?: boolean },
   ): unknown;
 }
 
@@ -64,13 +65,17 @@ export function auditDriverAccess(audit: AuditSink, e: DriverAccessEvent): unkno
     operation,
     success: e.success,
     error: e.success ? undefined : `${e.ref}: ${e.error ?? 'refused'}`,
-  });
+    // The gateway, on the driver's own owner-only socket.
+    caller: 'openshell',
+    // A resolve hands the value over once this returns, so its entry is flushed first.
+  }, { durable: e.op === 'resolve' && e.success });
 }
 
 export async function startOpenShellDriver(opts: {
   config: WrapperConfig;
   store: CredentialStore;
   scope: BrokerScope | undefined;
+  approved?: (service: string, key: string) => Promise<boolean>;
   audit: AuditSink;
   version: string;
 }): Promise<OpenShellDriverServer> {
@@ -81,6 +86,7 @@ export async function startOpenShellDriver(opts: {
   const core = createOpenShellDriverCore({
     store: opts.store,
     scope: opts.scope,
+    approved: opts.approved,
     version: opts.version,
     onAccess: (e) => auditDriverAccess(opts.audit, e),
   });

@@ -83,6 +83,13 @@ describe('cli-core: daemon, stop and openclaw start', () => {
       expect(fs.existsSync(sb.socket)).toBe(false);
     }, T * 2);
 
+    it.each(['-1', '0', '1', '-4242', '123abc', '12 34', '1e3'])('stop reads a pid file holding %s as no pid: such a number would address a group of processes', async (text) => {
+      fs.writeFileSync(pidFile(), text);
+      const r = await sb.run(['stop']);
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain('No daemon PID file found.');
+    }, T);
+
     it('stop with no pid file, an unreadable one, or a stale one says so and kills nothing', async () => {
       const none = await sb.run(['stop']);
       expect(none.code).toBe(0);
@@ -102,12 +109,13 @@ describe('cli-core: daemon, stop and openclaw start', () => {
       expect(fs.existsSync(pidFile())).toBe(false);
     }, T * 2);
 
-    it('stop escalates to SIGKILL when the process ignores SIGTERM, then cleans up', async () => {
-      const stubborn = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); console.log("up"); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    it('stop escalates to SIGKILL when the proxy ignores SIGTERM, then cleans up', async () => {
+      // Answers the health check with its own pid, as the daemon does, and ignores SIGTERM.
+      const script = `process.on("SIGTERM", () => {}); require("http").createServer((q, r) => r.end(JSON.stringify({ status: "ok", pid: process.pid }))).listen(${JSON.stringify(sb.socket)}, () => console.log("up"));`;
+      const stubborn = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
       try {
         await new Promise<void>((resolve) => stubborn.stdout!.once('data', () => resolve()));
         fs.writeFileSync(pidFile(), String(stubborn.pid));
-        fs.writeFileSync(sb.socket, '');
         const gone = new Promise<NodeJS.Signals | null>((resolve) => stubborn.once('exit', (_c, signal) => resolve(signal)));
 
         const r = await sb.run(['stop']);
@@ -122,6 +130,39 @@ describe('cli-core: daemon, stop and openclaw start', () => {
       }
     }, T);
 
+
+    it('stop does not signal a process the PID file names when no proxy says it is that process', async () => {
+      // Stands for a pid that was reused by something else after the daemon went away.
+      const bystander = spawn(process.execPath, ['-e', 'console.log("up"); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      try {
+        await new Promise<void>((resolve) => bystander.stdout!.once('data', () => resolve()));
+        fs.writeFileSync(pidFile(), String(bystander.pid));
+
+        const none = await sb.run(['stop']);
+        expect(none.code).toBe(1);
+        expect(none.stderr).toContain(`so process ${bystander.pid} from the PID file cannot be confirmed to be the daemon.`);
+        expect(none.stderr).toContain('Nothing was stopped.');
+        expect(bystander.exitCode).toBeNull();
+        expect(bystander.signalCode).toBeNull();
+        expect(fs.existsSync(pidFile())).toBe(true);
+
+        // A proxy that answers as another process changes nothing for the bystander.
+        const daemon = await startDaemon(sb);
+        // The daemon's own pid, as it wrote it (the child here may be a launcher).
+        const daemonPid = fs.readFileSync(pidFile(), 'utf-8').trim();
+        fs.writeFileSync(pidFile(), String(bystander.pid));
+        const other = await sb.run(['stop']);
+        expect(other.code).toBe(1);
+        expect(other.stderr).toContain(`is process ${daemonPid}, not process ${bystander.pid} from the PID file.`);
+        expect(bystander.exitCode).toBeNull();
+        expect((await udsGet(sb.socket, '/_health')).status).toBe(200);
+        fs.writeFileSync(pidFile(), daemonPid);
+        expect((await sb.run(['stop'])).stdout).toContain('Daemon stopped.');
+        await exited(daemon.child);
+      } finally {
+        bystander.kill('SIGKILL');
+      }
+    }, T * 3);
     it('daemon exits 1 with the reason and the next command when the backend cannot be opened', async () => {
       const r = await sb.run(['daemon'], { env: { AQUAMAN_BACKEND: 'vault' } });
       expect(r.code).toBe(1);
@@ -164,6 +205,55 @@ describe('cli-core: daemon, stop and openclaw start', () => {
       expect(await tcpHealth(port)).toBe('refused');
       expect((await udsGet(sb.socket, '/_health')).status).toBe(200);
     }, T);
+
+    it.each([
+      ['not YAML', 'credentials:\n  backend: [unclosed\n'],
+      ['a list where settings belong', '- one\n- two\n'],
+      ['a section that is a word, which the loader would answer with the defaults', 'credentials: keychain\npolicy:\n  anthropic:\n    defaultAction: deny\n'],
+      ['a policy that is a list, which would be read as no policy', `${BASE_CONFIG}policy:\n  - anthropic\n`],
+      ['a policy that is a word', `${BASE_CONFIG}policy: deny\n`],
+      ['rules that are a map, which would be read as no rules', `${BASE_CONFIG}policy:\n  anthropic:\n    rules:\n      a: b\n`],
+      ['a default action spelled another way, which would be read as allow', `${BASE_CONFIG}policy:\n  anthropic:\n    defaultAction: Deny\n`],
+      ['a service whose policy is empty', `${BASE_CONFIG}policy:\n  anthropic:\n`],
+      ['a rule action spelled another way', `${BASE_CONFIG}policy:\n  anthropic:\n    rules:\n      - method: GET\n        path: /x\n        action: Allow\n`],
+      ['broker switched off with a word where a map belongs', `${BASE_CONFIG}broker: false\n`],
+      ['services to proxy given as one word', 'credentials:\n  backend: encrypted-file\n  proxiedServices: anthropic\n'],
+    ])('daemon does not start on a config file it cannot use, where the defaults would drop the policy: %s', async (_name, text) => {
+      sb.writeConfig(text);
+      const r = await sb.run(['daemon']);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toMatch(/Not starting: .*config\.yaml/);
+      expect(r.stderr).toContain('Fix: correct the file');
+      expect(fs.existsSync(sb.socket)).toBe(false);
+    }, T);
+
+    it('started as the login item starts it, the daemon waits on a config file it refuses, serves nothing, and starts when the file is corrected', async () => {
+      sb.writeConfig(`${BASE_CONFIG}policy: deny\n`);
+      const proc = sb.track(sb.spawnCli(['daemon', '--wait-for-config']));
+      let output = '';
+      proc.stdout!.on('data', (d: Buffer) => { output += d.toString(); });
+      proc.stderr!.on('data', (d: Buffer) => { output += d.toString(); });
+      try {
+        const until = async (what: () => boolean, ms: number) => {
+          const deadline = Date.now() + ms;
+          while (!what() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+          return what();
+        };
+        expect(await until(() => output.includes('this process waits for that'), 30_000)).toBe(true);
+        expect(output).toMatch(/Not starting: .*config\.yaml/);
+        // Still running after more than one look at the file, with nothing bound and the reason said once.
+        await new Promise((r) => setTimeout(r, 4000));
+        expect(proc.exitCode).toBeNull();
+        expect(fs.existsSync(sb.socket)).toBe(false);
+        expect(output.match(/Not starting:/g)).toHaveLength(1);
+
+        sb.writeConfig(BASE_CONFIG);
+        expect(await until(() => fs.existsSync(sb.socket), 30_000)).toBe(true);
+        expect(output).toContain('The config file can be used now. Starting.');
+      } finally {
+        await stop(proc);
+      }
+    }, T * 2);
 
     it('a loopback host that is not a loopback address is refused; a loopback one is served', async () => {
       const port = await freePort();
@@ -242,7 +332,7 @@ describe('cli-core: daemon, stop and openclaw start', () => {
         await sleep(250);
         tail = (await sb.run(['audit', 'tail'])).stdout;
       }
-      expect(tail).toMatch(/\[CREDENTIAL_ACCESS\] anthropic use FAIL: /);
+      expect(tail).toMatch(/\[CREDENTIAL_ACCESS\] operator anthropic use GET \/anthropic\/v1\/models FAIL 401: /);
 
       await stop(child);
       expect(child.exitCode).toBe(0);

@@ -44,14 +44,14 @@ secrets:
       GITHUB_TOKEN: aquaman://github/token
 ```
 
-Store the secret and declare the reference to the proxy:
+Store the secret and approve the reference, once, in the dialog the proxy shows:
 
 ```bash
 aquaman credentials add github token
-aquaman broker allow aquaman://github/token
+aquaman request aquaman://github/token
 ```
 
-`aquaman hermes doctor` lists bindings that are not declared.
+`aquaman hermes doctor` lists bindings that are not declared or not approved. With an aquaman before 1.0 the second command is `aquaman broker allow aquaman://github/token`.
 
 ## What the plugin does and does not do
 

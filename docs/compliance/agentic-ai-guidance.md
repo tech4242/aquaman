@@ -33,7 +33,7 @@ CSA's own MAESTRO commentary explicitly endorses the **ephemeral credential brok
 | **L4 Deployment Infrastructure** | A Unix socket with file-mode access control by default, and an opt-in token-gated loopback listener; nothing that another machine can reach. |
 | **L5 Evaluation & Observability** | Hash-chained audit log; runnable conformance tests at `test/compliance/`. |
 | **L6 Security & Compliance** | This document set: MITRE ATLAS, NIST SP 800-53 and BSI TR-02102-1 mappings, and this page. |
-| **L7 Agent Ecosystem** | Per-host adapters (OpenClaw, Claude Code via `aquaman-coder` since v0.12.0, Hermes since v0.13.0, Codex since v0.16.0, Docker Sandboxes, NVIDIA OpenShell since v0.17.0): the same vault and audit log across every supported host, and the policy engine wherever requests pass through the proxy. |
+| **L7 Agent Ecosystem** | Per-host adapters (OpenClaw, Claude Code via `aquaman-coder` since v0.12.0, Hermes since v0.13.0, Codex since v0.16.0, Docker Sandboxes, OpenShell since v0.17.0): the same vault and audit log across every supported host, and the policy engine wherever requests pass through the proxy. |
 
 ## OWASP Top 10 for Agentic Applications 2026 and Top 10 for LLM Applications 2025
 

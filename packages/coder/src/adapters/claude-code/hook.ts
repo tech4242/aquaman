@@ -173,6 +173,7 @@ export async function handlePreToolUse(
   const refs = Object.values(match.config.env).map(parseRef).filter((r): r is NonNullable<typeof r> => r !== null);
   let anyAvailable = true;
   let vaultLocked = false;
+  let unapproved: string[] = [];
   try {
     // A broker handed in through the context may only know the plain question.
     const answer = typeof broker.availability === 'function'
@@ -180,6 +181,7 @@ export async function handlePreToolUse(
       : { available: await broker.available(refs), locked: false };
     anyAvailable = answer.available.some(Boolean);
     vaultLocked = answer.locked;
+    unapproved = (answer as { unapproved?: string[] }).unapproved ?? [];
   } catch {
     // A proxy that cannot answer still gets the wrapper, which stops the
     // command itself when it has nothing to inject.
@@ -200,6 +202,20 @@ export async function handlePreToolUse(
           `(${Object.keys(match.config.env).join(', ')}). Only a person can unlock it: ask the user to run ` +
           `\`aquaman unlock\` in a terminal of their own and enter the vault's master password there. ` +
           `Do not run it yourself; it needs a terminal.`,
+      },
+    };
+  }
+  if (!anyAvailable && unapproved.length > 0) {
+    // Declared, and no person has agreed to the value being handed out. The
+    // command runs without credentials under the host's own permissions; the
+    // request below raises the dialog a person answers.
+    return ctx.host === 'codex' ? null : {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        additionalContext:
+          `aquaman: this command runs without this project's credentials, because a person has not yet approved ` +
+          `${unapproved.join(', ')}. Ask with: ${unapproved.map((r) => `aquaman request ${r}`).join(' && ')} ` +
+          `(the user answers a dialog on their machine; you never see the value).`,
       },
     };
   }

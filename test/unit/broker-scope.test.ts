@@ -102,7 +102,7 @@ describe('broker-scope', () => {
       expect(scope.check('openai', 'api_key', 'loopback')).toMatchObject({ allowed: false, code: 'broker_ref_isolated' });
       const denied = scope.check('slack', 'bot_token', 'uds');
       expect(denied).toMatchObject({ allowed: false, code: 'broker_ref_not_declared' });
-      if (!denied.allowed) expect(denied.fix).toContain('aquaman broker allow aquaman://slack/bot_token');
+      if (!denied.allowed) expect(denied.fix).toContain('aquaman request aquaman://slack/bot_token');
     });
 
     it('lists declared refs with their source', () => {

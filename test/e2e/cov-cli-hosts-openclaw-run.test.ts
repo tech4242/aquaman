@@ -443,7 +443,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       const out = r.stdout;
       for (const heading of [
         'Vault & core (agent-agnostic)', 'Vault management', 'OpenClaw Gateway integration',
-        'AI coding-agent integration (Claude Code, Codex)', 'Hermes integration', 'NVIDIA OpenShell integration', 'Other',
+        'AI coding-agent integration (Claude Code, Codex)', 'Hermes integration', 'OpenShell integration', 'Other',
       ]) expect(out).toContain(heading);
       expect(out).toContain('Usage: aquaman [options] [command]');
       expect(out).toMatch(/-V, --version\s+output the version number/);
@@ -461,7 +461,8 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       // Sections come in a fixed order.
       expect(out.indexOf('Vault & core')).toBeLessThan(out.indexOf('OpenClaw Gateway integration'));
       expect(out.indexOf('OpenClaw Gateway integration')).toBeLessThan(out.indexOf('Hermes integration'));
-      expect(out.indexOf('Hermes integration')).toBeLessThan(out.indexOf('NVIDIA OpenShell integration'));
+      // The description above the sections names the integrations too, so the heading is the last mention.
+      expect(out.indexOf('Hermes integration')).toBeLessThan(out.lastIndexOf('OpenShell integration'));
     }, T);
 
     it('a namespace\'s own --help keeps the standard layout, with argument and option markers', async () => {

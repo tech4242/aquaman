@@ -122,10 +122,16 @@ export class OAuthTokenCache {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      // The body is the client secret: it goes to the token endpoint and nowhere a redirect names.
+      redirect: 'manual',
     });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`OAuth token exchange failed for ${service}: the token endpoint answered with a redirect (${response.status}), which is not followed`);
+    }
 
     if (!response.ok) {
-      const text = await response.text();
+      // What the endpoint says is another party's text: one bounded line of it.
+      const text = Array.from((await response.text()).slice(0, 400), (c) => (c < ' ' || (c >= '\u007f' && c <= '\u009f') ? ' ' : c)).join('').slice(0, 200);
       throw new Error(
         `OAuth token exchange failed for ${service}: ${response.status} ${text}`
       );

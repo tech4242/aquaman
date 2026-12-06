@@ -390,7 +390,7 @@ describe('proxy daemon: failure and refusal paths', () => {
         ref: 'aquaman://github/token',
         reason: 'dialog helper crashed',
         code: 'prompt_unavailable',
-        fix: 'aquaman credentials add github token && aquaman broker allow aquaman://github/token',
+        fix: 'In a terminal of your own: aquaman credentials add github token && aquaman request aquaman://github/token',
       });
       expect(await store.get('github', 'token')).toBeNull();
       expect(declared.size).toBe(0);

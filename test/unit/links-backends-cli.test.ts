@@ -56,7 +56,7 @@ describe('OnePasswordStore.readLinked', () => {
     const store = new OnePasswordStore();
     mockSpawnSync.mockReturnValueOnce(ok('ghp_from_1password'));
     return expect(store.readLinked(locator('1password', 'op://Private/GitHub Token/API/credential'))).resolves.toBe('ghp_from_1password').then(() => {
-      expect(callsAfter(2)).toEqual([['op', ['read', '--no-newline', 'op://Private/GitHub Token/API/credential']]]);
+      expect(callsAfter(2)).toEqual([['/usr/local/bin/op', ['read', '--no-newline', 'op://Private/GitHub Token/API/credential']]]);
     });
   });
 
@@ -64,7 +64,7 @@ describe('OnePasswordStore.readLinked', () => {
     const store = new OnePasswordStore({ account: 'work' });
     mockSpawnSync.mockReturnValueOnce(ok('v'));
     await store.readLinked(locator('1password', 'op://Private/GitHub/token'));
-    expect(callsAfter(2)).toEqual([['op', ['read', '--no-newline', 'op://Private/GitHub/token', '--account', 'work']]]);
+    expect(callsAfter(2)).toEqual([['/usr/local/bin/op', ['read', '--no-newline', 'op://Private/GitHub/token', '--account', 'work']]]);
   });
 
   it.each([
@@ -118,7 +118,7 @@ describe('BitwardenStore.readLinked', () => {
     const store = new BitwardenStore();
     mockSpawnSync.mockReturnValueOnce(ok(JSON.stringify(item)));
     expect(await store.readLinked(locator('bitwarden', `bw://${ID}/password`))).toBe('ghp_from_bitwarden');
-    expect(callsAfter(2)).toEqual([['bw', ['get', 'item', ID]]]);
+    expect(callsAfter(2)).toEqual([['/usr/local/bin/bw', ['get', 'item', ID]]]);
   });
 
   it('by name: the name is one argument after --search, and only an exact match is used', async () => {
@@ -128,8 +128,8 @@ describe('BitwardenStore.readLinked', () => {
       .mockReturnValueOnce(ok(JSON.stringify(item)));
     expect(await store.readLinked(locator('bitwarden', 'bw://GitHub/password'))).toBe('ghp_from_bitwarden');
     expect(callsAfter(2)).toEqual([
-      ['bw', ['list', 'items', '--search', 'GitHub']],
-      ['bw', ['get', 'item', ID]],
+      ['/usr/local/bin/bw', ['list', 'items', '--search', 'GitHub']],
+      ['/usr/local/bin/bw', ['get', 'item', ID]],
     ]);
   });
 

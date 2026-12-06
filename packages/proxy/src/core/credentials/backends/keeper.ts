@@ -29,6 +29,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { vaultCliEnv, pinnedPath } from '../vault-cli.js';
 import type { CredentialStore } from '../store.js';
 import type { ParsedLocator } from '../links.js';
 
@@ -81,16 +82,25 @@ export class KeeperStore implements CredentialStore {
     this.configPath = options.configPath;
     this.command = options.command || 'keeper';
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    if (!KeeperStore.isAvailable(this.command)) {
+    // Found once and started by that path from then on.
+    const found = KeeperStore.find(this.command);
+    if (!found) {
       throw new Error('Keeper Commander (keeper) not found. Install: pip install keepercommander');
     }
+    this.command = found;
   }
 
   static isAvailable(command = 'keeper'): boolean {
+    return KeeperStore.find(command) !== null;
+  }
+
+  /** The absolute path of the Commander program, or null. */
+  private static find(command: string): string | null {
     try {
-      return spawnSync('which', [command], { encoding: 'utf-8' }).status === 0;
+      const result = spawnSync('which', [command], { encoding: 'utf-8', env: vaultCliEnv('keeper') });
+      return result.status === 0 ? pinnedPath(result.stdout) : null;
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -107,6 +117,7 @@ export class KeeperStore implements CredentialStore {
   private run(args: string[]): string {
     const result = spawnSync(this.command, [...this.baseArgs(), ...args], {
       encoding: 'utf-8',
+      env: vaultCliEnv('keeper'),
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: this.timeoutMs,
       killSignal: 'SIGKILL',
@@ -125,6 +136,7 @@ export class KeeperStore implements CredentialStore {
     const result = spawnSync(this.command, [...this.baseArgs(), '-'], {
       input: commands.join('\n') + '\nq\n',
       encoding: 'utf-8',
+      env: vaultCliEnv('keeper'),
       stdio: ['pipe', 'pipe', 'pipe'],
       timeout: this.timeoutMs,
       killSignal: 'SIGKILL',

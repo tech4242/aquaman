@@ -25,7 +25,7 @@ interface Child {
   result: Promise<any>;
 }
 
-function start(role: 'writer' | 'reader', logDir: string, goFile: string, milliseconds: number): Child {
+function start(role: 'writer' | 'reader' | 'flood', logDir: string, goFile: string, milliseconds: number): Child {
   const proc = spawn('npx', ['tsx', CHILD, role, logDir, goFile, String(milliseconds)], {
     env: { ...process.env },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -93,5 +93,33 @@ describe('two processes writing one audit log while a third reads it', () => {
     expect(fs.existsSync(path.join(dir, 'write.lock'))).toBe(false);
     expect(fs.readFileSync(path.join(dir, 'current.wal'), 'utf-8')).toBe('');
     expect(fs.readdirSync(dir).sort()).toEqual(['archive', 'current.jsonl', 'current.wal', 'integrity'].filter((n) => fs.existsSync(path.join(dir, n))));
+  }, 90_000);
+
+  it('a process with fifty requests in flight at all times does not keep a second writer off the log', async () => {
+    const goFile = path.join(root, 'go');
+    const flood = start('flood', dir, goFile, 3000);
+    await flood.ready;
+    fs.writeFileSync(goFile, '');
+    while (!fs.existsSync(path.join(dir, 'current.jsonl'))) await new Promise((r) => setTimeout(r, 20));
+
+    const second = new AuditLogger({ logDir: dir });
+    const waits: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const from = Date.now();
+      // A write that waited out the lock would throw here.
+      await second.logCredentialAccess('second', 'agent', { service: 'github', operation: 'use', success: true });
+      waits.push(Date.now() - from);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const other = await flood.result;
+
+    expect(other.failed).toBe(0);
+    expect(other.wrote).toBeGreaterThan(50);
+    // The default wait for the lock is two seconds. Measured without the waiting mark: 1.8 to 4 seconds.
+    expect(Math.max(...waits)).toBeLessThan(1500);
+    const check = await new AuditLogger({ logDir: dir, readOnly: true }).verifyChain();
+    expect(check).toMatchObject({ valid: true, errors: [], lastSeq: other.wrote + 30 });
+    expect(fs.existsSync(path.join(dir, 'write.lock'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'write.waiting'))).toBe(false);
   }, 90_000);
 });

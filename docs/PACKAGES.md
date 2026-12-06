@@ -4,7 +4,7 @@ Aquaman is a monorepo with four packages. Each has a sharp, named role. We keep 
 
 ## How the packages fit together
 
-<img src="assets/how-it-fits.svg" width="880" alt="Your vault at the top. Below it the aquaman-proxy daemon with four parts: vault backends and links, approval dialog, declared scope, audit log. It hands a key off in three ways. Forward and inject, used by OpenClaw for model keys and Telegram, Hermes for model keys, and your own app. Resolve, used by Claude Code, Codex and Hermes project secrets. Hand to the host, used by NVIDIA OpenShell and Docker Sandboxes.">
+<img src="assets/how-it-fits.svg" width="880" alt="Your vault at the top. Below it the aquaman-proxy daemon with four parts: vault backends and links, approval dialog, declared scope, audit log. It hands a key off in three ways. Forward and inject, used by OpenClaw for model keys and Telegram, Hermes for model keys, and your own app. Resolve, used by Claude Code, Codex and Hermes project secrets. Hand to the host, used by OpenShell and Docker Sandboxes.">
 
 `aquaman-proxy` is the core: it is the only package that reads the vault, shows the approval dialog, checks the declared scope and writes the audit log. The other packages are adapters that connect one kind of host to it. A key leaves the daemon in one of three ways, and every integration is one of them:
 
@@ -12,7 +12,7 @@ Aquaman is a monorepo with four packages. Each has a sharp, named role. We keep 
 |---|---|---|---|
 | **Forward and inject** | the two listeners in `daemon.ts`; request policy applies | `aquaman-plugin` (OpenClaw model keys and Telegram), `aquaman hermes setup` (Hermes model keys, Anthropic and OpenAI providers), `aquaman-coder bind --via-proxy` (an app through `/broker/route`) | the daemon only |
 | **Resolve** | `POST /broker/resolve`, limited by `broker-scope.ts` | `aquaman-coder exec` and its hooks, the `aquaman-hermes` secret source, `aquaman get` behind a host's helper command | the process that asked |
-| **Hand to the host** | the OpenShell credential driver (`src/openshell/`), and `aquaman get` behind `sbx secret set --command` | NVIDIA OpenShell, Docker Sandboxes | the host's injector, outside its sandbox |
+| **Hand to the host** | the OpenShell credential driver (`src/openshell/`), and `aquaman get` behind `sbx secret set --command` | OpenShell, Docker Sandboxes | the host's injector, outside its sandbox |
 
 Method and path rules exist only in the first row, because only there does the request pass through the daemon. A new integration picks the first hand-off the host allows, in that order.
 

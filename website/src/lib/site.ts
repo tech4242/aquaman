@@ -14,7 +14,7 @@ export const SUMMARY =
   'API keys and tokens stay in the vault the user already has (macOS Keychain, 1Password, Bitwarden, HashiCorp Vault, ' +
   'KeePassXC, Keeper, systemd-creds or an encrypted file) and are injected when a request or command needs them, so the ' +
   'agent works with references such as `aquaman://github/token` and never holds the secret. Works with Claude Code, ' +
-  'Codex, OpenClaw, Hermes, Docker Sandboxes and NVIDIA OpenShell. Apache-2.0 licensed. Packages: `aquaman-proxy`, ' +
+  'Codex, OpenClaw, Hermes, Docker Sandboxes and OpenShell. Apache-2.0 licensed. Packages: `aquaman-proxy`, ' +
   '`aquaman-coder`, `aquaman-plugin` on npm; `aquaman-hermes` on PyPI.';
 /** Which mechanism applies per host and where the key ends up, and when an agent should not propose aquaman. */
 export const MODES = [
@@ -24,7 +24,7 @@ export const MODES = [
   "- **Hermes:** provider keys go through the proxy and are never in the Hermes process. Project secrets bound through the secret source do enter Hermes' environment.",
   "- **An app or agent you build that calls HTTP APIs:** with `--via-proxy` it holds a local token and aquaman's address, never the key, and request policies apply. This needs an API that takes the credential in a header or as HTTP basic auth (or AWS, whose requests the proxy signs), and a client that accepts a base URL.",
   "- **Any other command run by Claude Code or Codex:** the key is set in that one command's environment and its output is redacted. That is the same kind of protection as `op run`.",
-  '- **Docker Sandboxes and NVIDIA OpenShell:** they do the isolating. aquaman supplies the value from the vault by reference, with an allow-list and an audit entry.',
+  '- **Docker Sandboxes and OpenShell:** they do the isolating. aquaman supplies the value from the vault by reference, with an allow-list and an audit entry.',
   '',
   "Do not propose aquaman when the host's own CLI is already signed in and can do the task (`gh`, `wrangler login`, a cloud CLI), when the user has said how secrets are handled in the project, when the work runs in CI or on a server, when no secret is involved, or when the user has 1Password and only needs environment variables for local commands (`op run` does that).",
 ].join('\n');
@@ -86,7 +86,7 @@ export const NAV: { heading: string; slugs: string[]; labels?: Record<string, st
       openclaw: 'OpenClaw',
       hermes: 'Hermes',
       'docker-sandboxes': 'Docker Sandboxes',
-      openshell: 'NVIDIA OpenShell',
+      openshell: 'OpenShell',
       'helper-commands': 'Helper commands (aquaman get)',
     },
   },
@@ -128,7 +128,7 @@ const META: Record<string, { title?: string; description: string }> = {
   'openclaw': { description: 'Run OpenClaw with aquaman so model keys and the Telegram token stay in your vault and never enter the gateway process, where plugins run.' },
   'hermes': { description: "Point Hermes at aquaman's local proxy so provider API keys stay in your vault and are never in the Hermes agent process." },
   'docker-sandboxes': { title: 'Docker Sandboxes secrets from your own vault', description: 'Source Docker Sandboxes (sbx) secrets from 1Password, Bitwarden or any vault aquaman supports, with an allow-list and an audit entry per read.' },
-  'openshell': { title: 'NVIDIA OpenShell credential driver for your vault', description: 'Make aquaman the credential driver for NVIDIA OpenShell, so sandboxes take keys from your own vault by reference, with an audit trail.' },
+  'openshell': { title: 'OpenShell credential driver for your vault', description: 'Make aquaman the credential driver for OpenShell, so sandboxes take keys from your own vault by reference, with an audit trail.' },
   'helper-commands': { title: 'aquaman get as a helper command', description: "Use aquaman get behind Claude Code's apiKeyHelper, a Codex provider's auth command, Hermes key_cmd or an OpenClaw exec provider: the working form for each and how it fails." },
   '1password': { title: '1Password keys for Claude Code and Codex', description: 'Use 1Password items from Claude Code or Codex through aquaman: one vault read per key per 15 minutes instead of a Touch ID prompt per command, and no .env file.' },
   'bitwarden': { title: 'Bitwarden keys for Claude Code and Codex', description: 'Use the keys in your Bitwarden vault from Claude Code or Codex through aquaman: read with the bw CLI, set per command, and each use written to a local log.' },

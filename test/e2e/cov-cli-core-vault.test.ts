@@ -197,9 +197,9 @@ describe('cli-core: credentials, services, broker and audit commands', () => {
     it('allow writes sorted refs to the raw config, list shows each with its source, revoke removes one', async () => {
       const allowed = await sb.run(['broker', 'allow', 'aquaman://stripe/secret_key', 'aquaman://github/token']);
       expect(allowed.code).toBe(0);
-      expect(allowed.stdout).toContain('Allowed: aquaman://stripe/secret_key');
-      expect(allowed.stdout).toContain('Allowed: aquaman://github/token');
-      expect(allowed.stdout).toContain('Any process running as you can now fetch these values');
+      expect(allowed.stdout).toContain('Declared: aquaman://stripe/secret_key');
+      expect(allowed.stdout).toContain('Declared: aquaman://github/token');
+      expect(allowed.stdout).toContain('A declared reference is handed out once a person has approved it');
       expect(rawConfig().broker.allowedRefs).toEqual(['aquaman://github/token', 'aquaman://stripe/secret_key']);
       // The file was edited raw: nothing from the environment was written into it.
       expect(fs.readFileSync(path.join(sb.config, 'config.yaml'), 'utf-8')).not.toContain(PASSWORD);

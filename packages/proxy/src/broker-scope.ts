@@ -308,7 +308,7 @@ export function createBrokerScope(opts: BrokerScopeOptions = {}): BrokerScope {
         allowed: false,
         code: 'broker_ref_not_declared',
         reason: `${ref} is not declared for materialization${parseNote}`,
-        fix: `Declare it for a coding-agent project (aquaman coder project add <name> --path <dir> --env VAR=${ref}) or allow it explicitly (aquaman broker allow ${ref})`,
+        fix: `Declare it for a coding-agent project (aquaman coder project add <name> --path <dir> --env VAR=${ref}) or have a person approve it (aquaman request ${ref})`,
       };
     },
 

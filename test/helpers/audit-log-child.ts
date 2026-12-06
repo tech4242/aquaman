@@ -2,12 +2,14 @@
  * A process that writes or reads one audit log for a while, started by
  * test/e2e/audit-log-processes.test.ts:
  *
- *   tsx audit-log-child.ts writer|reader <logDir> <goFile> <milliseconds>
+ *   tsx audit-log-child.ts writer|reader|flood <logDir> <goFile> <milliseconds>
  *
  * It prints `ready`, waits until `goFile` exists so that every process starts
  * at the same moment however long each took to load, then works for the given
  * time. A writer appends entries as fast as it can, rotating every 20 kB. A
- * reader does what `aquaman audit verify` does to the log, over and over.
+ * reader does what `aquaman audit verify` does to the log, over and over. A
+ * flood is a proxy with fifty requests in flight at all times: each writes an
+ * entry, lets the event loop turn and writes the next.
  * Each prints one line of JSON when the time is up.
  */
 
@@ -35,6 +37,24 @@ if (role === 'writer') {
       failed++;
     }
   }
+  console.log(JSON.stringify({ role, wrote, failed }));
+} else if (role === 'flood') {
+  const logger = new AuditLogger({ logDir });
+  await logger.initialize();
+  let wrote = 0;
+  let failed = 0;
+  const request = async () => {
+    while (Date.now() < until) {
+      try {
+        await logger.logCredentialAccess(`pid-${process.pid}`, 'agent', access);
+        wrote++;
+      } catch {
+        failed++;
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  await Promise.all(Array.from({ length: 50 }, request));
   console.log(JSON.stringify({ role, wrote, failed }));
 } else {
   let reads = 0;

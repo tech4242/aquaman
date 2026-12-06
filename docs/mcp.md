@@ -26,7 +26,7 @@ npm install -g aquaman-proxy
 aquaman setup                                        # pick your vault, if you have not yet
 aquaman daemon &                                     # or: aquaman init --agent claude-code --no-hooks, which starts it
 aquaman credentials add acme-mcp token               # asks for the value, hidden
-aquaman broker allow aquaman://acme-mcp/token        # allow it to be handed out
+aquaman request aquaman://acme-mcp/token      # a dialog asks you to allow handing it out
 ```
 
 If the token is already an item in your vault, link it in place of `credentials add`: `aquaman credentials link acme-mcp/token '<locator>'`, which you approve in a dialog ([locator forms](agent-setup.md#an-item-that-is-already-in-the-vault)). `acme-mcp` and `token` are names you choose.
@@ -97,7 +97,7 @@ export GITHUB_TOKEN
 exec node "$(dirname "$0")/server.js"
 ```
 
-The setup is the same as above: the token stored or linked as `github/token`, `aquaman broker allow aquaman://github/token`, and the daemon running.
+The setup is the same as above: the token stored or linked as `github/token`, `aquaman request aquaman://github/token`, and the daemon running.
 
 - **`exec` matters.** The shell is replaced by the server, so the host's pipes are the server's own stdin and stdout and nothing sits between them.
 - **`|| exit 1` matters.** If aquaman cannot hand out the token (the daemon is not running, the reference is not declared), the server does not start, and aquaman's message with the fix is written to the server's stderr. Without it the server would start with an empty token.
@@ -151,7 +151,7 @@ aquaman request aquaman://github/token --env GITHUB_TOKEN --via-proxy GITHUB_API
 
 - A reference bound this way cannot be read with `aquaman get`, by the server or by anything else.
 - The local token is made new each time the daemon starts. After a daemon restart, restart the server (in Claude Code, reconnect it from `/mcp`).
-- Each request the server makes is one entry in `aquaman audit tail`, where the start command above records one read per server start.
+- Each request the server makes is in `aquaman audit tail`, once when it is sent and once with its outcome, where the start command above records one read per server start.
 
 What was run, in Claude Code 2.1.330: a stand-in stdio server started by the entry above, in a project with one variable bound as a value and one bound `--via-proxy` to a stand-in API that answers only the real key. The server connected and its tools answered. The tool that calls the API got its answer, and the API saw the real key while the server held a token beginning `aqm_rt_`. The tool that returns the value-bound variable came back as `[REDACTED:injected-value]`. Neither real value appeared in Claude Code's output, the audit log had an entry for each request to the API, and the server was not left running after the session ended.
 

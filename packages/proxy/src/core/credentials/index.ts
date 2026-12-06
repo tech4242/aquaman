@@ -77,3 +77,5 @@ export {
   createSystemdCredsStore,
   isSystemdCredsAvailable
 } from './backends/systemd-creds.js';
+
+export { RefApprovals } from './ref-approvals.js';

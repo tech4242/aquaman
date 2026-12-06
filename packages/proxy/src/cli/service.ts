@@ -5,6 +5,7 @@
  */
 
 import type { Command } from 'commander';
+import { configFileProblem } from '../core/utils/config.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -118,6 +119,8 @@ export function renderStatus(r: any): string[] {
     `  Log:        ${r.log}`,
   ];
   if (r.env_not_passed) lines.push(`  Not carried into the service (set only in this shell's environment): ${r.env_not_passed.join(', ')}`);
+  // A daemon the service keeps starting and that keeps stopping: the usual cause is a config file it refuses.
+  if (r.config_problem) lines.push(`  The daemon does not start: ${r.config_problem}. Correct the file, or move it away to start from the defaults.`);
   for (const step of r.human_steps ?? []) lines.push(`  A person needs to: ${step}`);
   if (!r.unit.present) lines.push(`  \u2192 ${INSTALL_IN_TERMINAL}`);
   return lines;
@@ -178,7 +181,10 @@ Statuses and exit codes:
     .description('Whether the daemon starts at login, and whether the daemon on the socket is the service\'s')
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (opts: { json?: boolean }) => {
-      print(await serviceStatus(buildDeps(helpers, 'dialog', PROMPT_TIMEOUT_SECONDS)), Boolean(opts.json), renderStatus);
+      const outcome = await serviceStatus(buildDeps(helpers, 'dialog', PROMPT_TIMEOUT_SECONDS));
+      const problem = configFileProblem();
+      if (problem && outcome.result && typeof outcome.result === 'object') (outcome.result as Record<string, unknown>)['config_problem'] = problem;
+      print(outcome, Boolean(opts.json), renderStatus);
     });
 }
 

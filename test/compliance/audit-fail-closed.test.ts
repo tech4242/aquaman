@@ -29,7 +29,8 @@ import { AuditLogger, MemoryStore } from 'aquaman-core';
 import { createOpenShellDriverCore, type DriverAccessEvent } from '../../packages/proxy/src/openshell/credential-driver.js';
 import { auditDriverAccess } from '../../packages/proxy/src/openshell/integration.js';
 import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js';
-import { createSandbox, startDaemon, udsGet, T, type Sandbox } from '../e2e/cov-cli-core-helpers.js';
+import { createSandbox, startDaemon, udsGet, T, PASSWORD, type Sandbox } from '../e2e/cov-cli-core-helpers.js';
+import { approveRefsInFile } from '../helpers/approve-ref.js';
 
 const SECRET = 'ghp_real_vault_value_0123456789abcdef';
 
@@ -39,10 +40,13 @@ describe('audit failure: in process', () => {
   let upstream: http.Server | undefined;
   let upstreamHits = 0;
   let failing = true;
+  /** The log takes the entry written before a request is sent and fails from then on. */
+  let failingAfterIntent = false;
   let recorded: RequestInfo[] = [];
 
   beforeEach(() => {
     failing = true;
+    failingAfterIntent = false;
     recorded = [];
     upstreamHits = 0;
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -71,19 +75,26 @@ describe('audit failure: in process', () => {
     });
     const registry = createServiceRegistry();
     registry.override('github', { upstream: `http://127.0.0.1:${port}` });
+    // An OAuth service whose token endpoint is the same stand-in: the exchange is a request that carries the client secret.
+    registry.override('feishu', {
+      upstream: `http://127.0.0.1:${port}`,
+      oauthConfig: { tokenUrl: `http://127.0.0.1:${port}/token`, clientIdKey: 'app_id', clientSecretKey: 'app_secret' },
+    });
     const store = new MemoryStore();
     await store.set('github', 'token', SECRET);
+    await store.set('feishu', 'app_id', 'cli_app');
+    await store.set('feishu', 'app_secret', SECRET);
     const scope = createBrokerScope({ configPath: '/nonexistent/config.yaml', projectsPath: '/nonexistent/projects.yaml' });
     socketPath = tmpSocketPath();
     proxy = createCredentialProxy({
       socketPath,
       store,
       serviceRegistry: registry,
-      allowedServices: ['github'],
+      allowedServices: ['github', 'feishu'],
       broker: { ...scope, check: (service, key, caller) => (service === 'github' && key === 'token' ? ({ allowed: true } as const) : scope.check(service, key, caller)) },
       policyConfig: { github: { defaultAction: 'allow', rules: [{ method: 'DELETE', path: '/**', action: 'deny' }] } },
       onRequest: (info) => {
-        if (!failing) { recorded.push(info); return undefined; }
+        if (!failing || (failingAfterIntent && info.phase === 'intent')) { recorded.push(info); return undefined; }
         const err = Object.assign(new Error("EACCES: permission denied, open 'current.jsonl'"), { code: 'EACCES' });
         if (failure === 'throws') throw err;
         return Promise.reject(err);
@@ -111,7 +122,30 @@ describe('audit failure: in process', () => {
         expect(body).not.toHaveProperty('value');
       });
 
-      it('a forwarded request gets an error, not the upstream response', async () => {
+      it('a forwarded request is not sent: the entry that says it is about to be could not be written', async () => {
+        await start(failure);
+        const res = await udsFetch(socketPath, '/github/user');
+        expect(res.status).toBe(500);
+        expect(JSON.parse(res.body)).toEqual({
+          error: 'The audit log could not be written, so the request was not sent',
+          fix: 'Check that the audit directory (~/.aquaman/audit by default) is writable and the disk is not full. Run: aquaman doctor',
+          code: 'audit_unavailable',
+        });
+        expect(res.body).not.toContain('upstream body');
+        expect(res.headers['x-upstream']).toBeUndefined();
+        expect(upstreamHits).toBe(0);
+      });
+
+      it('an OAuth service does not send its client secret to the token endpoint either', async () => {
+        await start(failure);
+        const res = await udsFetch(socketPath, '/feishu/open-apis/x');
+        expect(res.status).toBe(500);
+        expect(JSON.parse(res.body).code).toBe('audit_unavailable');
+        expect(upstreamHits).toBe(0);
+      });
+
+      it('a log that fails after the request was sent withholds the response, and the entry already written says it was sent', async () => {
+        failingAfterIntent = true;
         await start(failure);
         const res = await udsFetch(socketPath, '/github/user');
         expect(res.status).toBe(500);
@@ -122,8 +156,8 @@ describe('audit failure: in process', () => {
         });
         expect(res.body).not.toContain('upstream body');
         expect(res.headers['x-upstream']).toBeUndefined();
-        // The request had already gone upstream: that is the stated limit of this path.
         expect(upstreamHits).toBe(1);
+        expect(recorded.map((r) => `${r.method} ${r.phase}`)).toEqual(['GET intent']);
       });
 
       it('refusals still answer as refusals, and the proxy keeps serving', async () => {
@@ -146,7 +180,7 @@ describe('audit failure: in process', () => {
         const forwarded = await udsFetch(socketPath, '/github/user');
         expect(forwarded.status).toBe(200);
         expect(forwarded.body).toBe('upstream body for /user');
-        expect(recorded.map((r) => `${r.method} ${r.statusCode}`)).toEqual(['BROKER 200', 'GET 200']);
+        expect(recorded.map((r) => `${r.method} ${r.phase ?? 'once'} ${r.statusCode ?? 'unsent'}`)).toEqual(['BROKER once 200', 'GET intent unsent', 'GET outcome 200']);
       });
 
       it('the failure is reported on stderr, naming what could not be recorded', async () => {
@@ -321,6 +355,7 @@ describe('audit failure: a real daemon whose audit directory is read-only', () =
   it('resolve and `aquaman get` are refused with a fix, nothing is logged or leaked, and the daemon survives', async () => {
     expect((await sb.run(['credentials', 'add', 'github', 'token', '--backend', 'encrypted-file'], { input: `${SECRET}\n` })).code).toBe(0);
     expect((await sb.run(['broker', 'allow', 'aquaman://github/token'])).code).toBe(0);
+    await approveRefsInFile(sb.config, PASSWORD, 'github/token');
     const { child, output } = await startDaemon(sb);
 
     // The pid file is for its owner only.

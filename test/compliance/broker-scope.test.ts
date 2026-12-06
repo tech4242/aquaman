@@ -26,6 +26,7 @@ import * as path from 'node:path';
 import { createCredentialProxy, createBrokerScope, HERMES_SUPPORTED_SERVICES, type CredentialProxy } from 'aquaman-proxy';
 import type { RequestInfo } from 'aquaman-proxy';
 import { MemoryStore } from 'aquaman-core';
+import { approveRefs } from '../helpers/approve-ref.js';
 import { EncryptedFileStore } from '../../packages/proxy/src/core/credentials/store.js';
 import { CountingStore } from '../helpers/counting-store.js';
 import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js';
@@ -202,6 +203,7 @@ describe('Credential broker scoping — real CLI processes', () => {
     env = createTempEnv({ withConfig: true });
     const store = new EncryptedFileStore(env.env.AQUAMAN_ENCRYPTION_PASSWORD, path.join(env.aquamanDir, 'credentials.enc'));
     await store.set('github', 'token', 'ghp_cli_declared_value_0987654321');
+    await approveRefs(store, 'github/token');
     await store.set('anthropic', 'api_key', 'sk-ant-cli-isolated-value-0987654321');
   });
 

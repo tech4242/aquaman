@@ -203,7 +203,7 @@ describe('Loopback listener E2E (Hermes path)', () => {
       expect(res.status).toBe(404);
       const body = await res.json();
       expect(body.code).toBe('broker_ref_not_declared');
-      expect(body.fix).toContain('aquaman broker allow aquaman://slack/bot_token');
+      expect(body.fix).toContain('aquaman request aquaman://slack/bot_token');
     });
 
     it('returns 404 with an actionable fix for a declared but missing credential', async () => {

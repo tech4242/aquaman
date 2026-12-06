@@ -10,6 +10,74 @@ openclaw plugins install clawhub:aquaman-plugin   # OpenClaw users
 pip install -U aquaman-hermes                     # Hermes users
 ```
 
+## 1.0.0
+
+The daemon now decides once per request who is calling and what that caller may reach, records who asked in every audit entry, and hands a credential's value out only for a reference a person approved. These are the last planned changes to what people build on (the CLI and its exit codes, the JSON of `aquaman init --agent`, `config.yaml`, `projects.yaml`, `aquaman://` references, the audit log's format), which is why this release is 1.0.
+
+### Read this before you update
+
+- **Every reference you already declared needs your approval once.** A reference in `projects.yaml` or `broker.allowedRefs` used to be enough for `aquaman get`, `aquaman-coder exec`, the Hermes secret source and the OpenShell driver to be given the value. Both files can be written by any program running as you, so the daemon now also needs an approval, which it keeps in your vault. After the update each declared reference is refused with the code `broker_ref_unapproved` until you run, once:
+
+  ```bash
+  aquaman request aquaman://github/token
+  ```
+
+  The daemon shows its dialog. On a machine where you have no desktop session, the command asks for a typed `yes` in your terminal instead. `aquaman doctor` lists the references that are waiting (on 1Password, Bitwarden and Keeper it points you at `aquaman broker list --approvals` instead, because reading the vault can prompt). Requests the proxy forwards with the key added are not affected.
+- **`aquaman broker allow` no longer makes a value available by itself.** It declares the reference and prints the `aquaman request` step. `aquaman request <ref>` declares and approves in one step, and is the command the docs now give. `aquaman broker revoke` removes the approval together with the declaration.
+- **If you installed the login item, run `aquaman service install` again.** See "Login item" below.
+- **A `config.yaml` the daemon cannot use now stops it from starting.** See "Configuration" below. Run `aquaman doctor` before you restart the daemon.
+
+### Approval for values that are handed out
+
+- An approval is for the name you saw in the dialog and lasts until `aquaman broker revoke`. A second name for the same 1Password or systemd-creds item is asked about on its own.
+- A helper command (`aquaman get` behind `apiKeyHelper`, `key_cmd`, `sbx secret set --command` and the like) is never made to wait for a dialog and cannot raise one: an unapproved reference is refused at once, with the command a person runs.
+- In Claude Code, while a project's references wait for approval the hook wraps nothing, answers no permission decision, and tells the agent which command to ask you to run.
+- The typed `yes` at a terminal, here and for `aquaman credentials link`, is offered only on a machine where you have no desktop session. Where you are logged in at the screen, a program could otherwise have answered in the daemon's place, given itself a terminal and typed the word; there the command tells you to start the daemon inside your session.
+- `aquaman broker revoke` tells you, and exits 4, when the running daemon did not forget the value it holds in memory. Restarting the daemon always does.
+- The limits: software that can write to your vault directly, with the vault's own tool, can write the approval record too. On a machine with no desktop session a program can give itself a terminal.
+
+### Who is calling
+
+- A request is from one of four callers: `operator` (the daemon's Unix socket, which only your user can open), `loopback` (an agent host that presented the local token), `route` (an app that was given a route token), or nobody. One table says which caller may reach which endpoint, and a path the table does not list is closed.
+- A request whose URL carries one of the proxy's own tokens is refused for every kind of service, not only AWS, and is not sent. The URL goes to the upstream as the client wrote it, so the token would have gone with it.
+
+### Audit log
+
+- **Each entry names who asked** (`caller`), and for a forwarded request the method, the path without its query, and the status the upstream answered with.
+- **A forwarded request is recorded twice:** once before it is sent, and once with the outcome. If the first entry cannot be written the request is not sent. A request that was sent and has no outcome after 15 minutes is marked by `aquaman audit tail`.
+- **Entries that something is done on the strength of are flushed to the disk before the key is used or handed out:** the entry before a forwarded request, a read through `aquaman get` or `exec`, and an OpenShell resolve. On macOS a flush does not make the drive empty its own cache, so a power cut can still lose one.
+- Refused requests on the loopback port (no valid token, a `Host` that is not a loopback name) are recorded once per reason and then counted for the rest of a minute, because any local process can send them.
+- Two processes writing one log (a daemon and an OpenClaw-hosted proxy on one config directory) no longer starve each other. With fifty requests in flight in one process, a second writer waited 1.8 to 4 seconds for the log and a write could fail; it now waits about 0.3 seconds.
+- Entries written by earlier versions are left as they are. The sample in [Bitwarden](bitwarden.md#the-log) shows the new form.
+
+### Configuration
+
+- `aquaman daemon`, `aquaman openclaw start` and the proxy the OpenClaw plugin starts do not start on a `config.yaml` they cannot read or parse, or one where a section or a request policy has the wrong shape. They used to fall back to the defaults, which means serving without the request policy in that file. `aquaman doctor` reports the same problem.
+- `aquaman stop` signals the process in the pid file only when the proxy on the socket says it is that process. Otherwise it asks, and without a terminal it stops nothing.
+- **`aquaman credentials refresh`** makes the running daemon forget the values it cached, so a key you rotated in your vault is read again without a restart.
+
+### Login item
+
+- A daemon started at login that met a config file it refuses exited, and the service manager started it again every few seconds without end. The login item now starts `aquaman daemon --wait-for-config`: the daemon waits, serves nothing, says why once in `~/.aquaman/daemon.log`, and starts when the file is corrected. A login item installed by an earlier version keeps the old behaviour until `aquaman service install` is run again.
+- `aquaman service status` names a config file the daemon refuses.
+
+### Vault tools
+
+- `op`, `bw` and `keeper` are started by the absolute path found when the daemon starts, not looked up on `PATH` at every call, and setup starts `op` and `bw` the same way, without a shell.
+- They are started without aquaman's own variables, without another vault's secrets and without the provider keys setup reads.
+- A reference that is not in the vault is answered from memory for five seconds, so a caller cannot make the daemon start the vault's tool, and on some vaults prompt you, on every request. A key you add with `aquaman credentials add` while the daemon runs is seen within those five seconds.
+- For an `oauth` service the token exchange follows no redirect, and an error from it is cut to one short line before it is logged.
+
+### Hermes
+
+- The plugin's messages and its README give `aquaman request` as the step for a bound reference. An install from the Hermes plugin catalog shows the earlier text until the catalog entry is moved to this release; the daemon's refusal, which the plugin prints, names the right command either way.
+- `aquaman hermes doctor` lists bindings that are declared and not approved yet.
+
+### What was run
+
+- The whole test suite, which includes real daemon processes for `aquaman get`, the approval refusal, `doctor`, `stop`, a refused config and the waiting login-item start, and two real processes writing one audit log.
+- The dialogs were not shown by the tests: approval is tested in the daemon's process with a scripted answer. `launchctl` and `systemctl` are not run by the tests. Vault tools were stand-ins, not live 1Password, Bitwarden or Keeper accounts.
+
 ## 0.22.2
 
 One change, for Hermes users. Update with `npm install -g aquaman-proxy`.

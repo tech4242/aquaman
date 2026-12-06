@@ -134,7 +134,7 @@ export class BrokerClient {
    * because a person has to unlock it (`aquaman unlock`), not because
    * nothing is stored, and the two have different fixes.
    */
-  async availability(refs: Array<{ service: string; key: string }>): Promise<{ available: boolean[]; locked: boolean; fix?: string }> {
+  async availability(refs: Array<{ service: string; key: string }>): Promise<{ available: boolean[]; locked: boolean; fix?: string; unapproved?: string[] }> {
     const { statusCode, payload } = await this.request('POST', '/broker/available', JSON.stringify({ refs }));
     let json: any;
     try {
@@ -149,6 +149,8 @@ export class BrokerClient {
       available: json.available.map((v: unknown) => v === true),
       locked: json.locked === true,
       ...(typeof json.fix === 'string' ? { fix: json.fix } : {}),
+      // Declared references that wait for a person's approval before they are handed out.
+      ...(Array.isArray(json.unapproved) ? { unapproved: json.unapproved.filter((r: unknown): r is string => typeof r === 'string' && /^aquaman:\/\/[a-z0-9][a-z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(r)) } : {}),
     };
   }
 

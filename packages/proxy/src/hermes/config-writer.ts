@@ -107,9 +107,9 @@ export function getHermesEnvPath(homeDir: string, profile?: string): string {
 /**
  * `aquaman://` refs bound in the Hermes secret source (`secrets.aquaman.env`
  * in `$HERMES_HOME/config.yaml`), excluding the LLM-provider vars the source
- * refuses anyway. Read-only, for diagnostics: since v0.15.0 each of these
- * must also be declared to the daemon's broker (`aquaman broker allow`), and
- * `aquaman hermes doctor` uses this to say which ones aren't.
+ * refuses anyway. Read-only, for diagnostics: each of these must also be
+ * declared to the daemon's broker and approved by a person (`aquaman request`),
+ * and `aquaman hermes doctor` uses this to say which ones aren't.
  */
 export function hermesSecretSourceRefs(homeDir: string = os.homedir()): { path: string; refs: string[]; error?: string } {
   const configPath = path.join(process.env['HERMES_HOME'] || path.join(homeDir, '.hermes'), 'config.yaml');

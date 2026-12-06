@@ -12,6 +12,7 @@
  * to the vault.
  */
 
+import { desktopSession, dialogInsteadOfTerminal } from '../desktop-session.js';
 import type { Command } from 'commander';
 import * as readline from 'node:readline';
 import * as path from 'node:path';
@@ -135,7 +136,7 @@ Locators, one form per backend:
 The running daemon shows a dialog that names the item, and the link is made
 when you allow it. The reference is linked and not declared: the proxy can add
 the value to requests it forwards, and commands are given it only after
-  aquaman broker allow <ref>
+  aquaman request <ref>
 To link and declare in one step: aquaman request <ref> --from <locator>
 
 Example:
@@ -150,7 +151,7 @@ Example:
       const done = () => {
         console.log(`Linked ${target.name} to ${locator}`);
         console.log('aquaman reads that item and never writes to it or deletes it.');
-        console.log(`To let commands be given the value: aquaman broker allow aquaman://${target.name}`);
+        console.log(`To let commands be given the value: aquaman request aquaman://${target.name}`);
         console.log(`To remove the link: aquaman credentials unlink ${target.name}`);
       };
 
@@ -180,6 +181,13 @@ Example:
       if (json.code !== 'prompt_unavailable') {
         console.error(`Not linked: ${json.reason ?? 'nobody answered the dialog'}. Run the command again.`);
         process.exit(3);
+      }
+
+      // Whatever answered on the socket, a person at this machine can be shown a dialog.
+      const session = desktopSession();
+      if (session) {
+        const instead = dialogInsteadOfTerminal(session, json.reason);
+        fail(`Not linked: ${instead.reason}.`, instead.fix);
       }
 
       // No dialog can be shown on this machine, so the question is put here.

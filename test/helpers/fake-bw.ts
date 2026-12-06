@@ -17,6 +17,8 @@
 
 export interface FakeBwCall {
   cmd: string;
+  /** What the store started: the path it found, where `cmd` is the tool's name. */
+  started: string;
   args: string[];
   env: Record<string, string | undefined>;
   input?: string;
@@ -70,9 +72,11 @@ export function createFakeBw(): FakeBw {
     state,
     bwCalls: (...prefix) => calls.filter((c) => c.cmd === 'bw' && prefix.every((p, i) => c.args[i] === p)),
     lock: () => state.sessions.clear(),
-    spawnSync(cmd, args = [], opts = {}) {
+    spawnSync(started, args = [], opts = {}) {
+      // The store starts `bw` by the path it found at startup.
+      const cmd = started === '/usr/local/bin/bw' ? 'bw' : started;
       const env = opts.env ?? (process.env as Record<string, string | undefined>);
-      calls.push({ cmd, args, env: { ...env }, input: opts.input });
+      calls.push({ cmd, started, args, env: { ...env }, input: opts.input });
       if (cmd === 'which') return state.installed ? reply(0, '/usr/local/bin/bw\n') : reply(1);
       if (cmd !== 'bw') return reply(127, '', `${cmd}: not found`);
       const session = env['BW_SESSION'];
@@ -130,6 +134,8 @@ export function createFakeBw(): FakeBw {
  * key the next successful `unlock` prints. One item exists:
  * `aquaman::github::token` with the password `$FAKE_BW_ITEM_VALUE`.
  */
+const APPROVAL_ITEM = JSON.stringify({ id: 'item-2', name: 'aquaman::aquaman_internal::ref_approvals', login: { password: JSON.stringify({ v: 1, refs: ['github/token'] }) } });
+
 export const FAKE_BW_SCRIPT = [
   'echo "$*" >> "$FAKE_BW_DIR/calls"',
   'accepted=""',
@@ -161,8 +167,9 @@ export const FAKE_BW_SCRIPT = [
   'if [ "$open" != yes ]; then echo "Vault is locked." >&2; exit 1; fi',
   'case "$1 $2" in',
   '  "list folders") echo \'[{"id":"folder-1","name":"aquaman"}]\' ;;',
-  '  "list items") echo \'[{"id":"item-1","name":"aquaman::github::token","folderId":"folder-1"}]\' ;;',
-  '  "get item") echo "{\\"id\\":\\"item-1\\",\\"name\\":\\"aquaman::github::token\\",\\"login\\":{\\"password\\":\\"$FAKE_BW_ITEM_VALUE\\"}}" ;;',
+  '  "list items") echo \'[{"id":"item-1","name":"aquaman::github::token","folderId":"folder-1"},{"id":"item-2","name":"aquaman::aquaman_internal::ref_approvals","folderId":"folder-1"}]\' ;;',
+  // The second item is the record of a person's approval for github/token being handed out.
+  `  "get item") if [ "$3" = item-2 ]; then echo '${APPROVAL_ITEM}'; else echo "{\\"id\\":\\"item-1\\",\\"name\\":\\"aquaman::github::token\\",\\"login\\":{\\"password\\":\\"$FAKE_BW_ITEM_VALUE\\"}}"; fi ;;`,
   '  "sync ") echo "Syncing complete." ;;',
   '  *) echo "fake bw: unsupported command $*" >&2; exit 1 ;;',
   'esac',

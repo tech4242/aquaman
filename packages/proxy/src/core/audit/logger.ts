@@ -102,12 +102,22 @@ export interface AuditLoggerOptions {
    * stopped or hangs. Default: 5000 ms.
    */
   lockStaleMs?: number;
+  /** How a durable entry is flushed to the disk. Defaults to `fs.fsyncSync`; a test passes its own to see or fail the flush. */
+  flush?: (fd: number) => void;
 }
 
 const DEFAULT_MAX_LOG_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 const DEFAULT_MAX_ARCHIVES = 10;
 const DEFAULT_LOCK_WAIT_MS = 2000;
 const DEFAULT_LOCK_STALE_MS = 5000;
+/** Longest pause between two tries of a writer that waits for the lock. */
+const LOCK_POLL_MAX_MS = 25;
+/** A writer stays off the lock while another writer's waiting mark is fresh, looking again this often, */
+const LOCK_GIVE_WAY_STEP_MS = 10;
+/** and for this long at most per write, so a mark that something keeps fresh costs time and never a write. */
+const LOCK_GIVE_WAY_MAX_MS = 300;
+/** A waiting mark older than this was left by a writer that is gone, and is not given way to. */
+const LOCK_WAITING_FRESH_MS = 250;
 
 /** Result of walking the chain through the current file and the archives it links to. */
 export interface ChainVerification {
@@ -248,7 +258,10 @@ export class AuditLogger {
   private logDir: string;
   private currentLogPath: string;
   private walPath: string;
+  private flush: (fd: number) => void;
   private lockPath: string;
+  private waitingPath: string;
+  private waitingId = generateId();
   private enabled: boolean;
   private walEnabled: boolean;
   private readOnly: boolean;
@@ -278,7 +291,9 @@ export class AuditLogger {
     this.logDir = expandPath(options.logDir);
     this.currentLogPath = path.join(this.logDir, 'current.jsonl');
     this.walPath = path.join(this.logDir, 'current.wal');
+    this.flush = options.flush ?? fs.fsyncSync;
     this.lockPath = path.join(this.logDir, 'write.lock');
+    this.waitingPath = path.join(this.logDir, 'write.waiting');
     this.enabled = options.enabled ?? true;
     this.walEnabled = options.walEnabled ?? true;
     this.readOnly = options.readOnly ?? false;
@@ -427,28 +442,92 @@ export class AuditLogger {
    * stopped inside an append and two others waiting on it.
    */
   private async locked<T>(work: () => T): Promise<T> {
-    const deadline = Date.now() + this.lockWaitMs;
-    for (let wait = 1; ; wait = Math.min(wait * 2, 25)) {
-      const made = this.tryLock();
-      if (made !== null) {
-        try {
-          return work();
-        } finally {
-          // Removed only while it is still this writer's: a process that was
-          // stopped for longer than the stale age has had its lock taken. The
-          // file is recognised by inode and time, not read back: opening it
-          // costs more than everything else the lock does.
-          const now = fs.statSync(this.lockPath, { throwIfNoEntry: false });
-          if (now?.ino === made.ino && now.mtimeMs === made.mtimeMs) fs.rmSync(this.lockPath, { force: true });
+    let deadline = Date.now() + this.lockWaitMs;
+    const giveWayUntil = Date.now() + LOCK_GIVE_WAY_MAX_MS;
+    let waiting = false;
+    try {
+      for (let wait = 1; ; ) {
+        if (this.anotherIsWaiting() && Date.now() < giveWayUntil) {
+          // Time spent letting another writer in is not time the lock was held against this one.
+          const from = Date.now();
+          await sleep(LOCK_GIVE_WAY_STEP_MS);
+          deadline += Date.now() - from;
+          continue;
         }
+        const made = this.tryLock();
+        if (made !== null) {
+          try {
+            return work();
+          } finally {
+            // Removed only while it is still this writer's: a process that was
+            // stopped for longer than the stale age has had its lock taken. The
+            // file is recognised by inode and time, not read back: opening it
+            // costs more than everything else the lock does.
+            const now = fs.statSync(this.lockPath, { throwIfNoEntry: false });
+            if (now?.ino === made.ino && now.mtimeMs === made.mtimeMs) fs.rmSync(this.lockPath, { force: true });
+          }
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `The audit log is locked by another process (${this.lockText() ?? 'its lock file could not be read'}) and did not become free within ${this.lockWaitMs} ms. ` +
+            `If that process is not running aquaman, remove ${this.lockPath}`,
+          );
+        }
+        waiting = this.markWaiting() || waiting;
+        await sleep(wait);
+        wait = Math.min(wait * 2, LOCK_POLL_MAX_MS);
       }
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `The audit log is locked by another process (${this.lockText() ?? 'its lock file could not be read'}) and did not become free within ${this.lockWaitMs} ms. ` +
-          `If that process is not running aquaman, remove ${this.lockPath}`,
-        );
+    } finally {
+      if (waiting) this.clearWaiting();
+    }
+  }
+
+  // A writer with one request after another takes the lock again in the same
+  // instant it lets go, and a second process that looks every few
+  // milliseconds can find it held every time. So a writer that did not get
+  // the lock leaves a mark, refreshed at every try and removed when it has
+  // the lock or gives up, and every writer looks for one before every try,
+  // the first and the later ones: while a mark of another writer is there and
+  // fresh it stays off the lock. There is one mark, and a writer does not
+  // replace another's fresh one, so the writer it names is the next to write.
+  // A writer gives way for a bounded time per write, so a mark that something
+  // keeps fresh costs time and never a write.
+
+  /** Whether another writer left a waiting mark a moment ago. One `stat` while there is none. */
+  private anotherIsWaiting(): boolean {
+    try {
+      // A plain file only: a link or a pipe under this name is not a mark.
+      const mark = fs.lstatSync(this.waitingPath, { throwIfNoEntry: false });
+      if (!mark || !mark.isFile() || Math.abs(Date.now() - mark.mtimeMs) > LOCK_WAITING_FRESH_MS) return false;
+      return fs.readFileSync(this.waitingPath, 'utf-8') !== this.waitingId;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Say that this writer is waiting, unless another already says so. A mark that cannot be written changes nothing: the wait goes on as before. */
+  private markWaiting(): boolean {
+    try {
+      if (this.anotherIsWaiting()) return false;
+      // Never through a link: the name is in a directory other software may write to.
+      const fd = fs.openSync(this.waitingPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
+      try {
+        if (!fs.fstatSync(fd).isFile()) return false;
+        fs.writeSync(fd, this.waitingId);
+      } finally {
+        fs.closeSync(fd);
       }
-      await sleep(wait);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private clearWaiting(): void {
+    try {
+      if (fs.lstatSync(this.waitingPath).isFile() && fs.readFileSync(this.waitingPath, 'utf-8') === this.waitingId) fs.rmSync(this.waitingPath, { force: true });
+    } catch {
+      // already gone, or another waiter's by now
     }
   }
 
@@ -663,17 +742,20 @@ export class AuditLogger {
   async logCredentialAccess(
     sessionId: string,
     agentId: string,
-    access: CredentialAccess
+    access: CredentialAccess,
+    /** `durable`: the entry is flushed to the disk before this returns, for an entry that gates what happens next. */
+    options: { durable?: boolean } = {}
   ): Promise<AuditEntry | null> {
     if (!this.enabled) return null;
-    return this.writeEntry('credential_access', sessionId, agentId, access);
+    return this.writeEntry('credential_access', sessionId, agentId, access, options.durable === true);
   }
 
   private async writeEntry(
     type: AuditEntry['type'],
     sessionId: string,
     agentId: string,
-    data: AuditEntry['data']
+    data: AuditEntry['data'],
+    durable = false
   ): Promise<AuditEntry> {
     if (this.readOnly) {
       throw new Error('This audit log was opened for reading only; nothing is written through this logger');
@@ -683,6 +765,12 @@ export class AuditLogger {
     }
 
     let pruned = false;
+    // A durable entry's file, kept open past the lock: the entry is written
+    // under the lock and flushed after it, so a slow disk holds up this
+    // writer alone and never keeps the lock past the age at which another
+    // process would take it over.
+    let toFlush: number | null = null;
+    let dirToFlush: string | null = null;
     const written = await this.locked(() => {
       this.catchUp();
 
@@ -714,8 +802,26 @@ export class AuditLogger {
         fs.appendFileSync(this.walPath, line, { mode: 0o600 });
       }
 
-      // Write to main log
-      fs.appendFileSync(this.currentLogPath, line, { mode: 0o600 });
+      // Write to main log. A durable entry is flushed before anything is
+      // done on the strength of it, so a crash right after cannot leave the
+      // action taken and the entry lost with the page cache.
+      if (durable) {
+        // A file that is created here exists only in its directory's cache until that is flushed too.
+        const isNew = !fs.existsSync(this.currentLogPath);
+        const fd = fs.openSync(this.currentLogPath, 'a', 0o600);
+        if (isNew) dirToFlush = this.logDir;
+        try {
+          // One write call may take only part of the line (a nearly full disk).
+          const bytes = Buffer.from(line, 'utf-8');
+          for (let done = 0; done < bytes.length;) done += fs.writeSync(fd, bytes, done);
+        } catch (err) {
+          fs.closeSync(fd);
+          throw err;
+        }
+        toFlush = fd;
+      } else {
+        fs.appendFileSync(this.currentLogPath, line, { mode: 0o600 });
+      }
 
       // Clear WAL entry after successful write
       if (this.walEnabled) {
@@ -738,7 +844,24 @@ export class AuditLogger {
       }
 
       return entry;
+    }).catch((err: unknown) => {
+      if (toFlush !== null) fs.closeSync(toFlush);
+      throw err;
     });
+
+    if (toFlush !== null) {
+      // A flush that fails fails the write: the caller does not act, though
+      // the line is in the file. What follows it in the log says what happened.
+      try {
+        this.flush(toFlush);
+        if (dirToFlush !== null) {
+          const dir = fs.openSync(dirToFlush, 'r');
+          try { this.flush(dir); } finally { fs.closeSync(dir); }
+        }
+      } finally {
+        fs.closeSync(toFlush);
+      }
+    }
 
     // Whoever anchors the log learns that it grew, and that it now begins
     // later. The entry is on disk already, so nothing a listener does can

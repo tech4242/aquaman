@@ -1,11 +1,11 @@
-# Use your own vault as the NVIDIA OpenShell credential driver
+# Use your own vault as the OpenShell credential driver
 
-NVIDIA OpenShell keeps provider credentials out of its sandboxes: the sandbox sees a placeholder and the supervisor injects the real value on the way out. aquaman can be the gateway's external credential driver, so OpenShell takes each key from the vault you already use, by reference, and never keeps its own copy.
+OpenShell keeps provider credentials out of its sandboxes: the sandbox sees a placeholder and the supervisor injects the real value on the way out. aquaman can be the gateway's external credential driver, so OpenShell takes each key from the vault you already use, by reference, and never keeps its own copy.
 
 ```bash
 npm install -g aquaman-proxy @grpc/grpc-js @grpc/proto-loader
 aquaman setup                                        # 1. pick your vault
-aquaman broker allow aquaman://anthropic/api_key     # 2. allow the key to be handed to OpenShell
+aquaman request aquaman://anthropic/api_key   # 2. a dialog asks you to allow handing it to OpenShell
 aquaman openshell setup                              # 3. enable the driver, prints the gateway config
 aquaman daemon &                                     # 4. start or restart the daemon
 ```
@@ -27,8 +27,8 @@ openshell provider create --name claude --type anthropic \
 
 ## Good to know
 
-- A reference must be declared (`aquaman broker allow`) and exist in the vault. `aquaman broker revoke` stops it resolving.
-- A reference can point at an item you already keep in your vault, so the key is not typed again: `aquaman credentials link anthropic/api_key '<locator>'`, which you approve in a dialog, then `aquaman broker allow` ([locator forms](agent-setup.md#an-item-that-is-already-in-the-vault)).
+- A reference must be approved by you (`aquaman request <ref>`, a dialog) and exist in the vault. `aquaman broker revoke` stops it resolving.
+- A reference can point at an item you already keep in your vault, so the key is not typed again: `aquaman credentials link anthropic/api_key '<locator>'`, which you approve in a dialog, then `aquaman request <ref>` ([locator forms](agent-setup.md#an-item-that-is-already-in-the-vault)).
 - A plain value (`--credential KEY=sk-...`) is stored in your vault under the `openshell` service.
 - OpenShell resolves when a sandbox starts, not per request, so expect one audit entry per sandbox start.
 - Since OpenShell 0.1.8 a credential without placement metadata is only injected into `Authorization`. For `x-api-key` or another header, set the placement in the provider profile.

@@ -244,6 +244,31 @@ describe('handlePreToolUse', () => {
     fs.rmSync(cwdDir, { recursive: true, force: true });
   });
 
+  it('credentials a person has not approved yet: nothing is wrapped or allowed, and the agent is told how to ask', async () => {
+    const cwdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-project-'));
+    const yaml = `projects:
+  app:
+    paths: ["${cwdDir}"]
+    env:
+      GITHUB_TOKEN: aquaman://github/token
+`;
+    class WaitingBroker extends StubBroker {
+      constructor() { super({}, true); }
+      async availability(refs: unknown[]) {
+        return { available: refs.map(() => false), locked: false, unapproved: ['aquaman://github/token'] };
+      }
+    }
+    const { ctx, tmp: dir } = ctxWithProjects(yaml, new WaitingBroker());
+    tmp = dir;
+    const out = (await handlePreToolUse({ tool_name: 'Bash', tool_input: { command: 'git push' }, cwd: cwdDir }, ctx))?.hookSpecificOutput as any;
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.updatedInput).toBeUndefined();
+    expect(out.additionalContext).toContain('a person has not yet approved aquaman://github/token');
+    expect(out.additionalContext).toContain('aquaman request aquaman://github/token');
+    expect(await handlePreToolUse({ tool_name: 'Bash', tool_input: { command: 'git push' }, cwd: cwdDir }, { ...ctx, host: 'codex' })).toBeNull();
+    fs.rmSync(cwdDir, { recursive: true, force: true });
+  });
+
   it('a vault that locked while one value is still available is wrapped as usual; exec then stops on the locked one', async () => {
     const cwdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-project-'));
     const yaml = `projects:

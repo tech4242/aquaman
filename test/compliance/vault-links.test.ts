@@ -279,7 +279,7 @@ describe('links to existing vault items', () => {
     it('a pending answer names the command a person runs, which asks in a dialog of its own and declares only what the request would have', async () => {
       await start({ answer: { outcome: 'timeout' } });
       const ordinary = JSON.parse((await request({ from: ITEM })).body);
-      expect(ordinary.fix).toBe(`aquaman credentials link github/token '${ITEM}' && aquaman broker allow aquaman://github/token`);
+      expect(ordinary.fix).toBe(`aquaman credentials link github/token '${ITEM}' && aquaman request aquaman://github/token`);
       const routed = JSON.parse((await request({ key: 'other', from: ITEM, routed: true })).body);
       expect(routed.fix).toBe(`aquaman credentials link github/other '${ITEM}'`);
       const linkOnly = JSON.parse((await request({ key: 'third', from: ITEM, declare: false })).body);
@@ -313,7 +313,7 @@ describe('links to existing vault items', () => {
       expect(JSON.parse((await request({ key: 'typed' })).body)).toMatchObject({
         status: 'pending',
         code: 'prompt_unavailable',
-        fix: 'aquaman credentials add github typed && aquaman broker allow aquaman://github/typed',
+        fix: 'In a terminal of your own: aquaman credentials add github typed && aquaman request aquaman://github/typed',
       });
     });
 
@@ -906,7 +906,7 @@ describe('links to existing vault items', () => {
       expect(shown).toHaveLength(1);
       expect(shown[0].request).toMatchObject({ from: ITEM, linkOnly: true, routed: false });
       expect(shown[0].touchesBefore).toBe(0);
-      expect(shown[0].text).toContain('The value is added to requests aquaman forwards for this service; it is not given to commands unless the credential is also declared (aquaman broker allow).');
+      expect(shown[0].text).toContain('The value is added to requests aquaman forwards for this service; it is not given to commands unless a person also approves that (aquaman request).');
       expect(shown[0].text).not.toContain('will be given the value');
       expect(shown[0].text).not.toContain('can ask aquaman for it');
 

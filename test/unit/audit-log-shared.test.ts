@@ -531,6 +531,105 @@ describe('one audit log, several loggers', () => {
       expect(JSON.parse(fs.readFileSync(lock(), 'utf-8')).pid).toBe(process.ppid);
     });
 
+    describe('a writer that waits is let in', () => {
+      const waiting = () => path.join(dir, 'write.waiting');
+      const timed = async (logger: AuditLogger): Promise<number> => {
+        const from = Date.now();
+        await log(logger);
+        return Date.now() - from;
+      };
+
+      it('a writer that did not get the lock leaves a mark while it waits, and removes it when it has written', async () => {
+        const logger = new AuditLogger({ logDir: dir, lockWaitMs: 2000 });
+        await log(logger);
+        holdLock(process.ppid);
+        const write = log(logger);
+        await new Promise((r) => setTimeout(r, 40));
+        expect(fs.existsSync(waiting())).toBe(true);
+        fs.rmSync(lock());
+        await write;
+        expect(fs.existsSync(waiting())).toBe(false);
+        expect(seqs()).toEqual([1, 2]);
+      });
+
+      it('the mark is removed when the wait ends without the lock', async () => {
+        const logger = new AuditLogger({ logDir: dir, lockWaitMs: 60 });
+        await log(logger);
+        holdLock(process.ppid);
+        await expect(log(logger)).rejects.toThrow(/locked by another process/);
+        expect(fs.existsSync(waiting())).toBe(false);
+      });
+
+      it('a writer stays off the lock while another writer\'s mark is there, and writes as soon as it is removed', async () => {
+        const logger = new AuditLogger({ logDir: dir });
+        await log(logger);
+        fs.writeFileSync(waiting(), 'another-writer');
+        setTimeout(() => fs.rmSync(waiting()), 80);
+        const took = await timed(logger);
+        expect(took).toBeGreaterThanOrEqual(70);
+        expect(took).toBeLessThan(250);
+        expect(seqs()).toEqual([1, 2]);
+      });
+
+      it('a mark that something keeps fresh delays a write by a bounded time and never fails it', async () => {
+        const logger = new AuditLogger({ logDir: dir });
+        await log(logger);
+        fs.writeFileSync(waiting(), 'another-writer');
+        const keep = setInterval(() => fs.writeFileSync(waiting(), 'another-writer'), 20);
+        try {
+          const took = await timed(logger);
+          expect(took).toBeGreaterThanOrEqual(250);
+          expect(took).toBeLessThan(1000);
+        } finally {
+          clearInterval(keep);
+        }
+        expect(seqs()).toEqual([1, 2]);
+        // The mark is the other writer's to remove.
+        expect(fs.readFileSync(waiting(), 'utf-8')).toBe('another-writer');
+      });
+
+      it('a mark nobody refreshed is not waited for', async () => {
+        const logger = new AuditLogger({ logDir: dir });
+        await log(logger);
+        fs.writeFileSync(waiting(), 'gone');
+        const then = new Date(Date.now() - 5000);
+        fs.utimesSync(waiting(), then, then);
+        expect(await timed(logger)).toBeLessThan(40);
+        expect(seqs()).toEqual([1, 2]);
+      });
+
+      it('a link under the mark\'s name is not written through, not read as a mark, and not removed as one', async () => {
+        const logger = new AuditLogger({ logDir: dir, lockWaitMs: 2000 });
+        await log(logger);
+        const target = path.join(dir, 'someone-elses-file');
+        fs.writeFileSync(target, 'keep me');
+        fs.symlinkSync(target, waiting());
+        // Not given way to: the write is not delayed.
+        expect(await timed(logger)).toBeLessThan(40);
+        // And a writer that has to wait does not put its mark through the link.
+        holdLock(process.ppid);
+        const write = log(logger);
+        await new Promise((r) => setTimeout(r, 40));
+        fs.rmSync(lock());
+        await write;
+        expect(fs.readFileSync(target, 'utf-8')).toBe('keep me');
+        expect(fs.lstatSync(waiting()).isSymbolicLink()).toBe(true);
+        expect(seqs()).toEqual([1, 2, 3]);
+      });
+
+      it('a mark that cannot be written does not fail the wait', async () => {
+        const logger = new AuditLogger({ logDir: dir, lockWaitMs: 2000 });
+        await log(logger);
+        fs.mkdirSync(waiting());
+        holdLock(process.ppid);
+        const write = log(logger);
+        await new Promise((r) => setTimeout(r, 30));
+        fs.rmSync(lock());
+        await write;
+        expect(seqs()).toEqual([1, 2]);
+      });
+    });
+
     it('an audit directory that is gone fails the write at once, not after the wait', async () => {
       const logger = new AuditLogger({ logDir: dir, lockWaitMs: 5000 });
       await log(logger);

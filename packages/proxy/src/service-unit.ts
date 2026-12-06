@@ -117,9 +117,16 @@ export function daemonLogPath(configDir: string): string {
 const xml = (text: string): string =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
+/**
+ * How the unit starts the daemon. `--wait-for-config`: a service manager
+ * restarts a daemon that exits, so one that exited on a config file it
+ * refuses would be started again every few seconds for good.
+ */
+const DAEMON_ARGS = ['daemon', '--wait-for-config'];
+
 /** The launchd agent: started at login, restarted unless it exits cleanly, logging to the config directory. */
 export function buildLaunchdPlist(spec: UnitSpec): string {
-  const args = [unitPathValue('The path of the Node binary', spec.nodePath), unitPathValue('The path of the aquaman CLI', spec.cliPath), 'daemon'];
+  const args = [unitPathValue('The path of the Node binary', spec.nodePath), unitPathValue('The path of the aquaman CLI', spec.cliPath), ...DAEMON_ARGS];
   const log = unitPathValue('The path of the daemon log', daemonLogPath(spec.configDir));
   const env = unitEnvironment(spec);
   return [
@@ -190,7 +197,7 @@ export function buildSystemdUnit(spec: UnitSpec): string {
     '',
     '[Service]',
     'Type=simple',
-    `ExecStart=${systemdQuote(node, true)} ${systemdQuote(cli, true)} daemon`,
+    `ExecStart=${systemdQuote(node, true)} ${systemdQuote(cli, true)} ${DAEMON_ARGS.join(' ')}`,
     'Restart=on-failure',
     ...Object.entries(env).map(([k, v]) => `Environment=${systemdQuote(`${k}=${v}`, false)}`),
     '',

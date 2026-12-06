@@ -17,6 +17,7 @@ export {
   getDefaultConfig,
   loadConfig,
   loadStoredConfig,
+  configFileProblem,
   ensureConfigDir,
   saveConfig,
   applyEnvOverrides,

@@ -24,7 +24,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { createCredentialStore, createCredentialLinker } from 'aquaman-core';
+import { approveRefs } from '../helpers/approve-ref.js';
 import { startFakeVault, type FakeVault } from '../helpers/fake-vault.js';
+import { desktopSession } from '../../packages/proxy/src/desktop-session.js';
 import { createSandbox, fakeProxy, json, startDaemon, PROXY_CLI, TSX, T, type FakeProxy, type Sandbox } from './cov-cli-core-helpers.js';
 
 const ITEM = 'vault://secret/apps/github#token';
@@ -33,6 +35,7 @@ const REF = 'aquaman://github/token';
 /** Where the Vault backend keeps aquaman's record of approved links. */
 const APPROVALS_PATH = '/v1/secret/data/aquaman/aquaman_internal/link_approvals';
 const QUESTION = 'Type yes to link it:';
+const HAS_DESKTOP = desktopSession() !== null;
 
 const SCRIPT = '/usr/bin/script';
 // `script` wants a real pipe or a terminal on its stdin, so it is fed through `cat` by a shell.
@@ -140,7 +143,7 @@ describe('links: command line', () => {
       expect(r.stdout.split('\n')).toEqual([
         `Linked github/token to ${ITEM}`,
         'aquaman reads that item and never writes to it or deletes it.',
-        `To let commands be given the value: aquaman broker allow ${REF}`,
+        `To let commands be given the value: aquaman request ${REF}`,
         'To remove the link: aquaman credentials unlink github/token',
         '',
       ]);
@@ -259,7 +262,35 @@ describe('links: command line', () => {
     }, T * 3);
   });
 
-  describe('credentials link where the daemon cannot show a dialog', () => {
+  // Where the user has a desktop session the question is not put at a
+  // terminal at all (packages/proxy/src/desktop-session.ts), so which of the
+  // two groups below runs depends on the machine: a developer's Mac runs the
+  // first, a CI runner with no display the second.
+  describe.runIf(HAS_DESKTOP)('credentials link where the daemon says it cannot show a dialog, on a machine with a desktop session', () => {
+    beforeEach(async () => {
+      await daemonAnswers(200, NO_DIALOG);
+      vault.acceptWrites = true;
+    });
+
+    it.each([
+      ['without a terminal', false],
+      ['at a terminal, with yes typed', true],
+    ])('%s: refused, nothing is asked, read, recorded or linked, and the fix is the dialog', async (_name, terminal) => {
+      if (terminal && !hasScript) return;
+      const text = terminal
+        ? (await runAtTerminal(['credentials', 'link', 'github/token', ITEM], vaultEnv(), 'yes\n')).output
+        : (await run(['credentials', 'link', 'github/token', ITEM], vaultEnv(), 'yes\n')).stderr;
+      expect(text).toContain('the question is not put at a terminal here because');
+      expect(text).toContain('a program can give itself a terminal');
+      expect(text).toContain('Start the daemon inside your desktop session');
+      expect(text).not.toContain(QUESTION);
+      expect(linksInConfig()).toBeUndefined();
+      expect(approvalInVault()).toBeUndefined();
+      expect(seen).toEqual([]);
+    }, T);
+  });
+
+  describe.skipIf(HAS_DESKTOP)('credentials link where the daemon cannot show a dialog', () => {
     beforeEach(async () => {
       await daemonAnswers(200, NO_DIALOG);
       vault.acceptWrites = true;
@@ -282,7 +313,7 @@ describe('links: command line', () => {
         expect(r.output).toContain('No dialog can be shown on this machine (the daemon has no desktop session (no DISPLAY or WAYLAND_DISPLAY)).');
         expect(r.output).toContain(`This makes aquaman read ${ITEM} from your vault whenever github/token is used. aquaman does not change or delete the item.`);
         expect(r.output).toContain(`Linked github/token to ${ITEM}`);
-        expect(r.output).toContain(`aquaman broker allow ${REF}`);
+        expect(r.output).toContain(`aquaman request ${REF}`);
         expect(r.output).not.toContain(ITEM_VALUE);
         expect(r.code, r.output).toBe(0);
 
@@ -572,10 +603,20 @@ describe('links: command line', () => {
       expect(made).toEqual({ ok: true });
     }
 
+    /** The person's approval for the reference being handed out, written to the vault as the daemon writes it. */
+    async function approveRefAsThePersonDid(): Promise<void> {
+      const was = vault.acceptWrites;
+      vault.acceptWrites = true;
+      const store = await createCredentialStore({ backend: 'vault', vaultAddress: vaultAddr, vaultToken: 'hvs.links-cli-test' });
+      await approveRefs(store, 'github/token');
+      vault.acceptWrites = was;
+    }
+
     it('serves a link approved after it started, stops when the link is removed, does not serve it written back by hand, and never changes the item', async () => {
       vault.acceptWrites = true;
       // A cache TTL, so that a value read through the link would outlive it if nothing dropped it.
       sb.writeConfig('credentials:\n  backend: vault\n  cacheTtlSeconds: 900\n');
+      await approveRefAsThePersonDid();
       await startDaemon(sb, { env: vaultEnv() });
       expect((await run(['broker', 'allow', REF])).code).toBe(0);
 
@@ -622,6 +663,8 @@ describe('links: command line', () => {
 
     it('a link and a declaration written into config.yaml by hand hand out nothing: the item is never read', async () => {
       sb.writeConfig(`credentials:\n  backend: vault\n  links:\n    github/token: ${ITEM}\nbroker:\n  allowedRefs:\n    - ${REF}\n`);
+      // The reference itself is approved, so what is left to refuse on is the link.
+      await approveRefAsThePersonDid();
       await startDaemon(sb, { env: vaultEnv() });
       const r = await get();
       expect(r.code).toBe(1);

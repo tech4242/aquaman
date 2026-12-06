@@ -4,6 +4,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { vaultCliEnv, pinnedPath } from '../vault-cli.js';
 import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,11 +60,11 @@ export class OnePasswordStore implements CredentialStore {
   private validateOpCli(): void {
     // Check if op CLI is installed
     try {
-      const result = spawnSync('which', ['op'], { encoding: 'utf-8' });
-      if (result.status !== 0) {
+      const result = spawnSync('which', ['op'], { encoding: 'utf-8', env: vaultCliEnv('op') });
+      this.opPath = result.status === 0 ? pinnedPath(result.stdout) : null;
+      if (!this.opPath) {
         throw new Error('1Password CLI (op) not found. Install from: https://1password.com/downloads/command-line/');
       }
-      this.opPath = result.stdout.trim();
     } catch {
       throw new Error('1Password CLI (op) not found. Install from: https://1password.com/downloads/command-line/');
     }
@@ -81,8 +82,9 @@ export class OnePasswordStore implements CredentialStore {
     const fullArgs = [...args, ...accountArgs];
 
     try {
-      const result = spawnSync('op', fullArgs, {
+      const result = spawnSync(this.opPath!, fullArgs, {
         encoding: 'utf-8',
+        env: vaultCliEnv('op'),
         input,
         maxBuffer: 10 * 1024 * 1024
       });
@@ -301,12 +303,13 @@ export class OnePasswordStore implements CredentialStore {
    */
   static isAvailable(): boolean {
     try {
-      const whichResult = spawnSync('which', ['op'], { encoding: 'utf-8' });
-      if (whichResult.status !== 0) {
+      const whichResult = spawnSync('which', ['op'], { encoding: 'utf-8', env: vaultCliEnv('op') });
+      const op = whichResult.status === 0 ? pinnedPath(whichResult.stdout) : null;
+      if (!op) {
         return false;
       }
 
-      const accountResult = spawnSync('op', ['account', 'get'], { encoding: 'utf-8' });
+      const accountResult = spawnSync(op, ['account', 'get'], { encoding: 'utf-8', env: vaultCliEnv('op') });
       return accountResult.status === 0;
     } catch {
       return false;

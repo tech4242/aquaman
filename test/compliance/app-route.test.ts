@@ -182,6 +182,50 @@ describe('routing a program through the proxy', () => {
     expect(upstream.getRequestCount()).toBe(0);
   });
 
+  it.each([
+    ['the route token in the query', (t: { route: string; lb: string }) => `/v1/charges?key=${t.route}`],
+    ['the route token in the path', (t: { route: string; lb: string }) => `/v1/charges/${t.route}`],
+    ['the agent hosts\' token in the query', (t: { route: string; lb: string }) => `/v1/charges?key=${t.lb}`],
+    ['the route token percent-encoded in the query', (t: { route: string; lb: string }) => `/v1/charges?key=${t.route.replace('_', '%5F')}`],
+    ['the route token inside a longer value', (t: { route: string; lb: string }) => `/v1/charges?next=x${t.route}y`],
+  ])('a URL carrying a local token is refused and not sent, and the token is not written to the log: %s', async (_name, path) => {
+    await start();
+    const { url, token } = JSON.parse((await route('stripe', 'secret_key')).body);
+    const before = upstream.requests.length;
+    log.length = 0;
+    const res = await fetch(`${url}${path({ route: token, lb: TOKEN })}`, { headers: { Authorization: `Bearer ${token}` } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'local_token_in_url', fix: expect.any(String) });
+    expect(upstream.requests.length).toBe(before);
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ statusCode: 400, error: 'local_token_in_url', path: '/stripe' });
+    expect(JSON.stringify(log)).not.toContain(token);
+    expect(JSON.stringify(log)).not.toContain(TOKEN);
+  });
+
+  it.each([
+    ['a path policy denies', (t: string) => `/v1/customers/${t}`, 'DELETE'],
+    ['a query beside a malformed escape', (t: string) => `/v1/charges?x=%ff&key=${t.replace('_', '%5F')}`, 'GET'],
+  ])('a local token in the URL is not written to the log when something else would refuse the request first: %s', async (_name, path, method) => {
+    // The policy this proxy runs with denies DELETE /v1/customers/**.
+    await start();
+    const { url, token } = JSON.parse((await route('stripe', 'secret_key')).body);
+    log.length = 0;
+    const before = upstream.requests.length;
+    const res = await fetch(`${url}${path(token)}`, { method, headers: { Authorization: `Bearer ${token}` } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'local_token_in_url' });
+    expect(upstream.requests.length).toBe(before);
+    expect(JSON.stringify(log)).not.toContain(token);
+  });
+
+  it.fails('limit: a local token encoded twice, or split across two query values, in a URL is not recognised and is sent', async () => {
+    await start();
+    const { url, token } = JSON.parse((await route('stripe', 'secret_key')).body);
+    const res = await fetch(`${url}/v1/charges?key=${token.replace('_', '%255F')}`, { headers: { Authorization: `Bearer ${token}` } });
+    expect(res.status).toBe(400);
+  });
+
   it('a program using that URL and token reaches the upstream with the real credential, which it never held', async () => {
     await start();
     const { url, token } = JSON.parse((await route('stripe', 'secret_key')).body);
