@@ -72,6 +72,15 @@ audit:
 EOF
 printf '%s\n' "$CANARY" | $AQUAMAN credentials add e2e echo_key >/dev/null
 $AQUAMAN broker allow aquaman://e2e/echo_key >/dev/null
+# A person's approval is what the daemon's dialog records. No dialog can be
+# shown here, so the record is written into this run's own vault directly.
+node --input-type=module -e '
+  const dist = process.argv[1];
+  const { RefApprovals } = await import(dist + "/core/credentials/ref-approvals.js");
+  const { EncryptedFileStore } = await import(dist + "/core/credentials/store.js");
+  const store = new EncryptedFileStore(process.env.AQUAMAN_ENCRYPTION_PASSWORD, process.env.AQUAMAN_CONFIG_DIR + "/credentials.enc");
+  await new RefApprovals(store).approve("e2e", "echo_key");
+' "$REPO_ROOT/packages/proxy/dist" || fail "could not record the approval"
 $AQUAMAN openshell setup >/dev/null
 $AQUAMAN daemon > "$WORK/daemon.log" 2>&1 & DAEMON_PID=$!
 for _ in $(seq 1 30); do [ -S "$AQUAMAN_CONFIG_DIR/openshell.sock" ] && break; sleep 0.5; done
@@ -144,7 +153,7 @@ $OS provider create --name e2e-ref --type aqm-e2e-echo --credential AQM_ECHO_KEY
 if $OS provider create --name e2e-bad --type aqm-e2e-echo --credential AQM_ECHO_KEY=aquaman://e2e/undeclared >"$WORK/bad.out" 2>&1; then
   fail "undeclared reference was accepted"
 fi
-grep -q "aquaman broker allow aquaman://e2e/undeclared" "$WORK/bad.out" || fail "refusal did not carry the fix"
+grep -q "aquaman request aquaman://e2e/undeclared" "$WORK/bad.out" || fail "refusal did not carry the fix"
 pass "reference accepted; undeclared reference refused with the fix"
 
 # --- sandbox: placeholder inside, real value at the upstream ---
