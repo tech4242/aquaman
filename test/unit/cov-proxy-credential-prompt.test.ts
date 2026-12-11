@@ -31,6 +31,11 @@ import {
   PROMPT_TIMEOUT_SECONDS,
   PROMPT_TIMEOUT_MIN_SECONDS,
   PROMPT_TIMEOUT_MAX_SECONDS,
+  auditAcceptMessage,
+  serviceMessage,
+  loginItemMessage,
+  loginItemCommand,
+  LOGIN_ITEM_MESSAGE,
 } from '../../packages/proxy/src/credential-prompt.js';
 import type { PolkitCheckOptions, PolkitOutcome } from '../../packages/proxy/src/polkit.js';
 
@@ -541,5 +546,58 @@ describe('Linux: a value is typed into zenity, and every approval is polkit\'s',
     expect(await linux().askValue(REQ)).toEqual({ outcome: 'unavailable', reason: 'could not show a dialog' });
     script({ error: new Error('spawn ENOENT') });
     expect(await linux().askValue(REQ)).toEqual({ outcome: 'unavailable', reason: 'could not show a dialog' });
+  });
+});
+
+describe('the three other dialogs: their text, and the macOS prompter showing it', () => {
+  const UNIT = { node: '/opt/node/bin/node', cli: '/opt/aquaman/cli/index.js' };
+
+  it('audit accept names the number of entries, and "unknown" for a number that is not one', () => {
+    expect(auditAcceptMessage({ entries: 42 })).toContain('42');
+    for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) {
+      expect(auditAcceptMessage({ entries: bad })).toContain('unknown');
+    }
+    expect(auditAcceptMessage({ entries: 42 }).split('\n')[0]).toBe('A command is asking aquaman to accept its audit log as it is now.');
+  });
+
+  it('a service approval names the service and where credentials go, after aquaman\'s own wording', () => {
+    const text = serviceMessage({ service: 'acme', upstream: 'https://api.acme.example', tokenUrl: 'https://login.acme.example' });
+    const lines = text.split('\n');
+    expect(lines[0]).toBe('A command is asking aquaman to send credentials to a service that is not built into aquaman.');
+    expect(text).toContain('acme');
+    expect(text).toContain('https://api.acme.example');
+    expect(text).toContain('https://login.acme.example');
+    expect(serviceMessage({ service: 'acme', upstream: 'https://api.acme.example' })).not.toContain('login.acme.example');
+  });
+
+  it('a login item names what will run and the config directory, or is the fixed text alone', () => {
+    expect(loginItemCommand(UNIT)).toBe('/opt/node/bin/node /opt/aquaman/cli/index.js daemon');
+    expect(loginItemMessage({})).toBe(LOGIN_ITEM_MESSAGE);
+    const byDefault = loginItemMessage({ unit: UNIT });
+    expect(byDefault).toContain('It will run: /opt/node/bin/node /opt/aquaman/cli/index.js daemon');
+    expect(byDefault).toContain('Config directory: the default (~/.aquaman)');
+    expect(loginItemMessage({ unit: { ...UNIT, configDir: '/srv/aq' } })).toContain('Config directory: /srv/aq');
+    expect(byDefault.split('\n')[0]).toBe(LOGIN_ITEM_MESSAGE.split('\n')[0]);
+  });
+
+  it('the macOS prompter shows each of them with Deny as the default, and reads Allow, any other button and a failure', async () => {
+    h.existing.add('/usr/bin/osascript');
+    const p = createNativePrompter('darwin', 30);
+    const cases: Array<[() => Promise<{ outcome: string }>, string]> = [
+      [() => p.askLoginItem!({ unit: UNIT }), loginItemMessage({ unit: UNIT })],
+      [() => p.askService!({ service: 'acme', upstream: 'https://api.acme.example' }), serviceMessage({ service: 'acme', upstream: 'https://api.acme.example' })],
+      [() => p.askAuditAccept!({ entries: 7 }), auditAcceptMessage({ entries: 7 })],
+    ];
+    for (const [ask, message] of cases) {
+      script({ code: 0, stdout: 'Allow\n' });
+      expect(await ask()).toEqual({ outcome: 'approved' });
+      const args = lastSpawn().args;
+      expect(args[args.length - 1]).toBe(message);
+      expect(args.join(' ')).toContain('default button "Deny"');
+      script({ code: 0, stdout: 'Deny\n' });
+      expect(await ask()).toEqual({ outcome: 'declined' });
+      script({ code: 1, stderr: 'execution error: aquaman-timeout (9001)' });
+      expect((await ask()).outcome).toBe('timeout');
+    }
   });
 });

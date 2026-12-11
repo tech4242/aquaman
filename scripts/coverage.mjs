@@ -49,6 +49,8 @@ if (!mergeOnly) {
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(RAW, { recursive: true });
   testStatus = run('npx', ['vitest', 'run', '--coverage', `--coverage.reportsDirectory=${OUT}`, ...testFiles], { AQUAMAN_CHILD_COVERAGE_DIR: RAW });
+  // A run whose tests started no process leaves no directory; c8 needs one.
+  fs.mkdirSync(RAW, { recursive: true });
   // Every child process leaves a file, and c8 reads them all into memory:
   // Node's default heap is too small for a whole run.
   const converted = run('npx', [

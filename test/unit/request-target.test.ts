@@ -178,3 +178,15 @@ describe('policyPathOverrides', () => {
       .toEqual({ ok: false, reason: 'x-rewrite-url header: request target must start with /' });
   });
 });
+
+describe('what a request names besides its own method and path, with nothing withheld', () => {
+  it('requestOverrides and withBodyOverrides keep every name when no check is given', async () => {
+    const { requestOverrides, withBodyOverrides } = await import('../../packages/proxy/src/request-target.js');
+    const also = requestOverrides('POST', { 'x-http-method-override': 'DELETE' }, '?_method=PUT');
+    expect(also?.methods).toEqual(expect.arrayContaining(['DELETE', 'PUT']));
+    expect(requestOverrides('GET', {})).toBeUndefined();
+    const withBody = withBodyOverrides(also, 'POST', { methods: ['PATCH'], unread: false });
+    expect(withBody?.methods).toEqual(expect.arrayContaining(['DELETE', 'PUT', 'PATCH']));
+    expect(withBodyOverrides(undefined, 'POST', { methods: [], unread: true })).toEqual({ unread: true });
+  });
+});
