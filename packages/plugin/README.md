@@ -2,14 +2,14 @@
 
 **No account. Bring your own vault. Runs locally.** aquaman keeps API keys and tokens in the vault you already use (Keychain, 1Password, Bitwarden, HashiCorp Vault, KeePassXC, Keeper, systemd-creds or an encrypted file) and injects them when a request or command needs them. The agent works with references such as `aquaman://github/token` and never holds the secret.
 
-This package is the adapter for the [OpenClaw Gateway](https://openclaw.ai). It starts [`aquaman-proxy`](https://www.npmjs.com/package/aquaman-proxy) (exact-pinned, same author) with the gateway and routes model traffic and Telegram through it, so provider keys are not in the gateway process. Anything running as your user can still send requests through the proxy while it runs; that is within your request policies and recorded in the audit log.
+This package is the adapter for the [OpenClaw Gateway](https://openclaw.ai). It starts [`aquaman-proxy`](https://www.npmjs.com/package/aquaman-proxy) (exact-pinned, same author) with the gateway and routes model traffic and Telegram through it, so provider keys are not in the gateway process.
 
 | Package | For | Install |
 |---|---|---|
 | [`aquaman-proxy`](https://github.com/tech4242/aquaman/tree/main/packages/proxy) | Everyone: the daemon, vault access, audit log, request policy and the `aquaman` CLI | `npm install -g aquaman-proxy` |
 | [`aquaman-coder`](https://github.com/tech4242/aquaman/tree/main/packages/coder) | Claude Code and Codex | `npm install -g aquaman-coder` |
 | **`aquaman-plugin`** (this package) | OpenClaw | `openclaw plugins install aquaman-plugin` |
-| [`aquaman-hermes`](https://github.com/tech4242/aquaman/tree/main/packages/hermes) | Hermes | `pip install aquaman-hermes` |
+| [`aquaman-hermes`](https://github.com/tech4242/aquaman/tree/main/packages/hermes) | Hermes | `hermes plugins install aquaman --enable` |
 
 **Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
@@ -26,9 +26,9 @@ Agent / OpenClaw Gateway              Aquaman Proxy
 │  models.providers.*  │══ loopback ═>│  Keychain / 1Pass /  │
 │  .baseUrl = 127.0.0.1│   (models)   │  Vault / Encrypted   │
 │                      │<═ Socket ════│                      │
-│  fetch() interceptor │══ (UDS) ════>│  + Policy enforced   │
-│  redirects channel   │              │  + Auth injected:    │
-│  API traffic         │              │    header / url-path │
+│  channels.telegram   │══ loopback ═>│  + Policy enforced   │
+│  .apiRoot = 127.0.0.1│  (Telegram)  │  + Auth injected:    │
+│                      │              │    header / url-path │
 │                      │              │    basic / oauth     │
 │                      │              │                      │
 │  No credentials.     │  ~/.aquaman/ │                      │
@@ -41,13 +41,13 @@ Agent / OpenClaw Gateway              Aquaman Proxy
                                          │  (hash-chained log)
                                          ▼
                                api.anthropic.com / api.mistral.ai /
-                               api.telegram.org / slack.com/api  …
+                               api.telegram.org  …
 ```
 
 ## What it does
 
 1. **Bring your own vault**: aquaman runs no vault service; secrets stay in the store you already run: Keychain, 1Password, HashiCorp Vault, Bitwarden, Keeper, KeePassXC or systemd-creds, or in an encrypted file if you have none.
-2. **Agent gets a proxy URL**: requests route through `~/.aquaman/proxy.sock` (UDS, `chmod 0o600`); the proxy injects auth headers on the fly.
+2. **Agent gets a proxy URL**: model and Telegram requests go to the proxy's token-gated loopback listener; the proxy injects auth headers on the fly.
 3. **Dangerous endpoints blocked**: request policies deny admin APIs, prevent deletions, block sends - *before* credentials are even injected.
 4. **Hash-chained audit log**: every credential use logged with SHA-256 hash chains.
 
@@ -67,7 +67,7 @@ Troubleshooting: `openclaw aquaman doctor` (or `aquaman openclaw doctor` from a 
 
 ## Security model
 
-Aquaman keeps API credentials out of the agent process by running them in a separate proxy process. The agent never sees the secret - only a sentinel base URL that the proxy intercepts, authenticates, and forwards. See the [architecture diagram in the main README](https://github.com/tech4242/aquaman#how-it-works).
+Aquaman keeps API credentials out of the agent process by running them in a separate proxy process. The agent never sees the secret - only a local proxy URL and a marker; the proxy authenticates and forwards. See the [architecture diagram in the main README](https://github.com/tech4242/aquaman#how-it-works).
 
 **How model traffic reaches the proxy (v0.15.0+)**
 
@@ -159,7 +159,7 @@ All commands work via OpenClaw CLI or your terminal:
 
 | OpenClaw CLI | Terminal | Description |
 |---|---|---|
-| `openclaw aquaman setup` | `aquaman openclaw setup` | OpenClaw bundle - vault wizard + plugin install + auth-profiles |
+| `openclaw aquaman setup` | `aquaman openclaw setup` | OpenClaw bundle - vault wizard + plugin install + credential wiring |
 | `openclaw aquaman doctor` | `aquaman openclaw doctor` | Deep diagnostic for the OpenClaw integration |
 | `openclaw aquaman credentials list` | `aquaman credentials list` | List stored credentials |
 | `openclaw aquaman credentials add` | `aquaman credentials add` | Add a credential (interactive) |

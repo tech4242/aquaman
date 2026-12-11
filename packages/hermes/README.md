@@ -9,7 +9,7 @@ This package is the plugin for the [Hermes](https://github.com/NousResearch/herm
 | [`aquaman-proxy`](https://github.com/tech4242/aquaman/tree/main/packages/proxy) | Everyone: the daemon, vault access, audit log, request policy and the `aquaman` CLI | `npm install -g aquaman-proxy` |
 | [`aquaman-coder`](https://github.com/tech4242/aquaman/tree/main/packages/coder) | Claude Code and Codex | `npm install -g aquaman-coder` |
 | [`aquaman-plugin`](https://github.com/tech4242/aquaman/tree/main/packages/plugin) | OpenClaw | `openclaw plugins install aquaman-plugin` |
-| **`aquaman-hermes`** (this package) | Hermes | `hermes plugins install aquaman` |
+| **`aquaman-hermes`** (this package) | Hermes | `hermes plugins install aquaman --enable` |
 
 **Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
@@ -110,13 +110,13 @@ secrets:
       DATABASE_URL: aquaman://supabase/db_url
 ```
 
-Then declare the same refs to the proxy. Since aquaman 0.15 the daemon hands out
-only refs you have declared, so a binding in Hermes' config alone is refused:
+Then declare and approve the same refs with the proxy. The daemon hands out
+only refs that are declared and that you approved, so a binding in Hermes' config alone is refused:
 
 ```bash
 aquaman request aquaman://github/token
 aquaman request aquaman://supabase/db_url
-aquaman hermes doctor   # flags any binding that isn't declared yet
+aquaman hermes doctor   # flags any binding that isn't declared or approved yet
 ```
 
 At startup the source resolves each binding through the proxy's token-gated

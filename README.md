@@ -59,7 +59,7 @@ Aquaman ships as four packages sharing one vault and one daemon, plus two host i
 | **[`aquaman-proxy`](packages/proxy/)** | Core: vault, daemon, audit, policy, CLI. The piece everyone needs. | Always. |
 | **[`aquaman-plugin`](packages/plugin/)** | OpenClaw Gateway adapter. Spawns the proxy on Gateway startup; routes model and Telegram traffic through it; 27 builtin services across 6 auth modes. | If you run an OpenClaw Gateway. Also available at https://clawhub.ai/plugins/aquaman-plugin |
 | **[`aquaman-coder`](packages/coder/)** | AI coding-agent adapter. Project-scoped `aquaman://service/key` references resolved per Bash tool call. | If you use Claude Code or Codex. |
-| **[`aquaman-hermes`](packages/hermes/)** | Hermes agent-host plugin (Python; in the Hermes plugin catalog and on PyPI). Points Hermes at an opt-in, token-gated loopback listener via its native `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL`; adds an in-session `/aquaman-status` command, tool, and health probe. Isolation is proxy-side; the plugin holds no credentials. | If you run the Hermes agent host. `hermes plugins install aquaman` |
+| **[`aquaman-hermes`](packages/hermes/)** | Hermes agent-host plugin (Python; in the Hermes plugin catalog and on PyPI). Points Hermes at an opt-in, token-gated loopback listener via its native `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL`; adds an in-session `/aquaman-status` command, tool, and health probe. Isolation is proxy-side; the plugin holds no credentials. | If you run the Hermes agent host. `hermes plugins install aquaman --enable` |
 | **Docker Sandboxes** | Not a package: a separate path that needs only `aquaman-proxy`. Docker's own proxy injects the secrets; `aquaman get` supplies them from your vault, with the allow-list and audit log. | If you run agents in Docker Sandboxes. See [Quick Start 5](#5-docker-sandboxes-secrets-from-your-own-vault). |
 | **OpenShell** | Not a package: `aquaman daemon` becomes the OpenShell gateway's credential driver. OpenShell isolates the key from the sandbox; aquaman supplies it from your vault by reference, with the allow-list and audit log. | If you run agents in OpenShell sandboxes. See [Quick Start 6](#6-your-vault-as-the-openshell-credential-driver). |
 
@@ -251,7 +251,7 @@ On the proxy paths the agent sees a local endpoint plus a marker: the `aquaman-p
 | Layer | What it does | What it stops |
 |---|---|---|
 | **Process isolation** | Credentials in a separate process, reached over a Unix socket (`chmod 0o600`) or a token-gated loopback listener | A compromised agent can't read proxied keys out of its own process: they are in another one |
-| **Broker scope** | Only `aquaman daemon` hands out values, and only for refs you declared; OpenClaw-hosted proxies never do (v0.15.0+) | An agent can't pull arbitrary vault entries through the socket |
+| **Broker scope** | Only `aquaman daemon` hands out values, and only for refs you declared and approved (`aquaman request`); OpenClaw-hosted proxies never do (v0.15.0+) | An agent can't pull arbitrary vault entries through the socket |
 | **Service allowlisting** | `proxiedServices` controls which APIs the agent can reach | Agent can't talk to services you didn't authorize |
 | **Request policies** | Method + path rules per service, enforced before credential injection | Agent can reach Anthropic but not its admin API; can draft emails but not send them |
 | **Audit trail** | SHA-256 hash-chained log of every credential use, with its last position anchored in your vault | Post-incident forensics, compliance evidence; `aquaman audit verify` detects an altered, inserted or deleted entry, and a log cut short before its anchored entry, emptied or rebuilt |
@@ -376,7 +376,7 @@ The audit log is kept in files of at most 10 MB under `~/.aquaman/audit/chains/`
 
 ## How aquaman compares
 
-Most agent hosts now protect credentials in some way, and tools such as 1Password `op run`, fnox, dotenvx, Doppler and Infisical cover similar ground. The difference that matters is whether a key is injected at egress, so the program never holds it, or into the program's environment. aquaman injects at egress for traffic through its proxy and into the environment for a coding agent's commands. Its place is the vault you already have, across several hosts, with setup and credential requests an agent can run itself and a hash-chained log of each use. It is not a sandbox. Its release record, tests and OpenSSF Scorecard are public.
+Most agent hosts now protect credentials in some way, and other tools cover similar ground. The difference that matters is whether a key is injected at egress, so the program never holds it, or into the program's environment. aquaman injects at egress for traffic through its proxy and into the environment for a coding agent's commands. Its place is the vault you already have, across several hosts, with setup and credential requests an agent can run itself and a hash-chained log of each use. It is not a sandbox. Its release record, tests and OpenSSF Scorecard are public.
 
 The full table, when to pick something else, and what aquaman does not do: [aquaman compared with other approaches](https://aquaman.sh/docs/compare/).
 
