@@ -26,7 +26,7 @@ aquaman-coder exec -- npm test
 aquaman-coder exec -- npm publish --dry-run
 ```
 
-- **Each `request` opens an approval dialog** that names the reference and the 1Password item. You allow it; nothing is typed. aquaman reads the item only after you agree.
+- **Each `request` opens an approval dialog** that names the reference and the 1Password item. You allow it; no key is typed. aquaman reads the item only after you agree.
 - **The locator is 1Password's own secret reference:** `op://<vault>/<item>/[<section>/]<field>`. An item with a `/` in its name is addressed by its ID.
 - **aquaman only reads a linked item.** It never changes or deletes it. `aquaman credentials unlink github/token` removes the link and leaves the item as it was.
 - **You or the agent can run these.** The agent gets the reference, never the value. It should use a locator only if you gave it one, because the dialog shows you exactly what it wrote.
@@ -35,7 +35,7 @@ A key that is not in 1Password yet: leave out `--from`, and the dialog asks you 
 
 ## How often 1Password is asked
 
-- **Once per key per 15 minutes, at most.** The first command that needs `GITHUB_TOKEN` makes the daemon start `op` for that item. Every later command within 15 minutes gets the value from the daemon's memory, and `op` is not started. With the two keys above, a session of a hundred commands reads 1Password at most twice per 15 minutes.
+- **Once per key per 15 minutes, at most.** The first command that needs `GITHUB_TOKEN` makes the daemon start `op` for that item. Every later command within 15 minutes gets the value from the daemon's memory, and `op` is not started. With the two keys above, a session of a hundred commands reads those two items at most twice per 15 minutes. aquaman's own records in the same vault are read and written on the same schedule.
 - **In desktop-app mode, each of those reads can ask you to unlock.** That is 1Password checking that you are there, and aquaman does not remove it. It makes it happen per key and per 15 minutes.
 - **The window is yours to set:** `credentials.cacheTtlSeconds` in `~/.aquaman/config.yaml`, or `AQUAMAN_CACHE_TTL`. `0` turns the cache off.
 - **What the cache changes:** for those 15 minutes a command gets the key without you being asked again. The value is held only in the daemon's memory, is never written to disk, and is dropped when the daemon stops.

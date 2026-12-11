@@ -23,7 +23,7 @@ The other packages are adapters that connect one kind of host to the daemon.
 | Used by | [OpenClaw](https://aquaman.sh/docs/openclaw/) model keys and Telegram, [Hermes](https://aquaman.sh/docs/hermes/) model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | [Claude Code](https://aquaman.sh/docs/claude-code/) and [Codex](https://aquaman.sh/docs/codex/), Hermes project secrets | [OpenShell](https://aquaman.sh/docs/openshell/), [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) |
 | Who holds the key | aquaman only | that one process | the host, outside its sandbox |
 | Your vault as the source | yes | yes | yes |
-| Only what you set up for it | services on the proxied list | references you approved | references you approved |
+| Only what you set up for it | proxied services, or a service you routed an app to | references you approved | references you approved |
 | Audit entry (unless you switch the log off) | every request | every hand-out | every hand-out |
 | Method and path rules | yes | no | no |
 

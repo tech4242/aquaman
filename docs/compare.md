@@ -56,7 +56,7 @@ So for a coding agent building an ordinary app that reads `GITHUB_TOKEN` from it
 - **You only use Docker Sandboxes and the OS keychain is enough.** It does the injection itself; aquaman only adds other vaults and a log entry per read.
 - **Your team already runs Doppler or Infisical.** Secrets shared across a team, CI and production belong there. aquaman is a local tool for one person's machine and has no team sync.
 - **You need per-user OAuth consent to SaaS APIs across an organisation.** That is an identity-provider problem.
-- **You need a process-level boundary between the agent and everything else running as you.** aquaman does not provide one.
+- **You need a sandbox around the agent.** aquaman is not one.
 - **You want the most widely used option.** aquaman is not that; what it is and how to check it are in the next section.
 
 ## What to know before trusting it

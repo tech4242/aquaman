@@ -127,7 +127,7 @@ Each forwarded request is written to the audit log twice, before it is sent and 
 ## What this does and does not give you
 
 - The program, its dependencies and its logs hold a token and a placeholder. Neither is of use off your machine, and AWS accepts neither.
-- The proxy does not check the signature the program made, because the program has no key to make a meaningful one with. A request that carries the route token is signed within your request policy and the IAM permissions of the stored keys. This keeps the keys from leaking through the program. Software running as you is outside what it protects against.
+- A request that carries the route token is signed within your request policy and the IAM permissions of the stored keys. This keeps the keys from leaking through the program. Software running as you is outside what it protects against.
 - The stored keys are used as they are. A session token in the vault is sent until you replace it, and the proxy does not renew temporary credentials.
 - The proxy looks for its tokens in headers and in the URL (as they are, percent-encoded, and inside base64) and in the request body (as they are and inside base64). A request that carries one in its URL or body is refused, and a header that carries one is not forwarded.
 - Only hosts under `amazonaws.com`, addressed as in the table above. An endpoint whose name has more than one label before the region, and an S3 bucket addressed by its own host name, cannot be reached this way.

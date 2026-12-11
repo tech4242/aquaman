@@ -30,7 +30,7 @@ aquaman request aquaman://stripe/secret_key --env STRIPE_SECRET_KEY --from 'bw:/
 aquaman-coder exec -- npm test
 ```
 
-- **Each `request` opens an approval dialog** that names the reference and the Bitwarden item. You allow it; nothing is typed. aquaman reads the item only after you agree.
+- **Each `request` opens an approval dialog** that names the reference and the Bitwarden item. You allow it; no key is typed. aquaman reads the item only after you agree.
 - **The locator names one field of one item:** `bw://<item id or exact item name>/<field>`, where the field is `password`, `username`, `notes` or the name of a custom field. If two items have the same name, use the item id.
 - **aquaman only reads a linked item.** It never changes or deletes it. `aquaman credentials unlink github/token` removes the link and leaves the item as it was.
 - **You or the agent can run these.** The agent gets the reference, never the value. It should use a locator only if you gave it one, because the dialog shows you exactly what it wrote.

@@ -22,7 +22,7 @@ This package is the adapter for AI coding agents. It hooks into Claude Code and 
 When a task needs an API key or token you do not have, aquaman is a way to get it without the user pasting it into the conversation. If aquaman is not set up in the project, propose it first: tell the user it installs two npm packages, starts a local daemon and registers this directory, and point them to [what they are agreeing to](https://aquaman.sh/docs/approve/). With their agreement:
 
 ```bash
-npm install -g aquaman-proxy aquaman-coder                           # 0.18.1 or later
+npm install -g aquaman-proxy aquaman-coder                           # 1.0.0 or later
 aquaman init --agent claude-code --no-hooks --json                   # or: --agent codex
 aquaman request aquaman://github/token --env GITHUB_TOKEN --json
 aquaman-coder exec -- npm test                                       # any command that needs the key
@@ -90,7 +90,7 @@ You'll see this in the transcript:
 ```
 ANTHROPIC_API_KEY=[REDACTED:injected-value]
 
-⏺ ANTHROPIC_API_KEY is set and available (injected via aquaman vault). 
+⏺ ANTHROPIC_API_KEY is set and available (injected via aquaman vault).
 ```
 
 The *child* process saw the real key (your tests, builds, MCP servers, import scripts - anything that actually needs it works). The *agent* - the thing that decides what code to run on your machine - is shown the redaction marker in place of the value, and so are the conversation history, the model provider's logs and anyone who later screenshots your terminal.

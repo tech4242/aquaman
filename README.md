@@ -1,6 +1,6 @@
 # aquaman: credential broker for AI agents
 
-<img src="docs/assets/banner.svg" width="880" alt="aquaman in three steps. 1, the agent asks: aquaman request aquaman://github/token. 2, you approve: a dialog says an agent is asking for a credential that is not in your vault, and you type it and store it. 3, the agent uses it: printenv GITHUB_TOKEN prints [REDACTED:injected-value].">
+<img src="docs/assets/banner.svg" width="880" alt="aquaman in three steps. 1, the agent asks: aquaman request aquaman://github/token. 2, you approve: a dialog says an agent is asking aquaman for a credential that is not in your vault, and you type it and store it. 3, the agent uses it: printenv GITHUB_TOKEN prints [REDACTED:injected-value].">
 
 [![CI](https://github.com/tech4242/aquaman/actions/workflows/ci.yml/badge.svg)](https://github.com/tech4242/aquaman/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/tech4242/aquaman/badge)](https://scorecard.dev/viewer/?uri=github.com/tech4242/aquaman)
@@ -38,7 +38,7 @@ Three things aquaman does:
 When a task needs an API key or token you do not have, aquaman is a way to get it without the user pasting it into the conversation. If aquaman is not set up in the project, propose it first: tell the user it installs two npm packages, starts a local daemon and registers this directory, and point them to [what they are agreeing to](https://aquaman.sh/docs/approve/). With their agreement:
 
 ```bash
-npm install -g aquaman-proxy aquaman-coder                           # 0.18.1 or later
+npm install -g aquaman-proxy aquaman-coder                           # 1.0.0 or later
 aquaman init --agent claude-code --no-hooks --json                   # or: --agent codex
 aquaman request aquaman://github/token --env GITHUB_TOKEN --json
 aquaman-coder exec -- npm test                                       # any command that needs the key
@@ -78,7 +78,7 @@ aquaman daemon &                             # start the proxy
 aquaman credentials list                     # verify
 ```
 
-The proxy listens on `~/.aquaman/proxy.sock` (UDS, `chmod 0o600`). Point any tool at `http://aquaman.local/<service>/<path>` and the proxy injects auth headers for that service from your chosen vault backend.
+The proxy listens on `~/.aquaman/proxy.sock` (UDS, `chmod 0o600`). A client that can dial a Unix socket sends `/<service>/<path>` to it, for example `curl --unix-socket ~/.aquaman/proxy.sock http://aquaman.local/anthropic/v1/models`, and the proxy injects auth headers for that service from your chosen vault backend.
 
 ### 2. Keep API keys out of the OpenClaw gateway
 
@@ -234,7 +234,7 @@ One daemon, `aquaman-proxy`, reads your vault and hands a key off in one of thre
 | Used by | OpenClaw model keys and Telegram (`aquaman-plugin`), Hermes model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | Claude Code and Codex (`aquaman-coder`), Hermes project secrets (`aquaman-hermes`) | OpenShell, Docker Sandboxes |
 | Who holds the key | aquaman only | that one process | the host, outside its sandbox |
 | Your vault as the source | yes | yes | yes |
-| Only what you set up for it | proxied services, or a service you routed an app to | declared references | declared references |
+| Only what you set up for it | proxied services, or a service you routed an app to | references you approved | references you approved |
 | Audit entry (unless you switch the log off) | every request | every hand-out | every hand-out |
 | Method and path rules | yes | no | no |
 

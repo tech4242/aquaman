@@ -137,7 +137,7 @@ aquaman request aquaman://github/token --from 'op://Private/GitHub/token' --env 
 
 Use `--from` only with a locator the user gave you. Do not guess item names: the dialog shows the user exactly what you wrote, and a wrong guess is a dialog they have to refuse.
 
-The dialog is an approval; nothing is typed. It names the reference and the item, and says what happens if the user agrees. aquaman does not read the item, or check whether it exists, until the user has agreed. Then it reads it once. If that works it records the approval and the link and answers `linked`; if not it records nothing and answers with a `code`.
+The dialog is an approval; no key is typed. It names the reference and the item, and says what happens if the user agrees. aquaman does not read the item, or check whether it exists, until the user has agreed. Then it reads it once. If that works it records the approval and the link and answers `linked`; if not it records nothing and answers with a `code`.
 
 The approval is kept in the vault, as one item of aquaman's own (`aquaman_internal/link_approvals`) that names each approved reference and its locator. It is hidden from `aquaman credentials list` and cannot be read, declared, linked or changed through aquaman. A link is read only when that record holds exactly the same reference and locator. A link written into `config.yaml` by hand has no approval and reads nothing: a command that uses it fails with a message that names `aquaman credentials link`, and you do not get the value.
 
@@ -190,6 +190,12 @@ Only on a Mac where the user has no desktop session, and only when the daemon re
 A `pending` answer carries the command for the user: `aquaman credentials link <service>/<key> '<locator>'`, followed by `aquaman request <ref>` when the request would have declared the reference. It is for the user to run, not you: it opens a dialog of its own, so running it yourself only asks the user a second time. When the daemon could not show a dialog at all, the answer also carries `"code": "prompt_unavailable"`. `aquaman credentials list` shows a linked reference with its locator, and `aquaman doctor` reports a link whose scheme does not fit the configured backend.
 
 Links are kept in `credentials.links` in `~/.aquaman/config.yaml`, as `<service>/<key>: <locator>`, and each one counts only together with its approval in the vault. A running daemon picks up a new link and its approval; nothing needs restarting. `aquaman credentials unlink <ref>` removes the link and its approval, so putting the same line back into the file does not bring the reading back.
+
+How a link is read:
+
+- A link is read only with an approval recorded in the vault. A line in `~/.aquaman/config.yaml` alone reads nothing.
+- The dialog shows a locator on a line of its own, marked as the caller's text, below aquaman's wording, and an approval links the item with exactly that name or nothing.
+- A linked item is read with whatever access the configured vault session has. The link names one field of one item, and aquaman reads only that.
 
 ### Approvals on Linux
 
@@ -312,12 +318,9 @@ Then delete the skill directory and the marked block. Stored credentials stay in
 - Do not create `.env` files that hold secrets.
 - References look like `aquaman://<service>/<key>`: lowercase service, then a key name such as `token`, `api_key` or `secret_key`. Any service name works for a binding; it does not have to be one the proxy has a definition for.
 
-## Limits worth knowing
+## How it behaves
 
 - The wrapped command receives the real value while it runs, so this path is not isolation from the command. Its output is redacted before you see it.
 - `aquaman request` is a way to supply a secret without you handling it, and a consent step. aquaman protects credentials from the agent and from apps routed through it; software running as the same user on the machine is outside what it protects against.
-- A link is read only with an approval recorded in the vault. A line in `~/.aquaman/config.yaml` alone reads nothing.
-- The dialog shows a locator on a line of its own, marked as the caller's text, below aquaman's wording, and an approval links the item with exactly that name or nothing.
-- A linked item is read with whatever access the configured vault session has. The link names one field of one item, and aquaman reads only that.
 - Commands started with Claude Code's Monitor tool are not wrapped.
 - What this page sets up is for one person's machine. It has no team sharing and does not run in CI or production: see [CI and production](#ci-and-production).

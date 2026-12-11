@@ -60,7 +60,7 @@ aquaman-coder exec -- npm test
 aquaman-coder exec -- npm publish --dry-run
 ```
 
-- Each `request` opens an approval dialog that names the reference and the 1Password item. You allow it; nothing is typed. aquaman reads the item only after you agree, and the status is `linked`.
+- Each `request` opens an approval dialog that names the reference and the 1Password item. You allow it; no key is typed. aquaman reads the item only after you agree, and the status is `linked`.
 - The locators are yours to give: `op://<vault>/<item>/[<section>/]<field>`. Claude should not guess them, because the dialog shows you exactly what it wrote.
 - `aquaman-coder exec` sets both variables for that one command and scrubs their values from its output. npm uses `NPM_TOKEN` only where your `.npmrc` refers to it (`//registry.npmjs.org/:_authToken=${NPM_TOKEN}`).
 - aquaman only reads the two items. `aquaman credentials unlink github/token` removes a link and leaves the item as it was.
