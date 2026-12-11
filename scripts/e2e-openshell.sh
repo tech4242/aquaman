@@ -47,6 +47,15 @@ gh release download "$VERSION" -R ai-openshell/openshell -D "$WORK/dl" \
   || fail "checksum mismatch"
 tar -xzf "$WORK/dl/$CLI_ASSET" -C "$WORK/bin"
 tar -xzf "$WORK/dl/$GW_ASSET" -C "$WORK/bin"
+# Releases that ship the Docker compute driver as an archive of its own: the
+# gateway looks for it next to its own binary.
+DRV_ASSET="${GW_ASSET/openshell-gateway-/openshell-driver-docker-}"
+if gh release view "$VERSION" -R ai-openshell/openshell --json assets --jq '.assets[].name' | grep -qx "$DRV_ASSET"; then
+  gh release download "$VERSION" -R ai-openshell/openshell -D "$WORK/dl" -p "$DRV_ASSET" -p '*checksums-sha256.txt' --clobber
+  ( cd "$WORK/dl" && grep -h -E " (\*)?$DRV_ASSET\$" ./*checksums-sha256.txt | sort -u | shasum -a 256 -c - ) \
+    || fail "checksum mismatch for $DRV_ASSET"
+  tar -xzf "$WORK/dl/$DRV_ASSET" -C "$WORK/bin"
+fi
 OS="env HOME=$WORK/home $WORK/bin/openshell --gateway-endpoint http://127.0.0.1:$PORT"
 mkdir -p "$WORK/home"
 

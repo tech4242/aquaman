@@ -100,7 +100,7 @@ exec node "$(dirname "$0")/server.js"
 The setup is the same as above: the token stored or linked as `github/token`, `aquaman request aquaman://github/token`, and the daemon running.
 
 - **`exec` matters.** The shell is replaced by the server, so the host's pipes are the server's own stdin and stdout and nothing sits between them.
-- **`|| exit 1` matters.** If aquaman cannot hand out the token (the daemon is not running, the reference is not declared), the server does not start, and aquaman's message with the fix is written to the server's stderr. Without it the server would start with an empty token.
+- **`|| exit 1` matters.** If aquaman cannot hand out the token (the daemon is not running, the reference is not approved), the server does not start, and aquaman's message with the fix is written to the server's stderr. Without it the server would start with an empty token.
 - **Where the token is:** in the environment of the server process, for as long as it runs. It is not in `.mcp.json`, not in the host's own environment, and not in the environment of the commands the agent runs. Each server start is one entry in `aquaman audit tail`.
 - **The server holds the real value.** This keeps the token out of files and out of the agent's reach through its shell. To have the server's replies redacted as well, start it [under `aquaman-coder exec`](#a-stdio-server-under-aquaman-coder-exec): a reply that contains the injected value is redacted before it reaches the host.
 - **The token is read once, at start.** After you replace it in the vault, restart the server (in Claude Code, reconnect it from `/mcp`).

@@ -5,9 +5,9 @@ OpenShell keeps provider credentials out of its sandboxes: the sandbox sees a pl
 ```bash
 npm install -g aquaman-proxy @grpc/grpc-js @grpc/proto-loader
 aquaman setup                                        # 1. pick your vault
-aquaman request aquaman://anthropic/api_key   # 2. a dialog asks you to allow handing it to OpenShell
-aquaman openshell setup                              # 3. enable the driver, prints the gateway config
-aquaman daemon &                                     # 4. start or restart the daemon
+aquaman openshell setup                              # 2. enable the driver, prints the gateway config
+aquaman daemon &                                     # 3. start or restart the daemon
+aquaman request aquaman://anthropic/api_key          # 4. a dialog asks you to allow handing it to OpenShell
 ```
 
 Add the printed `[openshell.credential_drivers.aquaman]` table to your gateway config and restart the gateway. Then create providers with a reference instead of a value:

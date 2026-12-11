@@ -220,7 +220,7 @@ aquaman request aquaman://openai/api_key --env OPENAI_API_KEY --via-proxy OPENAI
 aquaman request aquaman://github/token --env GITHUB_TOKEN --via-proxy GITHUB_API_URL
 ```
 
-Every client in the table is run in aquaman's test suite as its own process against a real proxy and a local server in place of the vendor. Each test checks that the vendor received the real credential and never the token, and that the process's environment held no real credential. Versions run: `@anthropic-ai/sdk` 1.10.0, `openai` 7.59.0, `@octokit/rest` 22.0.1, `stripe` 23.1.0, `@slack/web-api` 8.4.0; Python `anthropic` 2.10.0, `slack_sdk` 3.47.0, `requests` 2.34.2, `httpx` 0.28.1.
+Every client in the table is run in aquaman's test suite as its own process against a real proxy and a local server in place of the vendor. Each test checks that the vendor received the real credential and never the token, and that the process's environment held no real credential. Versions run: `@anthropic-ai/sdk` 1.20.0, `openai` 7.72.0, `@octokit/rest` 22.0.1, `stripe` 23.2.0, `@slack/web-api` 8.8.0; Python `anthropic` 2.10.0, `slack_sdk` 3.47.0, `requests` 2.34.2, `httpx` 0.28.1.
 
 **Claude Agent SDK.** Bind it like the Anthropic SDK: `--env ANTHROPIC_API_KEY --via-proxy ANTHROPIC_BASE_URL`, no base path. The SDK starts the Claude Code program, which inherits the app's environment and takes both variables from it; if you pass the `env` option, which replaces the environment, include both. Run with `@anthropic-ai/claude-agent-sdk` 0.3.327 and aquaman 0.19.0: an app started with `aquaman-coder exec` had the route token in `ANTHROPIC_API_KEY`, the SDK reported `ANTHROPIC_API_KEY` as its key source, and its requests arrived at the proxy and were forwarded to Anthropic with the vault's key, each one an entry in `aquaman audit tail`. This is checked by hand at release time and is not part of the automated tests, which do not start Claude Code.
 
@@ -331,11 +331,11 @@ Path patterns are matched segment by segment:
 
 A service with no entry under `policy` has no restriction. A request is refused if any way of reading it is denied: the proxy also evaluates the method named by an `X-HTTP-Method-Override` header or by a `_method` query parameter, and the path named by `X-Original-URL`. A request refused on its headers never reaches the vault.
 
-Some web frameworks (Rails and other Rack apps, Symfony, Laravel, Phoenix) also carry out a method named by a `_method` field in the request body. The proxy cannot know which upstreams do, so you say it: `methodInBody: true` beside `defaultAction` and `rules` in that service's policy. The proxy then reads form and JSON bodies for the field and checks the method it names like one named in a header. A body it cannot read with certainty is refused: a compressed body, and every multipart body, so a service with this setting takes no multipart uploads through the proxy. A request refused on a body longer than 8 MiB is cut off before its last byte, so the upstream never receives it whole. Without the setting no body is read.
+Some web frameworks (Rails and other Rack apps, Symfony, Laravel, Phoenix) also carry out a method named by a `_method` field in the request body. The proxy cannot know which upstreams do, so you say it: `methodInBody: true` beside `defaultAction` and `rules` in that service's policy. The proxy then reads form and JSON bodies for the field and checks the method it names like one named in a header. A body it cannot read with certainty is refused: a compressed body, and every multipart body, so a service with this setting takes no multipart uploads through the proxy. A request refused on a body longer than 8 MiB is cut off before its last byte, so the upstream never receives it whole. Without the setting no body is read for a method.
 
 `aquaman setup` writes a starting policy for Anthropic and OpenAI when it stores their keys and they have none: it denies their organisation admin endpoints, and `DELETE` for OpenAI. `aquaman policy list` prints what is in force, and `aquaman doctor` reports a rule whose path does not start with `/`. Restart the daemon after editing the file.
 
-`aquaman policy test <service> <METHOD> <path>` answers for one request and says whether a rule or the service's default decided it, for example `ALLOWED by rule: GET /v1/**` or `DENIED (no matching rule, default: deny)`.
+`aquaman policy test <service> <METHOD> <path>` answers for one request and says whether a rule or the service's default decided it, for example `ALLOWED by rule: GET /v1/** → allow` or `DENIED (no matching rule, default: deny)`.
 
 ## What this does and does not give you
 
@@ -347,4 +347,4 @@ Some web frameworks (Rails and other Rack apps, Symfony, Laravel, Phoenix) also 
 - Only HTTP APIs with header or basic authentication, and AWS. For everything else the variable is set to the value, as before.
 - It is for your machine. In CI and production leave the URL variable unset and supply the key from that platform's secrets.
 
-Compared with a tool that intercepts all HTTPS traffic through a local certificate authority (fnox `proxy run`, Claude Code's sandbox masking): aquaman needs no certificate in your trust store and the app's TLS to the proxy is not terminated by anything, because the app talks plain HTTP to a local address and the proxy makes the HTTPS call. The cost is that the app has to accept a base URL.
+Compared with a tool that intercepts all HTTPS traffic through a local certificate authority: aquaman needs no certificate in your trust store and the app's TLS to the proxy is not terminated by anything, because the app talks plain HTTP to a local address and the proxy makes the HTTPS call. The cost is that the app has to accept a base URL.

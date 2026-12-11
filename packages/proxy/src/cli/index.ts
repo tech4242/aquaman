@@ -3828,13 +3828,15 @@ Exit codes:
       return;
     }
     const backend = loadConfig().credentials.backend;
-    if (backend === 'systemd-creds' || backend === 'keepassxc') {
+    if (backend === 'keepassxc') {
       console.log(`Nothing was dropped: the ${backend} backend keeps what it has read in the daemon's memory, and this command does not reach that.`);
       console.log('Fix: restart the daemon to make it read the vault again (aquaman stop, then aquaman daemon).');
       process.exit(4);
     }
     console.log(backend === 'encrypted-file'
       ? 'Nothing to drop: the encrypted-file backend reads the file again whenever it changes.'
+      : backend === 'systemd-creds'
+      ? 'Nothing to drop: the systemd-creds backend decrypts a credential again whenever its file changes.'
       : 'Nothing to drop: the daemon keeps no cache with this backend, so every use already reads the vault.');
   });
 

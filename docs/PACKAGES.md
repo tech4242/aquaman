@@ -28,7 +28,7 @@ Method and path rules exist only in the first row, because only there does the r
 - Request policy engine — `src/request-policy.ts`
 - Broker endpoints (`POST /broker/resolve` and the other `/broker/*` paths): `src/daemon.ts`, scope in `src/broker-scope.ts`
 - The host integration that is code here and has no package of its own, because the host asks the daemon directly: the OpenShell credential driver (`src/openshell/`). Docker Sandboxes, the other host without a package, needs no code: it runs `aquaman get`
-- Base CLI: `setup`, `init`, `daemon`, `stop`, `status`, `doctor`, `credentials`, `broker`, `request`, `get`, `audit`, `policy`, `services`, `service`, `unlock`, `lock`: `src/cli/`
+- Base CLI: `setup`, `init`, `daemon`, `stop`, `status`, `doctor`, `credentials`, `broker`, `request`, `get`, `audit`, `policy`, `services`, `service`, `polkit`, `openshell`, `unlock`, `lock`: `src/cli/`
 
 **Does not import** the plugin or the coder package. Code for one agent host belongs in that host's adapter, with the exceptions named here: the transitional OpenClaw helpers below, the Hermes setup command (the Python package cannot run it), and the OpenShell driver above.
 

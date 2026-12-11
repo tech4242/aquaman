@@ -16,7 +16,7 @@ Each command takes `--json`. `aquaman service install --dry-run` prints the unit
 |---|---|---|
 | Kind | launchd agent, label `sh.aquaman.daemon` | systemd user unit `aquaman.service` |
 | File | `~/Library/LaunchAgents/sh.aquaman.daemon.plist` | `~/.config/systemd/user/aquaman.service` |
-| Runs | `<node> <aquaman cli> daemon`, both as absolute paths | the same |
+| Runs | `<node> <aquaman cli> daemon --wait-for-config`, both as absolute paths | the same |
 | Starts | at login (`RunAtLoad`) | with your user manager (`WantedBy=default.target`) |
 | Restarts | unless the daemon exits cleanly (`KeepAlive`, `SuccessfulExit` false) | when it fails (`Restart=on-failure`) |
 | Loaded with | `/bin/launchctl bootstrap gui/<uid> <plist>` | `systemctl --user daemon-reload`, then `systemctl --user enable --now aquaman.service` |

@@ -24,11 +24,11 @@ Then, in the project:
 
 ```bash
 aquaman init --agent claude-code --no-hooks --loopback        # or: --agent codex
-aquaman-coder bind AWS_ACCESS_KEY_ID=aquaman://aws/access_key_id --via-proxy AWS_ENDPOINT_URL
+aquaman request aquaman://aws/access_key_id --env AWS_ACCESS_KEY_ID --via-proxy AWS_ENDPOINT_URL   # you approve the route
 aquaman-coder exec -- node app.mjs
 ```
 
-`bind` records one route, by the access key id. The secret access key is not bound to anything: it stays in the vault and only the proxy reads it. A command started by `exec` for the project then has:
+`request` records one route, by the access key id, once you approved it. The secret access key is not bound to anything: it stays in the vault and only the proxy reads it. A command started by `exec` for the project then has:
 
 | Variable | Value |
 |---|---|
@@ -115,12 +115,12 @@ A denied request gets a 403 from the proxy before any key is read. A path rule h
 
 Policy reads the method, the path, the signing name and the action named in `X-Amz-Target` or in an `Action` parameter.
 
-Each forwarded request is one entry in the audit log, and so is each request refused by policy or by the checks above.
+Each forwarded request is written to the audit log twice, before it is sent and when the answer is known, and each request refused by policy or by the checks above once.
 
 ## What was run
 
 - The signer is checked against AWS's published Signature Version 4 test suite: ten of its cases, including the plain GET, three query-string cases, a POST with a body and the two session-token cases. The expected canonical request, string to sign and signature are the suite's own files.
-- An app using the AWS SDK for JavaScript v3 (`@aws-sdk/client-s3`, `client-dynamodb`, `client-iam` and `client-bedrock-runtime` 3.1175.0) is started by `aquaman-coder exec` from a binding made by `aquaman-coder bind`, and calls S3 (`PutObject` with a string and with a stream, `GetObject`, `ListObjectsV2`), DynamoDB (`GetItem`), IAM (`GetUser`) and Bedrock Runtime (`InvokeModel`) through a real proxy. A local server stands in for AWS. It checks every request with the stored secret using the SDK's own signer (`@smithy/signature-v4` 5.7.5), and also that the host and every `x-amz-*` header are signed, that the date is current and that the body hash is the hash of the body. All seven calls were accepted and returned their results to the app; the stand-in received the stored access key id and never the token, the placeholder or the AWS variables of the shell the command was started from.
+- An app using the AWS SDK for JavaScript v3 (`@aws-sdk/client-s3`, `client-dynamodb`, `client-iam` and `client-bedrock-runtime` 3.1189.0) is started by `aquaman-coder exec` from a binding made by `aquaman-coder bind`, and calls S3 (`PutObject` with a string and with a stream, `GetObject`, `ListObjectsV2`), DynamoDB (`GetItem`), IAM (`GetUser`) and Bedrock Runtime (`InvokeModel`) through a real proxy. A local server stands in for AWS. It checks every request with the stored secret using the SDK's own signer (`@smithy/signature-v4` 5.7.6), and also that the host and every `x-amz-*` header are signed, that the date is current and that the body hash is the hash of the body. All seven calls were accepted and returned their results to the app; the stand-in received the stored access key id and never the token, the placeholder or the AWS variables of the shell the command was started from.
 - A table of attacks is run against the same proxy and stand-in, one row each: steering the host through the region, the service, the `_host` prefix, the path, the request line and headers; sending the agent hosts' token in place of the route token; malformed and duplicated `Authorization` headers; header smuggling at the byte level; a client-supplied date, body hash or session token; tokens placed in other headers and in the URL; and bodies over the limit. In every row either nothing was sent, or what was sent verified and went to the AWS host the proxy chose.
 - With a real `aquaman daemon` and the encrypted-file vault: `init`, `bind`, the environment `exec` gives a command, `aquaman get` refusing both keys, a policy denial and several of the refusals in the table above.
 

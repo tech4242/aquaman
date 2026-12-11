@@ -124,10 +124,19 @@ function matchSegment(pattern: string, segment: string): boolean {
  * is nothing but dots and spaces folds to an empty one, which the matcher
  * skips as an upstream that trims it would.
  */
+const DOT_OR_SPACE = /[.\s\u00a0\u200b\ufeff]/u;
+
+/** The segment without the dots and white space it ends in. One pass from the end, whatever the segment holds. */
+function withoutTrailingDotsAndSpace(segment: string): string {
+  let end = segment.length;
+  while (end > 0 && DOT_OR_SPACE.test(segment[end - 1])) end--;
+  return segment.slice(0, end);
+}
+
 export function denyFold(path: string): string {
   return path
     .split('/')
-    .map((segment) => segment.normalize('NFKC').toLowerCase().replace(/[.\s\u00a0\u200b\ufeff]+$/u, ''))
+    .map((segment) => withoutTrailingDotsAndSpace(segment.normalize('NFKC').toLowerCase()))
     .join('/');
 }
 

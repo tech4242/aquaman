@@ -61,6 +61,7 @@ Output fields:
 | `hooks` | The host's settings file, whether aquaman's hook is `installed` in it, and whether this run `changed` it |
 | `skill`, `agents_file` | The file each was written to, and whether it changed |
 | `human_steps` | Things only a person can do as a result of this run, such as restarting the session or trusting the hooks in Codex. Pass them on. Empty when a repeat run changed nothing. Without `--service`, while nothing starts the daemon at login, it holds one entry naming `aquaman service install` (not with the `encrypted-file` backend, which that command refuses) |
+| `approvals` | On Linux: `ready` or `not_ready`. When `not_ready`, a person runs `sudo aquaman polkit install` |
 | `next` | The command to ask for a credential |
 | `error`, `fix` | Present when `ok` is `false` |
 
@@ -158,7 +159,7 @@ A locator is at most 200 characters, has no control characters and no backslash,
 
 `--from` works with `--env`, `--via-proxy`, `--base-path`, `--timeout` and `--json` as in any other request. With `--via-proxy` the reference is linked and not declared, so the value is still not handed to commands.
 
-**`aquaman credentials link <ref> <locator>` links without declaring.** It sends the daemon the same request with `declare: false`, and the user approves it in the same kind of dialog, which says that the value is added to requests aquaman forwards for the service and is not given to commands unless the reference is also declared (`aquaman broker allow <ref>`). It does not need a terminal, and a terminal is not taken as proof of a person. `aquaman request --from` is the form for a credential your commands need: it links and declares in one approval.
+**`aquaman credentials link <ref> <locator>` links without declaring.** It sends the daemon the same request with `declare: false`, and the user approves it in the same kind of dialog, which says that the value is added to requests aquaman forwards for the service and is not given to commands unless a person also approves that (`aquaman request <ref>`). It does not need a terminal, and a terminal is not taken as proof of a person. `aquaman request --from` is the form for a credential your commands need: it links and declares in one approval.
 
 | `aquaman credentials link` | Exit |
 |---|---|
@@ -168,18 +169,6 @@ A locator is at most 200 characters, has no control characters and no backslash,
 | The daemon refused (a `code` from the table below), the locator or reference is wrong, or the daemon is not running | 1 |
 
 Only on a Mac where the user has no desktop session, and only when the daemon reports that it cannot show a dialog, does `aquaman credentials link` ask in the terminal instead: it says what the link does and waits for the word `yes`, then reads the item and records the approval and the link itself. `aquaman request` does the same for a value that is already stored. Without a terminal in that case, and on any Mac where the user is logged in at the screen, nothing is asked at a terminal: the `fix` is to start the daemon inside that session. That path is for the user at their own terminal, not for you. On Linux no typed `yes` is taken anywhere; see the next section.
-
-### Approvals on Linux
-
-On Linux the daemon does not show a window of its own to approve something. It asks polkit, and polkit asks the user for their account password. This applies to every approval: a reference (`aquaman request`), a route, a link, a `services.yaml` service, the login item, and `aquaman audit accept`.
-
-- **One root step per user and machine.** polkit lets a program show what is being approved only if a file owned by root names that user. A person runs `sudo aquaman polkit install` once (`--user <name>` when not run through sudo; run without root it changes nothing and prints the full command, for a `sudo` that does not find `aquaman`). It writes `/usr/share/polkit-1/actions/sh.aquaman.policy` and nothing else. Until then every approval answers `pending` with that command as `fix`, and `aquaman init --agent` reports `"approvals": "not_ready"` and lists the step in `human_steps`. You cannot do this step: pass it on.
-- **Where the password is asked.** In the prompt of the user's desktop when the daemon runs inside their session. Otherwise in the terminal the command was run in: `aquaman request` and the other commands register that terminal with polkit for the daemon while they wait. Run without a terminal, as you run it, and with no desktop prompt, the answer is `pending` and the `fix` says to run the command in a terminal.
-- **What the prompt shows.** aquaman's sentence for the kind of approval, with the reference, the vault item or the service's address in it. A name that holds anything but plain ASCII letters, digits and a few punctuation marks is not shown and the approval is refused. The project path the caller reports is not shown.
-- **A new value** is still typed into a `zenity` box (from `/usr/bin` only), which needs a desktop session, and the password prompt comes after it. Without a desktop session, store the value with `aquaman credentials add` in a terminal and approve it with `aquaman request`.
-- `aquaman polkit status [--json]` says whether approvals can be asked for; `aquaman doctor` fails when they cannot. A polkit rule that grants aquaman's actions without a password makes both fail, and the daemon then approves nothing: an approval would prove nothing.
-
-What this was run on: polkit 0.105 (Ubuntu 22.04), 122 (Debian 12) and 127 (Fedora) in containers, with the password typed at a terminal (`scripts/e2e-polkit.sh`). No desktop prompt (GNOME, KDE) was run.
 
 | `code` | Exit | When | Meaning |
 |---|---|---|---|
@@ -202,6 +191,18 @@ A `pending` answer carries the command for the user: `aquaman credentials link <
 
 Links are kept in `credentials.links` in `~/.aquaman/config.yaml`, as `<service>/<key>: <locator>`, and each one counts only together with its approval in the vault. A running daemon picks up a new link and its approval; nothing needs restarting. `aquaman credentials unlink <ref>` removes the link and its approval, so putting the same line back into the file does not bring the reading back.
 
+### Approvals on Linux
+
+On Linux the daemon does not show a window of its own to approve something. It asks polkit, and polkit asks the user for their account password. This applies to every approval: a reference (`aquaman request`), a route, a link, a `services.yaml` service, the login item, and `aquaman audit accept`.
+
+- **One root step per user and machine.** polkit lets a program show what is being approved only if a file owned by root names that user. A person runs `sudo aquaman polkit install` once (`--user <name>` when not run through sudo; run without root it changes nothing and prints the full command, for a `sudo` that does not find `aquaman`). It writes `/usr/share/polkit-1/actions/sh.aquaman.policy` and nothing else. Until then every approval answers `pending` with that command as `fix`, and `aquaman init --agent` reports `"approvals": "not_ready"` and lists the step in `human_steps`. You cannot do this step: pass it on.
+- **Where the password is asked.** In the prompt of the user's desktop when the daemon runs inside their session. Otherwise in the terminal the command was run in: `aquaman request` and the other commands register that terminal with polkit for the daemon while they wait. Run without a terminal, as you run it, and with no desktop prompt, the answer is `pending` and the `fix` says to run the command in a terminal.
+- **What the prompt shows.** aquaman's sentence for the kind of approval, with the reference, the vault item or the service's address in it. A name that holds anything but plain ASCII letters, digits and a few punctuation marks is not shown and the approval is refused. The project path the caller reports is not shown.
+- **A new value** is still typed into a `zenity` box (from `/usr/bin` only), which needs a desktop session, and the password prompt comes after it. Without a desktop session, store the value with `aquaman credentials add` in a terminal and approve it with `aquaman request`.
+- `aquaman polkit status [--json]` says whether approvals can be asked for; `aquaman doctor` fails when they cannot. A polkit rule that grants aquaman's actions without a password makes both fail, and the daemon then approves nothing: an approval would prove nothing.
+
+What this was run on: polkit 0.105 (Ubuntu 22.04), 122 (Debian 12) and 127 (Fedora) in containers, with the password typed at a terminal (`scripts/e2e-polkit.sh`). No desktop prompt (GNOME, KDE) was run.
+
 ## 3. Use it
 
 **With `mode: exec`**, run a command that needs a credential as `aquaman-coder exec -- <command>`, for example `aquaman-coder exec -- npm test`. It sets the project's variables for that command only and redacts them in its output. A command you run without the prefix does not have them. 
@@ -214,7 +215,7 @@ Outside an agent session, or in a script: `aquaman-coder exec -- <command>`. Tha
 
 A variable whose credential is not in the vault yet is left unset as long as another one in the project is available, with a line on stderr such as `aquaman: STRIPE_SECRET_KEY is not set for this command: ...`. The command still runs, and other variables are unaffected. Once the credential is added, by `aquaman request` or by the user with `aquaman credentials add`, the next command has it; nothing needs restarting.
 
-**What this protects.** The command you run, and the app it starts, receive the real value in their environment. You, the transcript and the repository do not. This is the same kind of protection as `op run` or `doppler run`, with the value coming from the user's own vault and each read logged. aquaman's request policies apply to traffic sent through its proxy, not to these commands. If the app must not hold the key either, bind it with `--via-proxy` (next section).
+**What this protects.** The command you run, and the app it starts, receive the real value in their environment. You, the transcript and the repository do not. This is the same kind of protection as `op run`, with the value coming from the user's own vault and each read logged. aquaman's request policies apply to traffic sent through its proxy, not to these commands. If the app must not hold the key either, bind it with `--via-proxy` (next section).
 
 ## Keeping the key out of the app too
 
@@ -284,7 +285,7 @@ Do not run `aquaman daemon` yourself: it stays in the foreground and your comman
 | `~/.aquaman/config.yaml` and a listener on `127.0.0.1` | **Only with `--loopback`.** Turns on the token-gated loopback listener and generates its token | This user. Only a request that carries one of aquaman's tokens is answered |
 | `~/.claude/settings.json` or `~/.codex/hooks.json` | **Not with `--no-hooks`.** A `PreToolUse` and a `PostToolUse` hook. On macOS with Claude Code, also one sandbox allowlist entry for the aquaman socket | **User level: the hook runs in every project**, and does nothing outside directories registered with aquaman, apart from redacting secret-shaped strings in tool output |
 | `~/.claude/skills/aquaman-credentials/` or `~/.agents/skills/aquaman-credentials/` | The skill that tells an agent to use `aquaman request` | User level |
-| `CLAUDE.md` or `AGENTS.md` in the project | A short block between `<!-- aquaman:start -->` and `<!-- aquaman:end -->` | The project. `--no-instructions` skips it |
+| `CLAUDE.md` or `AGENTS.md` in the project | A short block between `<!-- aquaman:start -->` and `<!-- aquaman:end -->` | The project. `aquaman-coder init --no-instructions` skips it |
 
 What the user should know before agreeing:
 

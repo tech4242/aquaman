@@ -33,7 +33,7 @@ The four packages (`aquaman-proxy`, `aquaman-plugin`, `aquaman-coder` on npm; `a
 **Out of scope:**
 
 - Vulnerabilities in the vault backends themselves (1Password, Bitwarden, HashiCorp Vault, KeePassXC, Keeper, OS keychains, systemd) — report those upstream
-- Vulnerabilities in the agent hosts (OpenClaw, Claude Code, Codex, Hermes, Docker Sandboxes, NVIDIA OpenShell) — report those upstream
+- Vulnerabilities in the agent hosts (OpenClaw, Claude Code, Codex, Hermes, Docker Sandboxes, OpenShell) — report those upstream
 - Prompt-injection *content* attacks against the agent. The design boundary: **aquaman prevents credential exfiltration, not credential use.** The agent uses credentials through the proxy by design, and the request-policy engine is the control that limits what a used credential can do. Reports that reduce to "the agent can use the proxy" are the documented model, not a vulnerability; bypasses *of the policy engine itself* are in scope.
 - Software running as the same user on the machine. aquaman protects credentials from the agent and from apps routed through it; other software running as you is outside what it protects against
 - Redaction misses for secrets aquaman did not inject (the redactor is documented as defense-in-depth, not a guarantee)

@@ -15,7 +15,7 @@
  *   - NIST AU-10 (Non-Repudiation): loopback requests flow through the same
  *     audited request path as UDS (the onRequest hook the AuditLogger consumes),
  *     so the loopback is not an audit bypass. Hash-chain integrity itself is
- *     proven in nist/au-10-tamper-evident.test.ts.
+ *     proven in nist/au-10-hash-chain.test.ts.
  */
 
 import * as http from 'node:http';

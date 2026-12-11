@@ -29,7 +29,8 @@ When the agent asks for a key, a system dialog titled "aquaman" opens on your sc
 
 - The value goes from the dialog into your vault: the macOS Keychain by default on a Mac, or 1Password, Bitwarden, HashiCorp Vault, KeePassXC, Keeper, systemd-creds or an encrypted file.
 - The agent is told `stored` and gets the reference. If you cancel, it is told `declined` and is instructed not to ask again or work around it.
-- aquaman never asks for your login, Apple ID or password-manager password. A dialog that does is not this one.
+- On macOS aquaman never asks for your login, Apple ID or password-manager password. A dialog that does is not this one.
+- On Linux the approval is your account password, asked by your system's own prompt (polkit) after a one-time `sudo aquaman polkit install`: [Approvals on Linux](agent-setup.md#approvals-on-linux).
 
 **If the key is already in your vault.** You can give the agent the item's address instead of typing the key again, for example `op://Private/GitHub/token` for 1Password ([the form for each vault](agent-setup.md#an-item-that-is-already-in-the-vault)). The dialog then asks for approval and nothing is typed. It names the credential, shows the item address the agent sent on its own line, and has "Allow" and "Deny". Read that line: it is the item aquaman will read. If you choose "Allow":
 

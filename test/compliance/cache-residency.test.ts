@@ -8,7 +8,7 @@
  *
  *   - NIST AU-2 (Audit Events): audit is emitted per REQUEST, not per backend
  *     fetch — a cache hit still produces an audit event, so the cache is not
- *     an audit bypass. (Hash-chain integrity: nist/au-10-tamper-evident.)
+ *     an audit bypass. (Hash-chain integrity: nist/au-10-hash-chain.)
  *   - NIST AC-3 (Access Enforcement): policy denial happens BEFORE credential
  *     work — a denied request neither hits the backend nor populates the
  *     cache, cached or not.

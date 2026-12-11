@@ -67,7 +67,7 @@ aquaman does not read the `.env` either, since the file holds your other keys to
 
 - **Linking an existing item** works with the keyring (`keychain://<service>/<account>`), 1Password (`op://...`), Bitwarden (`bw://...`), HashiCorp Vault (`vault://<mount>/<path>#<field>`), KeePassXC and Keeper. `systemd-creds` and `encrypted-file` hold only what aquaman wrote, so with those you add the key with `aquaman credentials add`.
 - **Starting at login:** `aquaman service install` adds a systemd user unit. It is refused with `encrypted-file`, because the password would have to be stored on disk. On a machine nobody logs in to, the unit starts at boot only with `loginctl enable-linger <user>`, which aquaman reports and does not run. Details: [Start the aquaman daemon at login](autostart.md).
-- **After rotating a key** stored with `systemd-creds`, restart the daemon: it keeps the value it read.
+- **Approvals** ask for your account password through polkit and need one root step first: `sudo aquaman polkit install` ([Approvals on Linux](agent-setup.md#approvals-on-linux)).
 
 ## The plugin
 
@@ -94,7 +94,7 @@ secrets:
       GITHUB_TOKEN: aquaman://github/token
 ```
 
-Store or link the secret (`aquaman credentials add github token`) and approve each reference with `aquaman request aquaman://github/token`, which raises a dialog on your machine. `aquaman hermes doctor` lists bindings that are not declared. These values do enter Hermes' environment; provider keys do not, and the secret source refuses to hand those out. This needs the `aquaman-hermes` plugin above and Hermes 0.18.1 or later.
+Store or link the secret (`aquaman credentials add github token`) and approve each reference with `aquaman request aquaman://github/token`, which raises a dialog on your machine. `aquaman hermes doctor` lists bindings that are not declared or not approved. These values do enter Hermes' environment; provider keys do not, and the secret source refuses to hand those out. This needs the `aquaman-hermes` plugin above and Hermes 0.18.1 or later.
 
 ## If you are an agent
 

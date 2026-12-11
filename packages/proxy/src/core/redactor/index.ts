@@ -304,7 +304,8 @@ function writtenForms(value: string): WrittenForms {
   const bytes = Buffer.from(value, 'utf8');
   const cores = new Set<string>();
   for (let offset = 0; offset < 3; offset++) {
-    const encoded = Buffer.concat([Buffer.alloc(offset), bytes]).toString('base64').replace(/=+$/, '');
+    const padded = Buffer.concat([Buffer.alloc(offset), bytes]).toString('base64');
+    const encoded = padded.slice(0, padded.indexOf('=') === -1 ? padded.length : padded.indexOf('='));
     const core = encoded.slice([0, 2, 3][offset], (offset + bytes.length) % 3 === 0 ? undefined : -1);
     if (core.length < MIN_ENCODED_FORM) continue;
     cores.add(core);
