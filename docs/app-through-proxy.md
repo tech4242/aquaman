@@ -11,7 +11,7 @@ How a request travels:
 3. The request goes on to the API over HTTPS with the real key.
 
 
-Requires aquaman 0.18.1 or later, and an app that reads its API base URL from the environment. Services that use HTTP basic auth (Zendesk, Twilio) need 0.19.0. AWS, where the proxy signs each request, needs 0.21.0 and has [its own page](aws.md).
+Requires aquaman 1.0.0 or later, and an app that reads its API base URL from the environment. AWS, where the proxy signs each request, has [its own page](aws.md).
 
 ## Set up
 
