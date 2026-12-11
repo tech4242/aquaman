@@ -16,7 +16,7 @@ aquaman init --agent claude-code --no-hooks     # or: --agent codex
 
 ## Use the items you already have
 
-Point a reference at each item, and name the variable your commands read. Requires aquaman 0.19.0 or later.
+Point a reference at each item, and name the variable your commands read. Requires aquaman 1.0.0 or later.
 
 ```bash
 aquaman request aquaman://github/token --env GITHUB_TOKEN --from 'op://Private/GitHub/token'

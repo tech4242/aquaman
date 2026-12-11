@@ -43,7 +43,7 @@ Your app does not change: it reads `GITHUB_TOKEN` from its environment as before
 
 ## Worked example: two tokens that are already in 1Password
 
-`GITHUB_TOKEN` for `npm test` and `NPM_TOKEN` for `npm publish --dry-run`, both already items in 1Password. Nothing is typed again and nothing is copied out of 1Password. Requires aquaman 0.19.0 or later.
+`GITHUB_TOKEN` for `npm test` and `NPM_TOKEN` for `npm publish --dry-run`, both already items in 1Password. No key is typed again and nothing is copied out of 1Password. Requires aquaman 0.19.0 or later.
 
 Once, in your own terminal, make 1Password aquaman's vault (the `op` CLI has to be signed in; the wizard also offers to store provider keys, press Enter to skip them):
 

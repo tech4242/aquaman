@@ -35,7 +35,7 @@ The Keeper backend needs aquaman 0.16.0 or later.
 
 ## Use the records you already have
 
-Point a reference at each record, and name the variable your tests read. Requires aquaman 0.19.0 or later.
+Point a reference at each record, and name the variable your tests read. Requires aquaman 1.0.0 or later.
 
 ```bash
 aquaman request aquaman://github/token      --env GITHUB_TOKEN      --from 'keeper://<record UID>/password'

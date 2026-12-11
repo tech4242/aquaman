@@ -8,7 +8,7 @@ How a request travels:
 2. aquaman reads the region and the service name from that signature, checks your request policy, and discards the signature.
 3. aquaman signs the request with the access key id and secret access key from your vault and sends it to that service's host under `amazonaws.com` over HTTPS.
 
-Requires aquaman 0.21.0 or later. This is the AWS form of [routing an app through the proxy](app-through-proxy.md); that page covers the listener, the route token and policies in general.
+Requires aquaman 1.0.0 or later. This is the AWS form of [routing an app through the proxy](app-through-proxy.md); that page covers the listener, the route token and policies in general.
 
 ## Set up
 

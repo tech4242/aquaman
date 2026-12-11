@@ -17,7 +17,6 @@ aquaman unlock                                  # hand this shell's session to t
 
 `init` starts the aquaman daemon, registers the directory as a project and installs a skill that tells the agent how to use it. It writes nothing to the agent's settings. The agent then runs commands that need a key as `aquaman-coder exec -- <command>`. Codex also needs its sandbox to reach the daemon: [the setting is in the Codex guide](codex.md#set-up).
 
-`aquaman unlock` needs aquaman 0.21.0 or later.
 
 ## Use a key that is already in Bitwarden
 
