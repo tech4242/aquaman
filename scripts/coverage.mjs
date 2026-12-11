@@ -49,7 +49,9 @@ if (!mergeOnly) {
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(RAW, { recursive: true });
   testStatus = run('npx', ['vitest', 'run', '--coverage', `--coverage.reportsDirectory=${OUT}`, ...testFiles], { AQUAMAN_CHILD_COVERAGE_DIR: RAW });
-  run('npx', [
+  // Every child process leaves a file, and c8 reads them all into memory:
+  // Node's default heap is too small for a whole run.
+  const converted = run('npx', [
     'c8', 'report',
     '--temp-directory', RAW,
     '--reports-dir', CHILDREN,
@@ -57,7 +59,11 @@ if (!mergeOnly) {
     '--exclude-after-remap',
     '--include', 'packages/*/src/**/*.ts',
     '--include', 'packages/plugin/index.ts',
-  ]);
+  ], { NODE_OPTIONS: '--max-old-space-size=8192' });
+  if (converted !== 0) {
+    console.error('The coverage of child processes could not be converted (c8 report failed), so the figures would leave it out.');
+    process.exit(1);
+  }
 }
 
 /** Line number -> times run, from one file's istanbul record. */
