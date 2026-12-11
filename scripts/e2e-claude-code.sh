@@ -50,6 +50,15 @@ audit:
 EOF
 chmod 600 "$AQUAMAN_CONFIG_DIR/config.yaml"
 printf '%s\n' "$CANARY" | aquaman credentials add e2e token >/dev/null
+# A person's approval is what the daemon's dialog records. No dialog is shown
+# here, so the record is written into this run's own vault directly.
+node --input-type=module -e '
+  const dist = process.argv[1];
+  const { RefApprovals } = await import(dist + "/core/credentials/ref-approvals.js");
+  const { EncryptedFileStore } = await import(dist + "/core/credentials/store.js");
+  const store = new EncryptedFileStore(process.env.AQUAMAN_ENCRYPTION_PASSWORD, process.env.AQUAMAN_CONFIG_DIR + "/credentials.enc");
+  await new RefApprovals(store).approve("e2e", "token");
+' "$REPO_ROOT/packages/proxy/dist" || { echo "could not record the approval"; exit 1; }
 cat > "$AQUAMAN_CONFIG_DIR/projects.yaml" <<EOF
 projects:
   e2e:

@@ -229,6 +229,7 @@ A finished line is written at once unless it ends like the start of an injected 
 - 2.1.300 validates `updatedInput` like native input (unknown keys dropped, rejected input denies the call). The hook spreads `tool_input` and replaces `command`, which passes.
 - `onFailure: "block"` (2.1.295+) makes a hook that cannot start, times out or prints invalid JSON block the call; unset, the call goes ahead. `coder setup claude-code --fail-closed` sets it on the PreToolUse handler only (PostToolUse runs after the tool, so blocking there withholds nothing). Opt-in, because with it an uninstalled `aquaman` blocks every tool call, and a hook that fails open runs the command without credentials rather than leaking any. The hook's own errors already exit 2.
 - Monitor-tool commands (2.1.314+): with our `*` matcher the hook receives the Monitor call's own input (`tool_name: "Monitor"`), which the handler ignores, so they run unwrapped and without credentials.
+- `scripts/e2e-claude-code.sh` drives the real CLI with a real model and passed on 2.1.345 (2026-12-11): the value injected, the output redacted, the exit status kept, a `deny` and an `ask` rule on the original command, `onFailure: block`.
 - Verify against the live docs when extending, not from memory.
 
 ### Codex hook contract (verified live 2026-11-27 at 0.172.0, with a stand-in API as the model)
