@@ -12,71 +12,129 @@ pip install -U aquaman-hermes                     # Hermes users
 
 ## 1.0.0
 
-The daemon now decides once per request who is calling and what that caller may reach, records who asked in every audit entry, and hands a credential's value out only for a reference a person approved. These are the last planned changes to what people build on (the CLI and its exit codes, the JSON of `aquaman init --agent`, `config.yaml`, `projects.yaml`, `aquaman://` references, the audit log's format), which is why this release is 1.0.
+The daemon now decides once per request who is calling and what that caller may reach, records who asked in the audit entries it writes, hands a credential's value out only for a reference a person approved, and sends credentials for a service you defined yourself only after you approved where they go. These are the last planned changes to what people build on (the CLI and its exit codes, the JSON of `aquaman init --agent`, `config.yaml`, `projects.yaml`, `aquaman://` references, the audit log's format), which is why this release is 1.0.
 
 ### Read this before you update
 
-- **Every reference you already declared needs your approval once.** A reference in `projects.yaml` or `broker.allowedRefs` used to be enough for `aquaman get`, `aquaman-coder exec`, the Hermes secret source and the OpenShell driver to be given the value. Both files can be written by any program running as you, so the daemon now also needs an approval, which it keeps in your vault. After the update each declared reference is refused with the code `broker_ref_unapproved` until you run, once:
+- **On Linux, an approval is your account password, and that needs one root step first.** Until 1.0 the daemon asked in a `zenity` window on whatever display it was started with, or the command took the word `yes` at a terminal. Now the daemon asks polkit, and polkit asks for your password: in your desktop's own prompt, or in the terminal you ran the command in. polkit only lets aquaman show you what you are approving if a file owned by root says so, so run this once per user on each machine:
+
+  ```bash
+  sudo aquaman polkit install
+  ```
+
+  If `sudo` does not find `aquaman`, run `aquaman polkit install` as yourself: it changes nothing and prints the full command. Without the step nothing new can be approved on Linux: `aquaman request`, `aquaman credentials link`, `aquaman services approve`, `aquaman service install` without a terminal and `aquaman audit accept` approve nothing and name that command as the fix, and `aquaman doctor` and `aquaman init --agent` say so. What you approved before stays approved. A machine without polkit cannot approve at all. `zenity` is still used for one thing, the box a new value is typed into, and the password prompt follows it. `aquaman polkit status` says whether the machine is ready and `aquaman polkit uninstall` removes your user again. Details: [Approvals on Linux](agent-setup.md#approvals-on-linux). macOS is unchanged.
+- **Every reference you already declared needs your approval once.** A reference in `projects.yaml` or `broker.allowedRefs` used to be enough for `aquaman get`, `aquaman-coder exec`, the Hermes secret source and the OpenShell driver to be given the value. A line in a file is not proof that a person agreed, so the daemon now also needs an approval, which it keeps in your vault. After the update each declared reference is refused with the code `broker_ref_unapproved` until you run, once:
 
   ```bash
   aquaman request aquaman://github/token
   ```
 
-  The daemon shows its dialog. On a machine where you have no desktop session, the command asks for a typed `yes` in your terminal instead. `aquaman doctor` lists the references that are waiting (on 1Password, Bitwarden and Keeper it points you at `aquaman broker list --approvals` instead, because reading the vault can prompt). Requests the proxy forwards with the key added are not affected.
+  The daemon shows its dialog (on Linux: asks for your password, see above). On a Mac where you have no desktop session, the command asks for a typed `yes` in your terminal instead. `aquaman doctor` lists the references that are waiting (on 1Password, Bitwarden and Keeper it points you at `aquaman broker list --approvals` instead, because reading the vault can prompt). Requests the proxy forwards with the key added are not affected.
+- **Every service in your `services.yaml` needs your approval once.** A definition in that file decides where a stored credential is sent, so it now needs your approval. After the update the proxy answers `service_unapproved` for such a service, and reads nothing from the vault for it, until you run, once per service:
+
+  ```bash
+  aquaman services approve <name>
+  ```
+
+  The daemon shows the service's name and the address its credentials would be sent to. `aquaman doctor` and `aquaman services list --custom --approvals` name the ones that are waiting. The 27 built-in services are not affected.
+- **Every route you already made (`--via-proxy`) needs your approval once.** A route is a line in `projects.yaml`, and it gives a program the use of a stored key through the proxy, so it now needs your approval. After the update `aquaman-coder exec` leaves the routed variable unset and names the step, and a request with the route token for that service is refused with `route_unapproved`, until you run, once per routed reference:
+
+  ```bash
+  aquaman request aquaman://stripe/secret_key
+  ```
+
+  The dialog says the app gets a local token and the proxy adds the key. This approval does not make the value available to `aquaman get` or to a command.
 - **`aquaman broker allow` no longer makes a value available by itself.** It declares the reference and prints the `aquaman request` step. `aquaman request <ref>` declares and approves in one step, and is the command the docs now give. `aquaman broker revoke` removes the approval together with the declaration.
 - **If you installed the login item, run `aquaman service install` again.** See "Login item" below.
 - **A `config.yaml` the daemon cannot use now stops it from starting.** See "Configuration" below. Run `aquaman doctor` before you restart the daemon.
 
 ### Approval for values that are handed out
 
+- There are two approvals. One lets a reference's value be handed out, and covers routing a program to it. The narrower one, for a reference a project routes with `--via-proxy`, lets the proxy add the key to that program's requests and hands nothing out. `aquaman request <ref>` asks for the one that fits: a reference that is only routed is asked about as a route. `aquaman broker list --approvals` shows both.
+- The route token is one for all routed services, so the proxy checks the approval for the service of each request: a route line added for another service opens nothing.
 - An approval is for the name you saw in the dialog and lasts until `aquaman broker revoke`. A second name for the same 1Password or systemd-creds item is asked about on its own.
 - A helper command (`aquaman get` behind `apiKeyHelper`, `key_cmd`, `sbx secret set --command` and the like) is never made to wait for a dialog and cannot raise one: an unapproved reference is refused at once, with the command a person runs.
-- In Claude Code, while a project's references wait for approval the hook wraps nothing, answers no permission decision, and tells the agent which command to ask you to run.
-- The typed `yes` at a terminal, here and for `aquaman credentials link`, is offered only on a machine where you have no desktop session. Where you are logged in at the screen, a program could otherwise have answered in the daemon's place, given itself a terminal and typed the word; there the command tells you to start the daemon inside your session.
-- `aquaman broker revoke` tells you, and exits 4, when the running daemon did not forget the value it holds in memory. Restarting the daemon always does.
-- The limits: software that can write to your vault directly, with the vault's own tool, can write the approval record too. On a machine with no desktop session a program can give itself a terminal.
+- In Claude Code, while none of a project's references can be used and some wait for approval, the hook wraps nothing, answers no permission decision, and tells the agent which command to ask you to run.
+- The typed `yes` at a terminal, here and for `aquaman credentials link`, `aquaman services approve` and `aquaman audit accept`, is offered only on a Mac where you have no desktop session. Where you are logged in at the screen, the command tells you to start the daemon inside your session, and `aquaman audit accept` shows the dialog itself. A session of yours that is switched away from the screen counts. On Linux there is no typed `yes` at all. The typed `yes` is tested only on machines without a desktop session.
+- `aquaman broker revoke` tells you, and exits 4, when the running daemon did not forget the value it holds in memory or the approval record could not be updated. Restarting the daemon always makes it forget.
+- What approvals are for: aquaman protects credentials from the agent and from apps routed through it. Software running as the same user on the machine is outside what it protects against.
+
+### Approval for services you define
+
+- `aquaman services approve <name>` asks the running daemon, which shows a dialog with the name and the address from `services.yaml` (for an `oauth` service also the address its client secret goes to). Exit 0 approved, 2 denied, 3 nobody answered, 4 no daemon.
+- The approval is kept in your vault and is for the definition as you saw it. If the address, the keys or the way they are sent change, the service is refused until you approve it again. A changed description does not need one.
+- `aquaman services revoke <name>` takes it back. `aquaman-coder exec` leaves the variable of an unapproved routed service unset, says which command a person runs, and still runs the command.
 
 ### Who is calling
 
-- A request is from one of four callers: `operator` (the daemon's Unix socket, which only your user can open), `loopback` (an agent host that presented the local token), `route` (an app that was given a route token), or nobody. One table says which caller may reach which endpoint, and a path the table does not list is closed.
-- A request whose URL carries one of the proxy's own tokens is refused for every kind of service, not only AWS, and is not sent. The URL goes to the upstream as the client wrote it, so the token would have gone with it.
+- A request is from one of four callers: `operator` (the daemon's Unix socket, which only your user can open), `loopback` (an agent host that presented the local token), `route` (an app that was given a route token), or nobody. One table says which caller may reach which endpoint, and an endpoint added without an entry in it is closed to everyone.
+- A request whose URL carries one of the proxy's own tokens is refused for every kind of service, not only AWS, and is not sent. The URL goes to the upstream as the client wrote it, so the token would have gone with it. The token is recognised as it is, percent-encoded several times over, and inside base64. A request body that carries one is refused as well (`local_token_in_body`): a body the proxy reads whole before anything is sent, a body it passes on in pieces before the first byte of the token leaves. Headers are searched the same way and one that carries a token is not forwarded.
+- **Output redaction also finds an injected value the way ordinary tools print it:** inside base64 (the `Authorization: Basic` line of `curl -v`), as hexadecimal, percent-encoded, and with colour and reset codes between its characters (`grep --color=always`, `tput sgr0`). The whole base64 run that holds the value is replaced. Hexadecimal with spaces or line breaks between the bytes (`xxd -p`, `od -An -tx1`) and percent-encoding by any encoder are found as well.
+- **A deny rule holds for spellings an upstream reads as the same path:** a segment that ends in dots or spaces (`/v1/admin./users`, `/v1/admin%20/users`) and Unicode compatibility forms (a full-width `ａdmin`) now match a rule written for `/v1/admin`, as other letter case already did. Allow rules still match exactly.
+- **A method named in a request body can be checked by policy.** Some web frameworks (Rails and other Rack apps, Symfony, Laravel, Phoenix) carry out the method a `_method` field in the body names. The proxy cannot know which upstreams do, so you say it per service: `methodInBody: true` in that service's policy. The proxy then reads form and JSON bodies and checks the named method like one named in a header. A body it cannot read with certainty is refused: a compressed body, and every multipart body, so a service with this setting takes no multipart uploads through the proxy. A body of up to 8 MiB is read before anything is sent. A longer one is read while it is sent and its last byte is kept back until all of it was read, so a refused request is cut off and the upstream never receives it whole. Without the setting no body is read. For every service with rules, the query names PHP reads as `_method` (`.method`, a leading space) count as that parameter, and an override header spelled with underscores (`X_HTTP_Method_Override`, `X_Original_URL`), which some app servers cannot tell from the real one, is checked like the real one. The audit entries name the method that was found.
+- **Output redaction gives the same result however the output arrives.** What `aquaman-coder exec` writes is now exactly what redacting the whole output in one piece gives, for every way the output can be cut into chunks. Four things that made the two differ are gone: a run of token characters longer than 1 MiB is replaced whole by `[REDACTED:long-token]`; a private key block longer than 64 KiB gets its marker when it passes that size and the rest is dropped; BEGIN lines followed by key lines with no END line no longer slow the stream down; and white space between the parts of an `Authorization: Bearer` header or an AWS secret assignment counts up to 64 characters in both.
+- **What counts as a private key block changed in one way.** A BEGIN line, key material and an END line are redacted as before, also indented, with CRLF, with line breaks written as `\n`, with PEM or PGP header lines. A block with a line of other text inside it (a comment a tool added between the lines) is no longer taken as one block: the first line that is not key material ends it, so a reply that only mentions a BEGIN line is never held back waiting for an END line. On one line, a BEGIN and an END marker within 4096 characters are one block whatever is between them.
+- An injected value of any length is redacted. A value of several thousand characters (a kubeconfig, a certificate bundle) used to stop `exec` with an error when the pattern for it was built.
 
 ### Audit log
 
 - **Each entry names who asked** (`caller`), and for a forwarded request the method, the path without its query, and the status the upstream answered with.
 - **A forwarded request is recorded twice:** once before it is sent, and once with the outcome. If the first entry cannot be written the request is not sent. A request that was sent and has no outcome after 15 minutes is marked by `aquaman audit tail`.
-- **Entries that something is done on the strength of are flushed to the disk before the key is used or handed out:** the entry before a forwarded request, a read through `aquaman get` or `exec`, and an OpenShell resolve. On macOS a flush does not make the drive empty its own cache, so a power cut can still lose one.
-- Refused requests on the loopback port (no valid token, a `Host` that is not a loopback name) are recorded once per reason and then counted for the rest of a minute, because any local process can send them.
-- Two processes writing one log (a daemon and an OpenClaw-hosted proxy on one config directory) no longer starve each other. With fifty requests in flight in one process, a second writer waited 1.8 to 4 seconds for the log and a write could fail; it now waits about 0.3 seconds.
+- **Entries that something is done on the strength of are flushed to the disk before the key is used or handed out:** the entry before a forwarded request, a read through `aquaman get` or `exec`, and an OpenShell resolve.
+- Refused requests on the loopback port (no valid token, a `Host` that is not a loopback name) are recorded once per reason and then counted for the rest of a minute. A program that holds a local token gets an entry for each of its first 30 refused requests in a minute and one counted entry for the rest, so it cannot fill the log with refusals until older entries are pruned.
+- A route token is given out only after its entry is written.
+- A path longer than 512 characters is cut in the entry, and the entry then carries the full length and a SHA-256 of the whole path.
+- **An entry names what else a request may be.** A method-override header (`X-HTTP-Method-Override`, `X-Method-Override`, `X-HTTP-Method`), a `_method` query parameter and a path in `X-Original-URL` or `X-Rewrite-URL` go to the upstream as sent, and an upstream that honours one carries out that method or path. Policy already checked each of them; the entry now lists them (`also`), and `aquaman audit tail` prints them as `[override: ...]`. At most eight of each are listed; an override that is not listed, because it could not be read, carried one of the proxy's own tokens or was one too many, is marked `unread`. A method named by a `_method` field in a request body is listed too; for a body longer than 8 MiB the entry written before the request is sent says the body was not read to its end yet, and the outcome entry names what was found.
+- **Every process that writes the log has a file of its own.** The log is now `~/.aquaman/audit/chains/`, one file (a chain) per writing process, and a new one when a file reaches 10 MB. A daemon and an OpenClaw-hosted proxy on one config directory used to append to one file under a lock; now neither waits for the other and neither can break the other's chain. The first entry of a chain records where every earlier chain ended, so `aquaman audit verify` notices an earlier chain that was cut short, changed or removed. `audit tail` and `audit verify` read all of them.
+- **Your existing log is kept and read as it is** (`current.jsonl` and `archive/`). Nothing is added to it, the first new chain records where it ended, and it is the first thing deleted when the log passes its size limit.
+- **`aquaman audit rotate` is gone.** A file that is full ends by itself, and one process cannot end another's file.
+- **The size limit is for the whole log:** 10 MB times `audit.maxArchives` plus one, 110 MB by default, as before; `0` keeps everything. Past it the oldest files are deleted whole.
+- **`aquaman audit verify --json` changed:** `chain` now has `chains` (one object per file: `id`, `entries`, `first_seq`, `last_seq`, `last_hash`, `cut`) and `missing` in place of `last_seq`, `last_hash` and `verified_from`, and `anchor` has `chains` and a `from` that is a chain's name in place of `seq`.
+- Every file in the audit directory is opened only if it is a plain file.
+- `aquaman audit accept` asks in a system dialog where you have a desktop session.
+- **Old files are deleted only after the anchor says so.** The anchor used to be written after pruning, so a daemon that was stopped in between left a log that began later than its anchor said, and `aquaman audit verify` reported entries as missing until a person ran `aquaman audit accept`. Now the anchor is stored first.
 - Entries written by earlier versions are left as they are. The sample in [Bitwarden](bitwarden.md#the-log) shows the new form.
 
 ### Configuration
 
-- `aquaman daemon`, `aquaman openclaw start` and the proxy the OpenClaw plugin starts do not start on a `config.yaml` they cannot read or parse, or one where a section or a request policy has the wrong shape. They used to fall back to the defaults, which means serving without the request policy in that file. `aquaman doctor` reports the same problem.
+- `aquaman daemon`, `aquaman openclaw start` and the proxy the OpenClaw plugin starts do not start on a `config.yaml` they cannot read or parse, one where a section or a request policy has the wrong shape, or one where an `enabled` switch is text instead of `true` or `false` (the text `"false"` used to count as on). They used to fall back to the defaults, which means serving without the request policy in that file. `aquaman doctor` reports the same problem.
 - `aquaman stop` signals the process in the pid file only when the proxy on the socket says it is that process. Otherwise it asks, and without a terminal it stops nothing.
-- **`aquaman credentials refresh`** makes the running daemon forget the values it cached, so a key you rotated in your vault is read again without a restart.
+- The config file is read once when a serving process starts: the text that is checked is the text the settings come from. It used to be read a second time after the check.
+- The dialog limits (one at a time, six in ten minutes, no repeat for ten minutes after a no) hold across a restart of the daemon. The times are kept in `~/.aquaman/dialog-limits.json`, which holds times and reference names and no value.
+- **`aquaman credentials refresh`** makes the running daemon forget the values it cached, so a key you rotated in your vault is read again without a restart. With the `keepassxc` backend it says what it could not reach and exits 4. A value that was being read while the cache was dropped is no longer put back.
+- With the `systemd-creds` backend a credential or approval changed by another process reaches the running daemon; it used to keep the old one until it was restarted.
 
 ### Login item
 
 - A daemon started at login that met a config file it refuses exited, and the service manager started it again every few seconds without end. The login item now starts `aquaman daemon --wait-for-config`: the daemon waits, serves nothing, says why once in `~/.aquaman/daemon.log`, and starts when the file is corrected. A login item installed by an earlier version keeps the old behaviour until `aquaman service install` is run again.
 - `aquaman service status` names a config file the daemon refuses.
+- **The approval dialog names what the login item will run:** the Node program, the aquaman program and the config directory of the daemon that shows the dialog. The unit is then written from exactly that, and not from the program `aquaman service install` happened to be started with. If the two differ (you updated Node or aquaman since the daemon started), the command says which one the login item runs and how to install the other.
 
 ### Vault tools
 
-- `op`, `bw` and `keeper` are started by the absolute path found when the daemon starts, not looked up on `PATH` at every call, and setup starts `op` and `bw` the same way, without a shell.
-- They are started without aquaman's own variables, without another vault's secrets and without the provider keys setup reads.
+- `op`, `bw` and `keeper` are started by the absolute path found when the daemon starts, not looked up on `PATH` at every call, and setup starts `op` and `bw` the same way, without a shell. The path is found once, with `which`, on the `PATH` the daemon was started with.
+- They are started with a listed environment: paths, locale, proxy and certificate settings, and the variables under the tool's own prefix (`BW_`, `OP_`, `KEEPER_`). Nothing else is passed on, so neither a secret under some other name nor a variable that makes a program load code (`NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`) reaches the tool. If your vault tool needs a variable that is not under its prefix, it will no longer see it.
+- The other programs aquaman starts get a reduced environment too: `aquaman-coder`, `openclaw` and `hermes` (asked for a version, handed a setting or a config patch, installing the plugin), `pkg-config` and `systemd-creds` are started with a listed environment as well, without any variable whose name says it holds a secret; `openclaw` and `hermes` get the variables under their own prefix. `aquaman coder ...`, which runs a command of yours, passes your variables on and leaves out only aquaman's own secrets. `openclaw` and `hermes` are looked for on `PATH` by aquaman itself, with no `which` and no shell. The gateway that `aquaman openclaw start` launches still gets your whole environment: it is your gateway.
+- Keeper: a record UID that begins with a dash (about one in 64 does) is passed to Keeper Commander after the command's options and a `--`, so it is not read as an option. A UID that Keeper answers with and that is not a UID stops the command with an error and is not put on a command line.
 - A reference that is not in the vault is answered from memory for five seconds, so a caller cannot make the daemon start the vault's tool, and on some vaults prompt you, on every request. A key you add with `aquaman credentials add` while the daemon runs is seen within those five seconds.
-- For an `oauth` service the token exchange follows no redirect, and an error from it is cut to one short line before it is logged.
+- `aquaman request` asks the vault whether a value is stored only when a dialog could be shown for that request, so repeating it does not start the vault's tool, or its prompt, more often than dialogs are allowed.
+- **`aquaman-coder exec` no longer loses output when its reader is slower than the command.** It waits for the reader, and exits only after everything was written.
+- Output redaction: a value that contains another injected value is replaced whole; an AWS secret access key ending in `/` or `+` is found; a long run of `eyJ-` no longer takes quadratic time; at most 256 characters of colour codes are read between two characters of a value.
+- **Bitwarden: a cached value is not handed out after the session ended.** After `bw lock`, `bw logout` or another `bw unlock`, a value the daemon had already read is no longer served from its cache. Before it answers from memory the daemon now looks at whether the Bitwarden CLI's data file changed, and asks `bw` about the session when it did, and at least once a minute. Where it finds no data file it asks `bw` every time, which costs what the cache saved.
+- For an `oauth` service the token exchange follows no redirect, and an error from it is cut to one short line, without the address it went to, before it is logged.
 
 ### Hermes
 
 - The plugin's messages and its README give `aquaman request` as the step for a bound reference. An install from the Hermes plugin catalog shows the earlier text until the catalog entry is moved to this release; the daemon's refusal, which the plugin prints, names the right command either way.
-- `aquaman hermes doctor` lists bindings that are declared and not approved yet.
+- `aquaman hermes doctor` lists bindings that are declared and not approved yet (on 1Password, Bitwarden and Keeper it points at `aquaman broker list --approvals`).
+- The plugin does not send a token that contains white space or control characters, and no longer repeats in a warning a value that was put where a reference or a name belongs.
+- A base URL that names `localhost` is sent to `127.0.0.1`; the name is not given to a resolver.
 
 ### What was run
 
 - The whole test suite, which includes real daemon processes for `aquaman get`, the approval refusal, `doctor`, `stop`, a refused config and the waiting login-item start, and two real processes writing one audit log.
-- The dialogs were not shown by the tests: approval is tested in the daemon's process with a scripted answer. `launchctl` and `systemctl` are not run by the tests. Vault tools were stand-ins, not live 1Password, Bitwarden or Keeper accounts.
+- An independent review of this release by four reviewers, each reading the code without the others' findings. What it found and was fixed is in the lists above.
+- The dialogs were not shown by the tests: approval is tested in the daemon's process with a scripted answer. `launchctl` and `systemctl` are not run by the tests. Vault tools were stand-ins, not live 1Password, Bitwarden or Keeper accounts; the form in which a Keeper UID with a leading dash is passed was taken from Keeper Commander's source and was run against the stand-in only.
 
 ## 0.22.2
 
@@ -186,7 +244,7 @@ Three things that kept aquaman from being the answer in cases people asked about
 - A new built-in service, `aws`, and a new auth mode in which the proxy signs each request with AWS Signature Version 4. `aquaman-coder bind AWS_ACCESS_KEY_ID=aquaman://aws/access_key_id --via-proxy AWS_ENDPOINT_URL` gives a command a local token as its access key id, a fixed placeholder as its secret access key and the proxy as its AWS endpoint. The access key id, secret access key and optional session token stay in the vault. Guide: [Call AWS without giving the app your AWS keys](https://aquaman.sh/docs/aws/).
 - The proxy builds the AWS host itself, always under `amazonaws.com`, from the region and service the client signed for. `/aws/_host/<prefix>` reaches an endpoint whose name is not its signing name and `/aws/_global` a service with one endpoint for all regions; `exec` sets `AWS_ENDPOINT_URL_IAM` and `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` to those forms.
 - Refused with an error, a code and a fix, and never forwarded half-signed: bodies sent as signed chunks, presigned URLs, SigV4A, and bodies over 16 MiB other than S3 uploads with an unsigned payload.
-- Request policy applies to the method and the path AWS receives, and an S3 copy is also checked as a read (`GET`) of the object it names in `x-amz-copy-source`. It does not see an action named in `X-Amz-Target` or in the body, or which AWS service a request is for.
+- Request policy applies to the AWS service a request is signed for (`awsService` on a rule), the action it names in `X-Amz-Target` or an `Action` parameter (`awsActions`), the method and the path AWS receives. An S3 copy is also checked as a read (`GET`) of the object it names in `x-amz-copy-source`, and each object of an S3 multi-object delete as a `DELETE`. **An allow rule for `aws` now has to name its service:** one without `awsService` allows no AWS request, because every AWS service answers on `/`. Add `awsService: s3` (or the service you mean) to existing allow rules.
 - At most 8 request bodies are held to be hashed at one time, each for at most 60 seconds (`sigv4_busy`, `sigv4_body_timeout`).
 - What was run: the signer against ten cases of AWS's published Signature Version 4 test suite, and an app using the AWS SDK for JavaScript v3 (S3, DynamoDB, IAM, Bedrock Runtime) started by `aquaman-coder exec`, against a local server that checks every signature with the stored secret using the SDK's own signer.
 - `POST /broker/route` can name further variables for the program in `env` (for `aws`, the placeholder secret and the two endpoint variables). `exec` sets them, except names that change how programs are loaded and names the project binds itself.
@@ -328,6 +386,8 @@ aquaman request aquaman://zendesk/api_token --env ZENDESK_API_TOKEN --via-proxy 
 Until now `aquaman audit verify` could not tell that the end of the log had been cut off, or that the log had been emptied, deleted or rebuilt: each leaves a chain that is valid on its own. The daemon now stores the position and hash of the newest entry in your vault, and `audit verify` compares the log with it.
 
 - The anchor is written at most once a minute while requests arrive (every 15 minutes with 1Password, Bitwarden or Keeper, where a write can ask you to unlock the vault), never while idle, and once more when the daemon is stopped. `audit.anchorIntervalSeconds` sets the interval; `0` turns it off.
+- A daemon that wrote nothing while another process rotated and pruned the log no longer breaks the chain with its next entry: it follows the log when everything on disk is one chain that begins after its own last entry.
+- An anchor that does not say where the log begins is read as one for a whole log, so missing early entries fail `aquaman audit verify` under it too. aquaman writes no such anchor.
 - `aquaman audit verify` now reads the vault, and fails if it cannot. `--chain-only` checks the chain alone; `--json` prints the result as JSON.
 - `aquaman audit accept` sets the anchor to the log as it is, for a log you restored or deleted on purpose. It needs a terminal, a typed yes and no proxy running, and records the reset.
 - Entries carry a sequence number, and the chain continues across log rotation. Existing logs keep working and are not rewritten; a log from before this release reads "not anchored yet" until the daemon writes its first anchor.

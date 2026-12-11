@@ -79,3 +79,4 @@ export {
 } from './backends/systemd-creds.js';
 
 export { RefApprovals } from './ref-approvals.js';
+export { ServiceApprovals, serviceFingerprint, serviceDestinations, type ApprovableService } from './service-approvals.js';

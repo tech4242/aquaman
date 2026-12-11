@@ -13,7 +13,7 @@ This package is the plugin for the [Hermes](https://github.com/NousResearch/herm
 
 **Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
-**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) (latest: [GHSA-9qh6-wffq-9m9v](https://github.com/tech4242/aquaman/security/advisories/GHSA-9qh6-wffq-9m9v), fixed in 0.17.2) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not protect against](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
+**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not do](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
 
 **Requires:** Python 3.10 or later for this plugin; the proxy it talks to needs Node.js 18 or later on macOS, Linux or WSL2.
 
@@ -92,7 +92,7 @@ relocate its config dir); it defaults to `~/.hermes`.
 
 Hermes reaches the proxy over the token-gated loopback listener `127.0.0.1:<port>`, because Hermes builds its own HTTP client and cannot dial a Unix socket. Since aquaman v0.15.0 OpenClaw's model traffic uses the same listener, for the same reason; coding agents still use the socket `~/.aquaman/proxy.sock` (`0600`).
 
-The token is a capability to reach the local proxy, not a credential: generated per install, stored in `~/.aquaman/config.yaml` (`0600`) and, through `hermes config set`, in the Hermes profile's `.env`, and stripped by the proxy before your real key is injected. Any local process can reach a loopback port, including other users, where the socket's `0600` shuts them out. The token is the gate there, and the listener stays off until you run `aquaman hermes setup`.
+The token is a capability to reach the local proxy, not a credential: generated per install, stored in `~/.aquaman/config.yaml` (`0600`) and, through `hermes config set`, in the Hermes profile's `.env`, and stripped by the proxy before your real key is injected. A loopback port has no file permissions as the socket does. The token is the gate there, and the listener stays off until you run `aquaman hermes setup`.
 
 ## Project secrets (secret source, Hermes ≥ 0.18.1)
 
@@ -132,7 +132,7 @@ secret orchestrator. Notes on the security model:
   Hermes secret source is). What you gain over a `.env` line: vault-at-rest storage,
   a hash-chained audit entry per read, instant rotation, and no plaintext files on disk.
 - Fail-open by design: if the proxy is down, Hermes still starts (with a warning).
-- One bad ref never blocks the others; errors/warnings never contain the token.
+- One bad ref never blocks the others; errors and warnings do not contain the token, and a value pasted where a reference belongs is not echoed.
 
 On Hermes 0.19+ the source participates in the full orchestrator: mapped-vs-bulk
 precedence (an explicit `env:` binding outranks a bulk project dump), first-claim-wins

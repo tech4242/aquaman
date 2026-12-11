@@ -410,7 +410,7 @@ describe('routing a program through the proxy to a basic-auth service', () => {
     // The proxy reads its token out of a Basic value because that is the one
     // encoding a routed client is expected to produce. It does not search
     // header values for the token under other transformations.
-    it.fails('limit: the route token base64-encoded in a header without the Basic scheme is forwarded', async () => {
+    it('the route token base64-encoded in a header without the Basic scheme is not forwarded', async () => {
       const token = await routeToken();
       await rawGet(address(), '/zendesk/api/v2/tickets.json', { Authorization: basic('u', token), 'X-Blob': b64(`u:${token}`) });
       expect(upstreamText()).not.toContain(token);

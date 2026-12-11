@@ -13,6 +13,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { udsFetch } from '../helpers/uds-proxy.js';
+import { auditEntriesOf } from '../helpers/audit-log.js';
 import { createTempEnv, type TempEnv } from '../helpers/temp-env.js';
 
 const CLI_PATH = path.resolve('packages/proxy/src/cli/index.ts');
@@ -304,13 +305,7 @@ describe('CLI plugin-mode E2E', () => {
     await new Promise(r => setTimeout(r, 200));
 
     // Check audit log was written
-    const logPath = path.join(auditDir, 'current.jsonl');
-    expect(fs.existsSync(logPath)).toBe(true);
-
-    const content = fs.readFileSync(logPath, 'utf-8').trim();
-    expect(content.length).toBeGreaterThan(0);
-
-    const entries = content.split('\n').map(l => JSON.parse(l));
+    const entries = auditEntriesOf(auditDir);
     expect(entries.length).toBeGreaterThanOrEqual(1);
     expect(entries[0].type).toBe('credential_access');
     expect(entries[0].data.service).toBe('anthropic');

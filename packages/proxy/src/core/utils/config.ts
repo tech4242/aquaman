@@ -161,20 +161,37 @@ export function loadStoredConfig(): WrapperConfig {
  * listener settings the person wrote. Serving commands ask this first.
  */
 export function configFileProblem(): string | null {
+  const read = readServingConfig();
+  return 'problem' in read ? read.problem : null;
+}
+
+/**
+ * The config for a process that serves, or why the file cannot be used. The
+ * file is read once: what is checked and what is served are the same bytes,
+ * so a file that is replaced between a check and a second read cannot put
+ * settings in force that were never checked.
+ */
+export function readServingConfig(): { config: WrapperConfig } | { problem: string } {
   const configPath = getConfigPath();
   let content: string;
   try {
     content = fs.readFileSync(configPath, 'utf-8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    return `${configPath} cannot be read (${(err as NodeJS.ErrnoException).code ?? 'error'})`;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { config: applyEnvOverrides(getDefaultConfig()) };
+    return { problem: `${configPath} cannot be read (${(err as NodeJS.ErrnoException).code ?? 'error'})` };
   }
   let parsed: unknown;
   try {
     parsed = parseYaml(content);
   } catch {
-    return `${configPath} is not valid YAML`;
+    return { problem: `${configPath} is not valid YAML` };
   }
+  const problem = parsedConfigProblem(parsed, configPath);
+  if (problem) return { problem };
+  return { config: applyEnvOverrides(mergeConfig(getDefaultConfig(), (parsed ?? {}) as Partial<WrapperConfig>)) };
+}
+
+function parsedConfigProblem(parsed: unknown, configPath: string): string | null {
   if (parsed === null || parsed === undefined) return null;
   if (!isMap(parsed)) return `${configPath} does not hold settings (its top level is not a map)`;
   // A section of the wrong shape is read as if it were empty, and an empty
@@ -183,6 +200,13 @@ export function configFileProblem(): string | null {
     const value = parsed[section];
     if (value !== undefined && value !== null && !isMap(value)) return `${configPath}: "${section}" is not a map of settings`;
   }
+  // A switch written as anything but true or false (`off`, `no`, "false") is text, and text is not `false`: the thing would stay on.
+  const driver = isMap(parsed['openshell']) ? parsed['openshell']['driver'] : undefined;
+  if (driver !== undefined && driver !== null && !isMap(driver)) return `${configPath}: "openshell.driver" is not a map of settings`;
+  for (const [name, section] of [['audit', parsed['audit']], ['broker', parsed['broker']], ['loopback', parsed['loopback']], ['openshell.driver', driver]] as Array<[string, unknown]>) {
+    const enabled = isMap(section) ? section['enabled'] : undefined;
+    if (enabled !== undefined && enabled !== null && typeof enabled !== 'boolean') return `${configPath}: "${name}.enabled" is neither true nor false`;
+  }
   const policy = parsed['policy'];
   if (isMap(policy)) {
     for (const [service, rules] of Object.entries(policy)) {
@@ -190,6 +214,8 @@ export function configFileProblem(): string | null {
       if (!isMap(rules)) return `${at} is not a map`;
       const action = rules['defaultAction'];
       if (action !== undefined && action !== 'allow' && action !== 'deny') return `${at} has a defaultAction that is neither "allow" nor "deny"`;
+      const inBody = rules['methodInBody'];
+      if (inBody !== undefined && typeof inBody !== 'boolean') return `${at} has a methodInBody that is neither true nor false`;
       const list = rules['rules'];
       if (list !== undefined && !Array.isArray(list)) return `${at} has rules that are not a list`;
       for (const rule of (list as unknown[] | undefined) ?? []) {

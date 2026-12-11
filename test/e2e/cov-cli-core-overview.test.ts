@@ -8,6 +8,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { APPROVALS_READY } from '../helpers/linux-approvals.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -77,9 +78,10 @@ describe('cli-core: doctor, status, init, setup and the coder shim', () => {
       expect(r.stdout).toContain('✓ plugin installed   (deep: aquaman openclaw doctor)');
       expect(r.stdout).toContain('✓ configured   (deep: aquaman coder doctor)');
       expect(r.stdout).toContain('✓ loopback listener enabled   (deep: aquaman hermes doctor)');
-      expect(r.stdout).toContain('All baseline checks passed.');
-      expect(r.stdout).not.toContain('✗');
-      expect(r.code).toBe(0);
+      expect(r.stdout).toContain(APPROVALS_READY ? 'All baseline checks passed.' : 'Approvals cannot be asked for');
+      // On a Linux machine where approval by password is not set up, that one line is the only issue.
+      expect(r.stdout.split('\n').filter((l) => l.includes('✗') && !l.includes('Approvals cannot be asked for'))).toEqual([]);
+      expect(r.code).toBe(APPROVALS_READY ? 0 : 1);
       expect(proxy.requests.map((q) => `${q.method} ${q.url}`)).toEqual(['GET /_health']);
     }, T);
 

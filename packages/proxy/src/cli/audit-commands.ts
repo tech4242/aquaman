@@ -5,8 +5,8 @@
  *
  * A proxy may be writing the log while these run. Everything that only looks
  * at the log goes through a logger opened for reading, which creates and
- * changes nothing. `accept` writes one entry, through a second logger that
- * takes the log's lock like any other writer.
+ * changes nothing. `accept` writes one entry, through a second logger, which
+ * begins a chain of its own for it.
  */
 
 import * as readline from 'node:readline';
@@ -20,6 +20,10 @@ export interface AuditCommandDeps {
   openStore: () => Promise<CredentialStore>;
   /** Whether a proxy is serving on the socket right now. */
   proxyRunning: () => Promise<boolean>;
+  /** Why the user counts as having a desktop session on this machine, or null. For `accept`. */
+  desktopSession?: () => string | null;
+  /** The system dialog. For `accept`, where the user has a desktop session. */
+  prompter?: () => CredentialPrompter;
 }
 
 async function verification(deps: AuditCommandDeps, chainOnly: boolean): Promise<AuditVerification> {
@@ -39,14 +43,9 @@ function printReport(report: AuditVerification): void {
   if (report.valid) {
     console.log('Audit log integrity verified');
     console.log(`  Entries: ${chain.entries}`);
-    console.log(`  Last hash: ${chain.lastHash.slice(0, 16)}...`);
-    if (chain.verifiedFrom !== null) {
-      console.log(
-        chain.verifiedFrom > 1
-          ? `  Sequence: ${chain.verifiedFrom} to ${chain.lastSeq} (verified from sequence ${chain.verifiedFrom}${anchor.from === undefined ? '; earlier entries are not on disk, and no anchor says whether they should be' : ', where the anchor says the log begins'})`
-          : `  Sequence: 1 to ${chain.lastSeq}`,
-      );
-    }
+    console.log(`  Chains: ${chain.chains.length}${chain.missing.length > 0 ? ` (${chain.missing.length} older ${chain.missing.length === 1 ? 'chain is' : 'chains are'} not on disk${anchor.from === undefined ? ', and no anchor says whether they should be' : '; the anchor says the log begins after them'})` : ''}`);
+    const cut = chain.chains.filter((c) => c.cut).length;
+    if (cut > 0) console.log(`  ${cut} ${cut === 1 ? 'chain ends' : 'chains end'} in part of an entry (a writer stopped in the middle of it); that part is not counted`);
     console.log(`  ${anchorLine}`);
     return;
   }
@@ -71,9 +70,8 @@ export async function auditVerifyCommand(options: { chainOnly?: boolean; json?: 
         valid: chain.valid,
         errors: chain.errors,
         entries: chain.entries,
-        last_seq: chain.lastSeq,
-        last_hash: chain.lastHash,
-        verified_from: chain.verifiedFrom,
+        chains: chain.chains.map((c) => ({ id: c.id, entries: c.entries, first_seq: c.firstSeq, last_seq: c.lastSeq, last_hash: c.lastHash, cut: c.cut })),
+        missing: chain.missing,
       },
       anchor,
       ...(report.fix ? { fix: report.fix } : {}),
@@ -83,6 +81,8 @@ export async function auditVerifyCommand(options: { chainOnly?: boolean; json?: 
   }
   return report.valid ? 0 : 1;
 }
+
+import type { CredentialPrompter } from '../credential-prompt.js';
 
 function ask(question: string): Promise<string> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -144,21 +144,41 @@ export async function auditAcceptCommand(deps: AuditCommandDeps): Promise<number
   }
 
   console.log(`Anchor: ${anchor.message}`);
-  console.log(`The log now ends at sequence ${chain.lastSeq}.`);
+  console.log(`The log now holds ${chain.entries} ${chain.entries === 1 ? 'entry' : 'entries'} in ${chain.chains.length} ${chain.chains.length === 1 ? 'chain' : 'chains'}.`);
   console.log('Accepting sets the anchor to the log as it is. Entries that were removed are no longer reported by aquaman audit verify.');
-  const answer = await ask('Type yes to accept: ');
-  if (answer.trim() !== 'yes') {
-    console.log('Not accepted. The anchor is unchanged.');
-    return 1;
+  // A terminal is not proof of a person: a program can give itself one. Where
+  // the user has a desktop session the question is put in a system dialog,
+  // which this process shows itself because no proxy is running, and a typed
+  // yes is taken only on a machine that has no such session.
+  const session = deps.desktopSession?.() ?? null;
+  if (session !== null && deps.prompter) {
+    console.log('Answer the dialog on your screen.');
+    const asked = await deps.prompter().askAuditAccept({ entries: chain.entries });
+    if (asked.outcome !== 'approved') {
+      if (asked.outcome === 'unavailable') {
+        console.error(`Not accepted: no dialog could be shown (${asked.reason}), and the question is not put at a terminal here because ${session}: a program can give itself a terminal.`);
+        console.error('Run aquaman audit accept in a terminal inside your desktop session.');
+      } else {
+        console.log(`Not accepted (${asked.outcome === 'timeout' ? 'nobody answered the dialog' : 'denied at the dialog'}). The anchor is unchanged.`);
+      }
+      return 1;
+    }
+  } else {
+    const answer = await ask('Type yes to accept: ');
+    if (answer.trim() !== 'yes') {
+      console.log('Not accepted. The anchor is unchanged.');
+      return 1;
+    }
   }
 
-  const logger = createAuditLogger({ logDir: deps.config.audit.logDir, enabled: true });
-  const result = await acceptAuditLog({ logger, store });
+  const logger = createAuditLogger({ logDir: deps.config.audit.logDir, enabled: true, selfPrune: false });
+  const result = await acceptAuditLog({ logger, store, shown: chain });
   if (!result.accepted) {
     console.error(`Not accepted: ${result.reason}.`);
     console.error(result.fix);
     return 1;
   }
-  console.log(`Accepted. The anchor is at sequence ${result.seq} (was ${result.previousSeq ?? 'unreadable'}), and the reset is recorded in the log.`);
+  logger.close();
+  console.log(`Accepted. The anchor holds the log as it is${result.hadAnchor ? '' : ' (what was stored before could not be read as an anchor)'}, and the reset is recorded in the log, in chain ${result.chain}.`);
   return 0;
 }

@@ -105,8 +105,10 @@ def test_a_value_that_is_not_text_is_no_origin(value):
     ("http://127.0.0.1:8585/", "http://127.0.0.1:8585"),
     ("http://127.0.0.1:8585/anthropic", "http://127.0.0.1:8585"),
     ("http://127.0.0.1:8585/openai/v1?x=1#y", "http://127.0.0.1:8585"),
-    ("http://localhost:9000/anthropic", "http://localhost:9000"),
-    ("http://LOCALHOST:9000", "http://localhost:9000"),
+    # The name is never resolved: the request goes to the loopback address.
+    ("http://localhost:9000/anthropic", "http://127.0.0.1:9000"),
+    ("http://LOCALHOST:9000", "http://127.0.0.1:9000"),
+    ("https://localhost", "https://127.0.0.1"),
     ("http://[::1]:8585/anthropic", "http://[::1]:8585"),
     ("https://127.0.0.1:8443", "https://127.0.0.1:8443"),
     ("http://127.0.0.1", "http://127.0.0.1"),
@@ -344,15 +346,30 @@ def test_a_proxy_variable_does_not_receive_the_request_or_the_token(servers, mon
 
 # --- limits, stated as rows that are expected to fail -------------------------
 
-@pytest.mark.xfail(strict=True, reason="`localhost` is accepted by name; the plugin does not check what it resolves to")
-def test_limit_localhost_is_trusted_by_name_not_by_what_it_resolves_to(monkeypatch):
-    # A hosts file or resolver that maps `localhost` to another machine sends
-    # the request there. The setup command writes 127.0.0.1, never a name.
-    assert plugin._checked_origin("http://localhost:8585") is None
+def test_localhost_is_never_resolved_the_request_goes_to_the_loopback_address(monkeypatch):
+    # A hosts file or resolver that maps `localhost` to another machine must
+    # not move the request there, so the name is not looked up at all.
+    import socket
+
+    looked_up = []
+    real = socket.getaddrinfo
+
+    def spy(host, *args, **kwargs):
+        looked_up.append(host)
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", spy)
+    origin = plugin._checked_origin("http://localhost:1")
+    assert origin == "http://127.0.0.1:1"
+    try:
+        plugin._broker_resolve_http(origin, TOKEN, "github", "token", 0.5)
+    except OSError:
+        pass  # nothing listens on port 1; what matters is where the request went
+    assert "localhost" not in looked_up
 
 
-@pytest.mark.xfail(strict=True, reason="any program listening on the loopback port receives the token; the address is checked, not who answers")
-def test_limit_whatever_listens_on_the_loopback_port_gets_the_token(servers):
+@pytest.mark.xfail(strict=True, reason="open: the token is sent only to the aquaman proxy, whatever else listens on the loopback port")
+def test_open_only_the_aquaman_proxy_on_the_loopback_port_gets_the_token(servers):
     other, origin = servers("answer")
     plugin._broker_resolve_http(origin, TOKEN, "github", "token", 2.0)
     assert all("x-aquaman-token" not in headers for _, _, headers in other.seen)

@@ -5,42 +5,48 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { desktopSession, dialogInsteadOfTerminal, type DesktopSessionDeps } from '../../packages/proxy/src/desktop-session.js';
+import { desktopSession, dialogInsteadOfTerminal, LINUX_APPROVAL_IS_POLKIT, type DesktopSessionDeps } from '../../packages/proxy/src/desktop-session.js';
 
 function machine(platform: NodeJS.Platform, files: Record<string, number>, uid: number | undefined = 501): DesktopSessionDeps {
-  return {
-    platform,
-    uid,
-    owner: (path) => files[path] ?? null,
-    names: (dir) => Object.keys(files).filter((f) => f.startsWith(`${dir}/`) && !f.slice(dir.length + 1).includes('/')).map((f) => f.slice(dir.length + 1)),
-  };
+  return { platform, uid, owner: (path) => files[path] ?? null };
 }
 
 describe('desktopSession', () => {
-  it.each([
-    ['macOS, the user at the screen', machine('darwin', { '/dev/console': 501 }), /logged in at this Mac's screen/],
-    ['Linux, a Wayland session of the user', machine('linux', { '/run/user/501/wayland-0': 501, '/run/user/501/bus': 501 }), /Wayland session of yours.*\/run\/user\/501\/wayland-0/],
-    ['Linux, an X server the user runs', machine('linux', { '/tmp/.X11-unix/X1': 501 }), /X session of yours.*X1/],
-  ] as Array<[string, DesktopSessionDeps, RegExp]>)('%s: there is one', (_name, deps, words) => {
-    expect(desktopSession(deps)).toMatch(words);
+  it('macOS, the user at the screen: there is one', () => {
+    expect(desktopSession(machine('darwin', { '/dev/console': 501 }))).toMatch(/logged in at this Mac's screen/);
   });
 
   it.each([
     ['macOS at the login window (the console is root\'s)', machine('darwin', { '/dev/console': 0 })],
     ['macOS, another user at the screen', machine('darwin', { '/dev/console': 502 })],
     ['macOS, no console device', machine('darwin', {})],
-    ['Linux with no display at all', machine('linux', { '/run/user/501/bus': 501 })],
-    ['Linux, another user\'s X server', machine('linux', { '/tmp/.X11-unix/X0': 1000 })],
-    ['Linux, a Wayland session of another user', machine('linux', { '/run/user/1000/wayland-0': 1000 })],
-    ['Linux, a file that only resembles a Wayland socket name', machine('linux', { '/run/user/501/wayland-0.lock': 501 })],
     ['a platform with no dialog support', machine('freebsd', { '/dev/console': 501 })],
-    ['a process with no user id', { ...machine('linux', { '/run/user/501/wayland-0': 501 }), uid: undefined }],
+    ['a process with no user id', { ...machine('darwin', { '/dev/console': 501 }), uid: undefined }],
   ] as Array<[string, DesktopSessionDeps]>)('%s: there is none', (_name, deps) => {
     expect(desktopSession(deps)).toBeNull();
   });
 
-  it.fails('should see it, does not: an X server run by root, as some display managers start it, is not counted as the user\'s session', () => {
-    expect(desktopSession(machine('linux', { '/tmp/.X11-unix/X0': 0 }))).not.toBeNull();
+  it('macOS, another user switched in front: the login session behind them counts', () => {
+    const deps = { ...machine('darwin', { '/dev/console': 502 }), guiDomain: (uid: number) => uid === 501 };
+    expect(desktopSession(deps)).toMatch(/login session on this Mac/);
+    expect(desktopSession({ ...deps, guiDomain: () => false })).toBeNull();
+  });
+
+  // No file a program can make, hide or rename decides it there: an approval is the password, asked by polkit.
+  it.each([
+    ['with a Wayland session', { '/run/user/501/wayland-0': 501 }],
+    ['with an X server of the user', { '/tmp/.X11-unix/X1': 501 }],
+    ['with no display at all', {}],
+    ['with its display sockets renamed', { '/run/user/501/.hidden-wayland': 501 }],
+  ] as Array<[string, Record<string, number>]>)('Linux %s: no typed yes is taken', (_name, files) => {
+    expect(desktopSession(machine('linux', files))).toBe(LINUX_APPROVAL_IS_POLKIT);
+  });
+
+  it('on Linux the refusal passes on what the daemon said and its step, as one plain line each, and never a command that approves', () => {
+    const r = dialogInsteadOfTerminal(LINUX_APPROVAL_IS_POLKIT, 'approval by password is not set up\u001b[2J\non this machine', 'Set up approval by password once, as root: sudo aquaman polkit install');
+    expect(r.reason).toBe('no approval could be asked for (approval by password is not set up [2J on this machine)');
+    expect(r.fix).toBe('Set up approval by password once, as root: sudo aquaman polkit install');
+    expect(dialogInsteadOfTerminal(LINUX_APPROVAL_IS_POLKIT, undefined, { not: 'text' }).fix).toMatch(/sudo aquaman polkit install$/);
   });
 
   it('the refusal names what the daemon said and the session, and its fix is the dialog, not a command that approves', () => {

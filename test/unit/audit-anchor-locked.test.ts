@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { AuditLogger, MemoryStore, VaultLockedError, type CredentialStore } from 'aquaman-core';
+import { chainFilesOf } from '../helpers/audit-log.js';
 import { AUDIT_ANCHOR_KEY, RESERVED_SERVICE, createAuditAnchorWriter, writeAuditAnchor, type AuditAnchor } from 'aquaman-proxy';
 
 const access = { service: 'github', operation: 'use' as const, success: true };
@@ -51,6 +52,9 @@ describe('audit anchor on a locked vault', () => {
   const writer = () => createAuditAnchorWriter({ logger, store, intervalSeconds: INTERVAL, report: (line) => reports.push(line) });
   const pass = (seconds = INTERVAL) => vi.advanceTimersByTimeAsync(seconds * 1000);
   const failures = () => reports.filter((line) => line.includes('AUDIT FAILURE'));
+  const chain = (): string => logger.getPosition().chain!;
+  /** The sequence the record holds for this process's chain. */
+  const anchoredSeq = async () => (await stored())?.chains[chain()]?.seq;
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -64,6 +68,7 @@ describe('audit anchor on a locked vault', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    logger.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -100,14 +105,14 @@ describe('audit anchor on a locked vault', () => {
     await pass();
     store.locked = false;
     await w.recheck();
-    expect(await stored()).toMatchObject({ seq: 4, hash: logger.getPosition().lastHash, from: 1 });
+    expect(await stored()).toMatchObject({ v: 2, chains: { [chain()]: { seq: 4, hash: logger.getPosition().lastHash } }, from: chain() });
     expect(failures()).toEqual([]);
     await w.stop();
   });
 
   it('the comparison with the anchor is put off, not skipped: a log cut short while the daemon was down is reported at unlock', async () => {
     await fill(5);
-    await writeAuditAnchor(inner, { seq: 9, hash: 'a'.repeat(64), from: 1 });
+    await writeAuditAnchor(inner, { chains: { [chain()]: { seq: 9, hash: 'a'.repeat(64) } }, from: chain() });
     const w = writer();
     await w.ready;
     expect(failures()).toEqual([]);
@@ -117,8 +122,10 @@ describe('audit anchor on a locked vault', () => {
     expect(failures()[0]).toContain('the audit log is behind its anchor');
     expect(w.isPaused()).toBe(true);
     // The finding is not overwritten.
-    expect((await stored())!.seq).toBe(9);
+    expect(await anchoredSeq()).toBe(9);
+    await fill(2);
     await w.stop();
+    expect(await anchoredSeq()).toBe(9);
   });
 
   it('a vault that locks again later is said once more, and the anchor is written after the next unlock', async () => {
@@ -127,7 +134,7 @@ describe('audit anchor on a locked vault', () => {
     await w.ready;
     await fill(2);
     await pass();
-    expect((await stored())!.seq).toBe(2);
+    expect(await anchoredSeq()).toBe(2);
     expect(reports).toEqual([]);
 
     store.locked = true;
@@ -136,11 +143,35 @@ describe('audit anchor on a locked vault', () => {
     await pass();
     expect(reports).toHaveLength(1);
     expect(reports[0]).toContain('the vault is locked');
-    expect((await stored())!.seq).toBe(2);
+    expect(await anchoredSeq()).toBe(2);
 
     store.locked = false;
     await w.recheck();
-    expect((await stored())!.seq).toBe(4);
+    expect(await anchoredSeq()).toBe(4);
+    expect(failures()).toEqual([]);
+    await w.stop();
+  });
+
+  it('chains that are to be pruned stay on disk while the vault is locked, and go after the unlock, at the write after the one that says where the log begins', async () => {
+    logger = new AuditLogger({ logDir: dir, maxLogSizeBytes: 1, maxArchives: 1 });
+    const w = writer();
+    await w.ready;
+    await fill(3);
+    await pass();
+    expect(chainFilesOf(dir)).toHaveLength(3);
+    expect(reports).toHaveLength(1);
+    expect(failures()).toEqual([]);
+    expect(await stored()).toBeNull();
+
+    // The write after the unlock says where the log begins and deletes nothing yet.
+    store.locked = false;
+    await w.recheck();
+    expect(await stored()).toMatchObject({ chains: { [chain()]: { seq: 1 } }, from: chain() });
+    expect(chainFilesOf(dir)).toHaveLength(3);
+    // The next one finds the record beginning after them, and only then they go.
+    await pass();
+    expect(chainFilesOf(dir).map((file) => path.basename(file, '.jsonl'))).toEqual([chain()]);
+    expect(await stored()).toMatchObject({ chains: { [chain()]: { seq: 1 } }, from: chain() });
     expect(failures()).toEqual([]);
     await w.stop();
   });
@@ -165,12 +196,12 @@ describe('audit anchor on a locked vault', () => {
     await w.stop();
   });
 
-  it.fails('LIMIT: entries written while the vault is locked are not anchored until it is unlocked, so their removal in that time is not detected', async () => {
+  it.fails('open: entries written while the vault is locked are anchored before it is unlocked', async () => {
     const w = writer();
     await w.ready;
     await fill(3);
     await pass();
-    expect((await stored())?.seq).toBe(3);
+    expect(await anchoredSeq()).toBe(3);
     await w.stop();
   });
 });

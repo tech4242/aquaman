@@ -94,12 +94,13 @@ export class OAuthTokenCache {
         const resolvedHost = new URL(tokenUrl).hostname;
         if (resolvedHost !== originalHost) {
           throw new Error(
-            `OAuth token URL hostname changed after template resolution for ${service}: expected "${originalHost}", got "${resolvedHost}"`
+            `OAuth token URL hostname changed after template resolution for ${service}: expected "${originalHost}"`
           );
         }
       } catch (e) {
         if (e instanceof TypeError) {
-          throw new Error(`OAuth token URL is not a valid URL after template resolution for ${service}: ${tokenUrl}`);
+          // The URL holds values from the vault by now, and this text is recorded.
+          throw new Error(`OAuth token URL is not a valid URL after template resolution for ${service}`);
         }
         throw e;
       }

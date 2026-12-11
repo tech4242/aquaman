@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { AuditLogger, createAuditLogger, redactSensitiveParams } from 'aquaman-core';
+import { chainFilesOf, entriesOfFile } from '../../helpers/audit-log.js';
 
 describe('AuditLogger', () => {
   let testDir: string;
@@ -30,36 +31,55 @@ describe('AuditLogger', () => {
   });
 
   describe('initialization', () => {
-    it('should create log directory', async () => {
-      expect(fs.existsSync(testDir)).toBe(true);
-      expect(fs.existsSync(path.join(testDir, 'archive'))).toBe(true);
-      expect(fs.existsSync(path.join(testDir, 'integrity'))).toBe(true);
-    });
-
-    it('should create directories with mode 0o700', async () => {
-      const freshDir = path.join(os.tmpdir(), `aquaman-perm-test-${Date.now()}`);
+    it('creates nothing until the first entry is written', async () => {
+      const freshDir = path.join(os.tmpdir(), `aquaman-fresh-test-${Date.now()}`);
       try {
         const freshLogger = createAuditLogger({ logDir: freshDir, enabled: true });
         await freshLogger.initialize();
-        expect(fs.statSync(freshDir).mode & 0o777).toBe(0o700);
-        expect(fs.statSync(path.join(freshDir, 'archive')).mode & 0o777).toBe(0o700);
-        expect(fs.statSync(path.join(freshDir, 'integrity')).mode & 0o777).toBe(0o700);
+        expect(await freshLogger.getEntries()).toEqual([]);
+        expect((await freshLogger.verifyChain()).valid).toBe(true);
+        expect(fs.existsSync(freshDir)).toBe(false);
+        expect(fs.readdirSync(testDir)).toEqual([]);
       } finally {
         fs.rmSync(freshDir, { recursive: true, force: true });
       }
     });
 
-    it('should recover state from existing log', async () => {
-      // Write some entries
+    it('the first entry makes the directories with mode 0o700 and a chain file with mode 0o600', async () => {
+      const freshDir = path.join(os.tmpdir(), `aquaman-perm-test-${Date.now()}`);
+      try {
+        const freshLogger = createAuditLogger({ logDir: freshDir, enabled: true });
+        await freshLogger.logToolCall('session1', 'agent1', 'bash', { command: 'ls' });
+        expect(fs.statSync(freshDir).mode & 0o777).toBe(0o700);
+        expect(fs.statSync(path.join(freshDir, 'chains')).mode & 0o777).toBe(0o700);
+        const files = chainFilesOf(freshDir);
+        expect(files).toHaveLength(1);
+        expect(fs.statSync(files[0]).mode & 0o777).toBe(0o600);
+        // Nothing of the earlier layout is made.
+        expect(fs.readdirSync(freshDir)).toEqual(['chains']);
+      } finally {
+        fs.rmSync(freshDir, { recursive: true, force: true });
+      }
+    });
+
+    it('a second logger on an existing log writes a chain of its own and leaves the first as it was', async () => {
       await logger.logToolCall('session1', 'agent1', 'bash', { command: 'ls' });
       await logger.logToolCall('session1', 'agent1', 'bash', { command: 'pwd' });
+      const [firstFile] = chainFilesOf(testDir);
+      const before = fs.readFileSync(firstFile, 'utf-8');
 
-      // Create new logger instance
       const logger2 = createAuditLogger({ logDir: testDir, enabled: true });
       await logger2.initialize();
+      // What a logger counts is what it wrote itself.
+      expect(logger2.getStats().entryCount).toBe(0);
+      const entry = await logger2.logToolCall('session2', 'agent1', 'bash', { command: 'id' });
+      expect(entry!.seq).toBe(1);
+      expect(logger2.getStats().entryCount).toBe(1);
 
-      const stats = logger2.getStats();
-      expect(stats.entryCount).toBe(2);
+      expect(chainFilesOf(testDir)).toHaveLength(2);
+      expect(fs.readFileSync(firstFile, 'utf-8')).toBe(before);
+      expect(await logger2.getEntries()).toHaveLength(3);
+      expect(await logger2.verifyChain()).toMatchObject({ valid: true, errors: [], entries: 3 });
     });
   });
 
@@ -179,7 +199,7 @@ describe('AuditLogger', () => {
       await logger.logToolCall('s1', 'a1', 'tool2', {});
 
       // Tamper with log file
-      const logPath = path.join(testDir, 'current.jsonl');
+      const [logPath] = chainFilesOf(testDir);
       let content = fs.readFileSync(logPath, 'utf-8');
       content = content.replace('"tool1"', '"tampered"');
       fs.writeFileSync(logPath, content);
@@ -244,96 +264,99 @@ describe('AuditLogger', () => {
     });
   });
 
-  describe('rotateLog', () => {
-    it('should move current log to archive', async () => {
+  describe('endChain', () => {
+    it('ends the chain; the next entry begins another, which seals the one that ended', async () => {
       await logger.logToolCall('s1', 'a1', 'tool1', {});
-      await logger.logToolCall('s1', 'a1', 'tool2', {});
+      const second = await logger.logToolCall('s1', 'a1', 'tool2', {});
+      const first = logger.getPosition().chain;
 
-      const archivePath = await logger.rotateLog();
+      expect(logger.endChain()).toBe(first);
+      expect(logger.endChain()).toBeNull();
+      // Nothing is written by ending a chain.
+      expect(chainFilesOf(testDir)).toHaveLength(1);
 
-      expect(fs.existsSync(archivePath)).toBe(true);
-      expect(archivePath).toContain('archive');
-
-      // Current log should be reset
-      const stats = logger.getStats();
-      expect(stats.entryCount).toBe(0);
+      const third = await logger.logToolCall('s1', 'a1', 'tool3', {});
+      expect(third!.seq).toBe(1);
+      expect(third!.chain!.id).toBe(logger.getPosition().chain);
+      expect(third!.chain!.seals).toEqual({ [first!]: { seq: 2, hash: second!.hash } });
+      expect(chainFilesOf(testDir)).toHaveLength(2);
+      expect(logger.getStats().entryCount).toBe(3);
+      expect(await logger.verifyChain()).toMatchObject({ valid: true, entries: 3, missing: [] });
     });
   });
 
-  describe('auto-rotation by size (v0.11.5)', () => {
-    it('auto-rotates when current.jsonl crosses maxLogSizeBytes', async () => {
+  describe('a full file ends its chain', () => {
+    it('begins another chain when the file reaches maxLogSizeBytes', async () => {
       const rotateDir = path.join(os.tmpdir(), `aquaman-rotate-${Date.now()}`);
-      fs.mkdirSync(rotateDir, { recursive: true });
+      try {
+        // Every entry is longer than 200 bytes, so each fills its file.
+        const rotateLogger = createAuditLogger({
+          logDir: rotateDir,
+          enabled: true,
+          maxLogSizeBytes: 200,
+          maxArchives: 0,
+        });
+        for (let i = 0; i < 5; i++) {
+          await rotateLogger.logToolCall(`s${i}`, `a${i}`, 'tool', { param: 'value' });
+        }
 
-      // 200-byte threshold ensures a couple of entries crosses it
-      const rotateLogger = createAuditLogger({
-        logDir: rotateDir,
-        enabled: true,
-        maxLogSizeBytes: 200,
-        maxArchives: 10,
-      });
-      await rotateLogger.initialize();
-
-      // Write enough entries to exceed 200 bytes
-      for (let i = 0; i < 5; i++) {
-        await rotateLogger.logToolCall(`s${i}`, `a${i}`, 'tool', { param: 'value' });
+        const files = chainFilesOf(rotateDir);
+        expect(files).toHaveLength(5);
+        for (const file of files) expect(entriesOfFile(file).map((e) => e.seq)).toEqual([1]);
+        expect(fs.existsSync(path.join(rotateDir, 'archive'))).toBe(false);
+        expect(await rotateLogger.verifyChain()).toMatchObject({ valid: true, entries: 5, missing: [] });
+      } finally {
+        fs.rmSync(rotateDir, { recursive: true, force: true });
       }
-
-      const archiveDir = path.join(rotateDir, 'archive');
-      const archives = fs.readdirSync(archiveDir).filter((n) => n.endsWith('.jsonl'));
-      expect(archives.length).toBeGreaterThanOrEqual(1);
-
-      fs.rmSync(rotateDir, { recursive: true });
     });
 
-    it('does NOT auto-rotate when maxLogSizeBytes is 0', async () => {
+    it('never ends a chain for its size when maxLogSizeBytes is 0', async () => {
       const noRotateDir = path.join(os.tmpdir(), `aquaman-norotate-${Date.now()}`);
-      fs.mkdirSync(noRotateDir, { recursive: true });
-
-      const noRotateLogger = createAuditLogger({
-        logDir: noRotateDir,
-        enabled: true,
-        maxLogSizeBytes: 0,
-      });
-      await noRotateLogger.initialize();
-
-      for (let i = 0; i < 20; i++) {
-        await noRotateLogger.logToolCall(`s${i}`, `a${i}`, 'tool', { p: 'v' });
+      try {
+        const noRotateLogger = createAuditLogger({
+          logDir: noRotateDir,
+          enabled: true,
+          maxLogSizeBytes: 0,
+        });
+        for (let i = 0; i < 20; i++) {
+          await noRotateLogger.logToolCall(`s${i}`, `a${i}`, 'tool', { p: 'v' });
+        }
+        const files = chainFilesOf(noRotateDir);
+        expect(files).toHaveLength(1);
+        expect(entriesOfFile(files[0])).toHaveLength(20);
+      } finally {
+        fs.rmSync(noRotateDir, { recursive: true, force: true });
       }
-
-      const archiveDir = path.join(noRotateDir, 'archive');
-      const archives = fs.existsSync(archiveDir)
-        ? fs.readdirSync(archiveDir).filter((n) => n.endsWith('.jsonl'))
-        : [];
-      expect(archives.length).toBe(0);
-
-      fs.rmSync(noRotateDir, { recursive: true });
     });
 
-    it('prunes old archives beyond maxArchives', async () => {
+    it('deletes the oldest chains past maxLogSizeBytes * (maxArchives + 1), and what is left verifies', async () => {
       const pruneDir = path.join(os.tmpdir(), `aquaman-prune-${Date.now()}`);
-      fs.mkdirSync(pruneDir, { recursive: true });
+      try {
+        const maxLogSizeBytes = 2000;
+        const pruneLogger = createAuditLogger({ logDir: pruneDir, enabled: true, maxLogSizeBytes, maxArchives: 3 });
+        const written: string[] = [];
+        for (let i = 0; i < 120; i++) {
+          const entry = await pruneLogger.logToolCall(`s${i}`, `a${i}`, 'tool', { p: 'v'.repeat(20) });
+          written.push(entry!.id);
+        }
 
-      const pruneLogger = createAuditLogger({
-        logDir: pruneDir,
-        enabled: true,
-        maxLogSizeBytes: 100, // small threshold to force frequent rotation
-        maxArchives: 3,
-      });
-      await pruneLogger.initialize();
+        const files = chainFilesOf(pruneDir);
+        const sizes = files.map((file) => fs.statSync(file).size);
+        const total = sizes.reduce((n, size) => n + size, 0);
+        // The budget is checked when a chain begins, so the newest chain may have grown since.
+        expect(total - sizes[sizes.length - 1]).toBeLessThanOrEqual(maxLogSizeBytes * 4);
+        expect(pruneLogger.ownChains().length).toBeGreaterThan(files.length);
 
-      // Write enough entries to trigger many rotations
-      for (let i = 0; i < 30; i++) {
-        await pruneLogger.logToolCall(`s${i}`, `a${i}`, 'tool', { p: 'v'.repeat(20) });
-        // Tiny pause so archive filenames (timestamp-based) differ
-        await new Promise((r) => setTimeout(r, 5));
+        // What is kept is the end of what was written, with nothing left out in between.
+        const kept = (await pruneLogger.getEntries()).map((e) => e.id);
+        expect(kept.length).toBeGreaterThan(0);
+        expect(kept).toEqual(written.slice(-kept.length));
+        const result = await pruneLogger.verifyChain();
+        expect(result.valid).toBe(true);
+        expect(result.missing.length).toBeGreaterThan(0);
+      } finally {
+        fs.rmSync(pruneDir, { recursive: true, force: true });
       }
-
-      const archiveDir = path.join(pruneDir, 'archive');
-      const archives = fs.readdirSync(archiveDir).filter((n) => n.endsWith('.jsonl'));
-      expect(archives.length).toBeLessThanOrEqual(3);
-
-      fs.rmSync(pruneDir, { recursive: true });
     });
   });
 

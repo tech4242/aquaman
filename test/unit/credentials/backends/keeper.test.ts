@@ -40,15 +40,15 @@ describe('KeeperStore', () => {
     }));
     fs.chmodSync(FAKE, 0o755);
     saved = {
-      FAKE_KEEPER_STATE: process.env['FAKE_KEEPER_STATE'],
-      FAKE_KEEPER_ARGV_LOG: process.env['FAKE_KEEPER_ARGV_LOG'],
-      FAKE_KEEPER_LEAK_LOG: process.env['FAKE_KEEPER_LEAK_LOG'],
-      FAKE_KEEPER_LOGGED_OUT: process.env['FAKE_KEEPER_LOGGED_OUT'],
+      KEEPER_FAKE_STATE: process.env['KEEPER_FAKE_STATE'],
+      KEEPER_FAKE_ARGV_LOG: process.env['KEEPER_FAKE_ARGV_LOG'],
+      KEEPER_FAKE_LEAK_LOG: process.env['KEEPER_FAKE_LEAK_LOG'],
+      KEEPER_FAKE_LOGGED_OUT: process.env['KEEPER_FAKE_LOGGED_OUT'],
     };
-    process.env['FAKE_KEEPER_STATE'] = state;
-    process.env['FAKE_KEEPER_ARGV_LOG'] = argvLog;
-    process.env['FAKE_KEEPER_LEAK_LOG'] = leakLog;
-    delete process.env['FAKE_KEEPER_LOGGED_OUT'];
+    process.env['KEEPER_FAKE_STATE'] = state;
+    process.env['KEEPER_FAKE_ARGV_LOG'] = argvLog;
+    process.env['KEEPER_FAKE_LEAK_LOG'] = leakLog;
+    delete process.env['KEEPER_FAKE_LOGGED_OUT'];
   });
 
   afterEach(() => {
@@ -64,6 +64,60 @@ describe('KeeperStore', () => {
   it('requires a well-formed folder UID', () => {
     expect(() => new KeeperStore({ folderUid: '', command: FAKE })).toThrow(/folder/);
     expect(() => new KeeperStore({ folderUid: 'abc; rm -rf /', command: FAKE })).toThrow(/folder/);
+  });
+
+  describe('a UID that begins with a dash (URL-safe base64: one in 64 does)', () => {
+    const DASHED = '-ashedRecordUid0000000';
+    const DASHED_FOLDER = '-ashedFolderUid0000000';
+    const seed = (records: Record<string, unknown>, folders: Record<string, unknown> = { [FOLDER]: {} }) =>
+      fs.writeFileSync(state, JSON.stringify({ folders, records }));
+    const argv = () => fs.readFileSync(argvLog, 'utf-8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+
+    it('is read, with the flags first and the UID after "--"', async () => {
+      seed({ [DASHED]: { title: keeperTitle('github', 'token'), password: 'ghp_dashed', folder: FOLDER } });
+      expect(await store().get('github', 'token')).toBe('ghp_dashed');
+      expect(argv().pop()).toEqual(['--batch-mode', 'get', '--format', 'password', '--', DASHED]);
+    });
+
+    it('is updated and deleted', async () => {
+      seed({ [DASHED]: { title: keeperTitle('github', 'token'), password: 'old', folder: FOLDER } });
+      const s = store();
+      await s.set('github', 'token', 'ghp_new_value');
+      expect(await s.get('github', 'token')).toBe('ghp_new_value');
+      expect(await s.delete('github', 'token')).toBe(true);
+      expect(argv().pop()).toEqual(['--batch-mode', 'rm', '-f', '--', DASHED]);
+      expect(await s.exists('github', 'token')).toBe(false);
+    });
+
+    it('works as the folder UID', async () => {
+      seed({}, { [DASHED_FOLDER]: {} });
+      const s = new KeeperStore({ folderUid: DASHED_FOLDER, command: FAKE });
+      await s.set('github', 'token', 'ghp_in_dashed_folder');
+      expect(await s.get('github', 'token')).toBe('ghp_in_dashed_folder');
+      expect(argv()[0]).toEqual(['--batch-mode', 'get', '--format', 'json', '--', DASHED_FOLDER]);
+    });
+
+    it('an ordinary UID keeps its place before the flags', async () => {
+      seed({ rec0000000000000000001: { title: keeperTitle('github', 'token'), password: 'plain', folder: FOLDER } });
+      await store().get('github', 'token');
+      expect(argv().pop()).toEqual(['--batch-mode', 'get', 'rec0000000000000000001', '--format', 'password']);
+    });
+  });
+
+  it.each([
+    ['an option', '--format=detail'],
+    ['two words', 'rec000000000000 --unmask'],
+    ['a second command', 'rec0000000000000000001;q'],
+    ['a variable Commander would expand', '${KEEPER_PASSWORD}xxxxxx'],
+    ['too short', 'abc'],
+  ])('refuses a record UID from Keeper that is not a UID (%s) and starts nothing with it', async (_name, uid) => {
+    fs.writeFileSync(state, JSON.stringify({ folders: { [FOLDER]: {} }, records: { [uid]: { title: keeperTitle('github', 'token'), password: 'x', folder: FOLDER } } }));
+    const s = store();
+    await expect(s.get('github', 'token')).rejects.toThrow(/not a UID/);
+    await expect(s.set('github', 'token', 'v')).rejects.toThrow(/not a UID/);
+    await expect(s.delete('github', 'token')).rejects.toThrow(/not a UID/);
+    const calls = fs.readFileSync(argvLog, 'utf-8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+    for (const call of calls) expect(call).toEqual(['--batch-mode', 'get', FOLDER, '--format', 'json']);
   });
 
   it('round-trips set, get, list, exists and delete inside the folder', async () => {
@@ -109,7 +163,7 @@ describe('KeeperStore', () => {
   });
 
   it('with a lapsed login, fails before any secret is piped to stdin', async () => {
-    process.env['FAKE_KEEPER_LOGGED_OUT'] = '1';
+    process.env['KEEPER_FAKE_LOGGED_OUT'] = '1';
     await expect(store().set('github', 'token', 'ghp_must_not_leak')).rejects.toThrow(/persistent-login/);
     expect(fs.existsSync(leakLog)).toBe(false);
   });

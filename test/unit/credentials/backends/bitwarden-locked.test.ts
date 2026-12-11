@@ -289,10 +289,9 @@ describe('through the wrappers a daemon uses', () => {
     await store.adoptSession!(SESSION);
     expect(await store.get('github', 'token')).toBe('ghp_fake_value');
     bw.lock();
-    // A cached value is still served until something reaches the vault.
-    expect(await store.get('github', 'token')).toBe('ghp_fake_value');
-    await lockedError(() => store.get('github', 'other'));
+    // A cached value is not served once the session has ended, whichever reference is asked for first.
     await lockedError(() => store.get('github', 'token'));
+    await lockedError(() => store.get('github', 'other'));
 
     bw.state.sessions.add(OTHER);
     await store.adoptSession!(OTHER);

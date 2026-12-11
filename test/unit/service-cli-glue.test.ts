@@ -38,7 +38,7 @@ describe('service CLI glue', () => {
     vi.stubEnv('AQUAMAN_BACKEND', 'vault');
     posts = [];
     removed = 0;
-    reply = { status: 200, json: { status: 'approved' } };
+    reply = { status: 200, json: { status: 'approved', unit: { node: '/daemon/bin/node', cli: '/daemon/aquaman/cli/index.js' } } };
     helpers = {
       cliPath: '/opt/aquaman/dist/cli/index.js',
       proxyPost: async (socketPath, urlPath, body, timeoutMs) => { posts.push({ socketPath, urlPath, body, timeoutMs }); return reply; },
@@ -120,13 +120,18 @@ describe('service CLI glue', () => {
 
   it('without a terminal, the yes comes from the daemon: asked over the socket, with the wait and a margin', async () => {
     const deps = buildDeps(helpers, 'terminal-or-dialog', 45);
-    expect(await deps.consent()).toEqual({ outcome: 'approved' });
+    // The program the daemon's dialog named comes back with the yes; the unit is written from it.
+    expect(await deps.consent()).toEqual({ outcome: 'approved', unit: { nodePath: '/daemon/bin/node', cliPath: '/daemon/aquaman/cli/index.js' } });
     expect(posts).toEqual([{ socketPath: path.join(configDir, 'proxy.sock'), urlPath: '/_service/consent', body: { timeout_seconds: 45 }, timeoutMs: 75_000 }]);
   });
 
   it.each([
     ['a no', { status: 200, json: { status: 'declined', reason: 'the person at the dialog said no' } }, { outcome: 'declined', reason: 'the person at the dialog said no' }],
     ['nobody to ask', { status: 200, json: { status: 'pending', reason: 'nobody answered the dialog', fix: 'ignored' } }, { outcome: 'pending', reason: 'nobody answered the dialog' }],
+    ['a yes with a config directory', { status: 200, json: { status: 'approved', unit: { node: '/n', cli: '/c', config_dir: '/srv/aquaman' } } }, { outcome: 'approved', unit: { nodePath: '/n', cliPath: '/c', configDirEnv: '/srv/aquaman' } }],
+    ['a yes that does not say which program the dialog named', { status: 200, json: { status: 'approved' } }, { outcome: 'error', error: expect.stringContaining('without saying which program'), code: 'consent_without_unit', fix: expect.stringContaining('aquaman stop') }],
+    ['a yes that names a relative program', { status: 200, json: { status: 'approved', unit: { node: 'node', cli: '/c' } } }, { outcome: 'error', error: expect.stringContaining('without saying which program'), code: 'consent_without_unit', fix: expect.any(String) }],
+    ['a yes whose program is not text', { status: 200, json: { status: 'approved', unit: { node: ['/n'], cli: '/c' } } }, { outcome: 'error', error: expect.any(String), code: 'consent_without_unit', fix: expect.any(String) }],
     ['a reply that is neither', { status: 200, json: { status: 'installed' } }, { outcome: 'pending', reason: 'no answer' }],
     ['a reply with no status', { status: 200, json: {} }, { outcome: 'pending', reason: 'no answer' }],
     ['a refusal from the proxy', { status: 404, json: { error: 'Approval dialogs are disabled on this proxy', code: 'broker_disabled', fix: 'run it in a terminal' } }, { outcome: 'error', error: 'Approval dialogs are disabled on this proxy', code: 'broker_disabled', fix: 'run it in a terminal' }],

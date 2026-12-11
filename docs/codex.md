@@ -27,9 +27,6 @@ enabled = true
 unix_sockets = { "/Users/you/.aquaman/proxy.sock" = "allow" }
 ```
 
-
-On Codex 0.169 and 0.172 `enabled = true` gives sandboxed commands outbound network access and every Unix socket, not only this one. Check that against your own policy.
-
 ## With the hooks, so commands need no prefix
 
 `aquaman init --agent codex` also writes hooks to `~/.codex/hooks.json` (user level; they act only in directories registered with aquaman). Start `codex` and approve the aquaman hooks in the startup hook review: Codex skips new hooks until you do. Every shell command in the project is then wrapped for you.

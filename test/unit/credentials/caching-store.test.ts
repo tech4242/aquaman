@@ -92,6 +92,24 @@ describe('CachingStore', () => {
       expect(inner.gets).toBe(2);
     });
 
+    it('a read that was under way when the cache was dropped is answered and not kept: what it holds may be from before', async () => {
+      // The backend answers with the old value after another process has written a new one.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const slow = {
+        get: async (service: string, key: string) => { const v = await memory.get(service, key); await held; return v; },
+      } as unknown as CredentialStore;
+      const cached = new CachingStore(slow, TTL);
+      const reading = cached.get('anthropic', 'api_key');
+      await Promise.resolve();
+      await memory.set('anthropic', 'api_key', 'sk-ant-after-the-drop');
+      cached.flush();
+      release();
+      expect(await reading).toBe('sk-ant-original');
+      (slow as { get: unknown }).get = (service: string, key: string) => memory.get(service, key);
+      expect(await cached.get('anthropic', 'api_key')).toBe('sk-ant-after-the-drop');
+    });
+
     it('caches an empty-string value (falsy but valid)', async () => {
       await memory.set('svc', 'empty', '');
       expect(await store.get('svc', 'empty')).toBe('');

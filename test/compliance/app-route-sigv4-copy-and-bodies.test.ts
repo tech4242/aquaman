@@ -142,11 +142,58 @@ describe('AWS path: copy sources, header white space, held bodies', () => {
       expect(aws.last()!.signedHeaders).toContain('x-amz-copy-source');
     });
 
-    it.fails('limit: a multi-object delete (POST /bucket?delete) names its keys in the body, which a DELETE rule on the bucket does not see', async () => {
-      await start({ aws: { defaultAction: 'allow', rules: [{ method: 'DELETE', path: '/protected-bucket/**', action: 'deny' }] } });
+    // A multi-object delete names the objects in its body. Each is put to
+    // policy as the DELETE it is; a document this reader is not sure of is refused.
+    const KEEP = { aws: { defaultAction: 'allow' as const, rules: [{ method: 'DELETE', path: '/protected-bucket/keep/**', action: 'deny' as const }] } };
+    const doc = (inner: string) => `<?xml version="1.0" encoding="UTF-8"?><Delete xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${inner}</Delete>`;
+    it.each([
+      ['a key the rule protects', 403, doc('<Object><Key>keep/secret.txt</Key></Object>')],
+      ['a protected key after an unprotected one', 403, doc('<Object><Key>tmp/a</Key></Object><Object><Key>keep/secret.txt</Key></Object>')],
+      ['a protected key in another letter case', 403, doc('<Object><Key>KEEP/secret.txt</Key></Object>')],
+      ['a protected key written with a numeric character reference', 403, doc('<Object><Key>k&#101;ep/secret.txt</Key></Object>')],
+      ['a protected key written with a hexadecimal character reference', 403, doc('<Object><Key>keep&#x2F;secret.txt</Key></Object>')],
+      ['a protected key with a version id beside it', 403, doc('<Object><Key>keep/secret.txt</Key><VersionId>3</VersionId></Object>')],
+      ['a key in a CDATA section', 403, doc('<Object><Key><![CDATA[keep/secret.txt]]></Key></Object>')],
+      ['a key split by a comment', 403, doc('<Object><Key>ke<!-- -->ep/secret.txt</Key></Object>')],
+      ['a document with a DOCTYPE and an entity of its own', 403, '<!DOCTYPE d [<!ENTITY k "keep">]><Delete><Object><Key>&k;/secret.txt</Key></Object></Delete>'],
+      ['prefixed elements', 403, '<s:Delete xmlns:s="http://s3.amazonaws.com/doc/2006-03-01/"><s:Object><s:Key>keep/secret.txt</s:Key></s:Object></s:Delete>'],
+      ['a Key element with a child element', 403, doc('<Object><Key><x/>keep/secret.txt</Key></Object>')],
+      ['an entity this reader does not know', 403, doc('<Object><Key>keep&sol;secret.txt</Key></Object>')],
+      ['only keys no rule protects', 200, doc('<Object><Key>tmp/a</Key></Object><Object><Key>keepsake/b &amp; c</Key></Object>')],
+    ] as Array<[string, number, string]>)('a multi-object delete with %s: %i', async (_name, status, body) => {
+      await start(KEEP);
       const token = await routeToken();
-      const res = await send(address(), { method: 'POST', path: '/aws/protected-bucket?delete', headers: { Authorization: sigv4(token) }, body: '<Delete><Object><Key>secret.txt</Key></Object></Delete>' });
+      const before = aws.requests.length;
+      const res = await send(address(), { method: 'POST', path: '/aws/protected-bucket?delete', headers: { Authorization: sigv4(token) }, body });
+      expect(res.status).toBe(status);
+      expect(aws.requests.length).toBe(before + (status === 200 ? 1 : 0));
+    });
+
+    it('a multi-object delete whose body the proxy does not read (an unsigned payload) is refused for a service that has rules', async () => {
+      await start(KEEP);
+      const token = await routeToken();
+      const res = await send(address(), { method: 'POST', path: '/aws/protected-bucket?delete', headers: { Authorization: sigv4(token), 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' }, body: doc('<Object><Key>tmp/a</Key></Object>') });
       expect(res.status).toBe(403);
+      expect(aws.requests.length).toBe(0);
+    });
+  });
+
+  describe('a method named in the body of an AWS request, for a policy that says the upstream takes one from there', () => {
+    const KEEP: PolicyConfig = { aws: { defaultAction: 'allow', methodInBody: true, rules: [{ method: 'DELETE', path: '/protected-bucket/keep/**', action: 'deny' }] } };
+    it.each([
+      ['a JSON key the rule denies', 403, { 'Content-Type': 'application/json' }, '{"_method":"DELETE"}'],
+      ['a form field the rule denies', 403, { 'Content-Type': 'application/x-www-form-urlencoded' }, 'a=1&_method=DELETE'],
+      ['a form field in a body sent with an unsigned payload', 403, { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' }, 'a=1&_method=DELETE'],
+      ['a compressed form body, which the proxy does not read', 403, { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Encoding': 'gzip' }, 'Action=x'],
+      ['a JSON key naming a method no rule denies', 200, { 'Content-Type': 'application/json' }, '{"_method":"PUT"}'],
+      ['a JSON body that names nothing', 200, { 'Content-Type': 'application/json' }, '{"a":{"_method":"DELETE"}}'],
+    ] as Array<[string, number, Record<string, string>, string]>)('%s: %i', async (_name, status, headers, body) => {
+      await start(KEEP);
+      const token = await routeToken();
+      const before = aws.requests.length;
+      const res = await send(address(), { method: 'POST', path: '/aws/protected-bucket/keep/x', headers: { Authorization: sigv4(token), ...headers }, body });
+      expect(res.status).toBe(status);
+      expect(aws.requests.length).toBe(before + (status === 200 ? 1 : 0));
     });
   });
 

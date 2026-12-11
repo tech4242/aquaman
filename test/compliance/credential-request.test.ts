@@ -9,7 +9,7 @@
  * enforcement), IA-5 (authenticator management), AU-2 (audit events).
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as net from 'node:net';
 import {
   createCredentialProxy,
@@ -99,6 +99,29 @@ describe('credential requests', () => {
 
   const request = (body: Record<string, unknown>) =>
     udsFetch(socketPath, '/broker/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+  it('the vault is not asked about a reference more often than a dialog can be shown: eighty requests after a no, six looks', async () => {
+    await start({ value: { outcome: 'declined' } });
+    const exists = vi.spyOn(store, 'exists');
+    const get = vi.spyOn(store, 'get');
+    for (let i = 0; i < 40; i++) await request({ service: 'github', key: 'token' });
+    for (let i = 0; i < 40; i++) await request({ service: 'github', key: `k${i}` });
+    // One look per dialog that was shown, and the window allows six.
+    expect(asked).toHaveLength(6);
+    expect(exists.mock.calls.length + get.mock.calls.length).toBe(6);
+  });
+
+  it('requests that arrive together are not each looked up: one is looked at and the rest are told to wait', async () => {
+    let release: (r: PromptResult) => void = () => {};
+    await start({ value: () => new Promise<PromptResult>((resolve) => { release = resolve; }) });
+    const exists = vi.spyOn(store, 'exists');
+    const all = Array.from({ length: 20 }, (_, i) => request({ service: 'github', key: `p${i}` }));
+    const rest = await Promise.all(all.slice(1).map((r) => r.then((x) => JSON.parse(x.body).status)));
+    release({ outcome: 'declined' });
+    await all[0];
+    expect(rest.every((status) => status === 'pending')).toBe(true);
+    expect(exists.mock.calls.length).toBe(1);
+  });
 
   it('stores what the human types, declares the ref, and returns no value', async () => {
     await start();
@@ -226,7 +249,7 @@ describe('credential requests', () => {
         null,
       ]);
       expect(res.status).toBe(200);
-      expect(JSON.parse(res.body)).toEqual({ available: [true, false, false, false, false] });
+      expect(JSON.parse(res.body)).toEqual({ available: [true, false, false, false, false], unapproved: [] });
       expect(res.body).not.toContain(SECRET);
       expect(asked).toEqual([]);
     });

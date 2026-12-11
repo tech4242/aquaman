@@ -849,9 +849,9 @@ describe('BitwardenStore', () => {
     });
 
     it('returns true when vault is unlocked', async () => {
-      mockSpawnSync.mockReturnValue(
-        mockSpawnResult(0, JSON.stringify({ status: 'unlocked' }))
-      );
+      mockSpawnSync.mockImplementation((command) => command === 'which'
+        ? mockSpawnResult(0, '/usr/local/bin/bw\n')
+        : mockSpawnResult(0, JSON.stringify({ status: 'unlocked' })));
 
       const { BitwardenStore } = await import(
         '../../../../packages/proxy/src/core/credentials/backends/bitwarden.js'
@@ -863,6 +863,9 @@ describe('BitwardenStore', () => {
       process.env['BW_SESSION'] = 'valid-session';
 
       mockSpawnSync.mockImplementation((command, args) => {
+        // The tool is started by the path `which` gave, never by its bare name.
+        if (command === 'which') return mockSpawnResult(0, '/usr/local/bin/bw\n');
+        if (command !== '/usr/local/bin/bw') return mockSpawnResult(127, '', 'started by name');
         if (args?.[0] === 'status') {
           return mockSpawnResult(0, JSON.stringify({ status: 'locked' }));
         }

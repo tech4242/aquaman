@@ -186,18 +186,18 @@ Example:
       // Whatever answered on the socket, a person at this machine can be shown a dialog.
       const session = desktopSession();
       if (session) {
-        const instead = dialogInsteadOfTerminal(session, json.reason);
+        const instead = dialogInsteadOfTerminal(session, json.reason, json.fix);
         fail(`Not linked: ${instead.reason}.`, instead.fix);
       }
 
       // No dialog can be shown on this machine, so the question is put here.
       if (!process.stdin.isTTY || !process.stdout.isTTY) {
         fail(
-          `No dialog can be shown on this machine (${json.reason}), and this command is not at a terminal, so nobody can be asked.`,
+          `No dialog can be shown on this machine (${String(json.reason).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 300)}), and this command is not at a terminal, so nobody can be asked.`,
           `Run it yourself in a terminal: aquaman credentials link ${target.name} ${shellQuote(locator)}`,
         );
       }
-      console.error(`No dialog can be shown on this machine (${json.reason}).`);
+      console.error(`No dialog can be shown on this machine (${String(json.reason).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 300)}).`);
       console.error(`This makes aquaman read ${locator} from your vault whenever ${target.name} is used. aquaman does not change or delete the item.`);
       if (!(await askYes('Type yes to link it: '))) {
         console.error('Not linked.');

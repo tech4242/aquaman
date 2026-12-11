@@ -36,6 +36,7 @@ export const ENDPOINTS = [
   'broker.route',
   'broker.request',
   'service.consent',
+  'services.approve',
   'vault.unlock',
   'vault.lock',
   'cache.drop',
@@ -55,6 +56,7 @@ const ALLOWED: Record<Endpoint, readonly CallerKind[]> = {
   'broker.route': ['operator'],
   'broker.request': ['operator'],
   'service.consent': ['operator'],
+  'services.approve': ['operator'],
   'vault.unlock': ['operator'],
   'vault.lock': ['operator'],
   // Makes every next use read the vault again, which on some vaults asks a person.
@@ -78,7 +80,7 @@ export function callerLabel(caller: Caller): string {
 }
 
 /** The endpoint a request addresses. Anything that is not a named endpoint is a request to forward. */
-export function endpointFor(url: string, method: string | undefined, paths: { consent: string; unlock: string; lock: string }): Endpoint {
+export function endpointFor(url: string, method: string | undefined, paths: { consent: string; approve: string; unlock: string; lock: string }): Endpoint {
   const bare = url.length > 1 && url.endsWith('/') ? url.slice(0, -1) : url;
   if (bare === '/_health') return 'health';
   if (bare === '/_hostmap') return 'hostmap';
@@ -88,6 +90,7 @@ export function endpointFor(url: string, method: string | undefined, paths: { co
     if (bare === '/broker/route') return 'broker.route';
     if (bare === '/broker/request') return 'broker.request';
     if (bare === paths.consent) return 'service.consent';
+    if (bare === paths.approve) return 'services.approve';
     if (bare === paths.unlock) return 'vault.unlock';
     if (bare === paths.lock) return 'vault.lock';
     if (bare === CACHE_DROP_PATH) return 'cache.drop';

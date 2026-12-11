@@ -12,6 +12,8 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { createSandbox, baseConfig, runCli, addCredential, type Sandbox } from '../helpers/cov-cli-hosts.js';
+import { AuditLogger } from 'aquaman-core';
+import { chainFilesOf } from '../helpers/audit-log.js';
 
 const T = 120_000;
 const VERSION: string = JSON.parse(fs.readFileSync(path.resolve('packages/proxy/package.json'), 'utf-8')).version;
@@ -166,23 +168,50 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       expect(r.stdout).not.toContain('✗ Audit');
     }, T);
 
-    it('counts the entries of an existing log', async () => {
+    it('says so when nothing was logged yet', async () => {
       sb.writeConfig(baseConfig(sb));
       withAudit();
-      fs.writeFileSync(path.join(sb.configDir, 'audit', 'current.jsonl'), '{"a":1}\n{"a":2}\n{"a":3}\n');
       const r = await doctor();
-      expect(r.stdout).toContain('✓ Audit log writable (3 entries)');
+      expect(r.stdout).toContain('✓ Audit directory writable (no entries yet)');
     }, T);
 
-    it('fails on a log it cannot write to', async () => {
+    it('counts the chains of an existing log and their bytes, the log of an earlier version as one more', async () => {
       sb.writeConfig(baseConfig(sb));
       withAudit();
-      const log = path.join(sb.configDir, 'audit', 'current.jsonl');
-      fs.writeFileSync(log, '{"a":1}\n', { mode: 0o400 });
+      const dir = path.join(sb.configDir, 'audit');
+      const access = { service: 'github', operation: 'use' as const, success: true };
+      for (let i = 0; i < 2; i++) {
+        const logger = new AuditLogger({ logDir: dir });
+        await logger.logCredentialAccess('s', 'a', access);
+        await logger.logCredentialAccess('s', 'a', access);
+        logger.close();
+      }
+      const bytes = () => chainFilesOf(dir).reduce((n, file) => n + fs.statSync(file).size, 0);
+      expect(chainFilesOf(dir)).toHaveLength(2);
       const r = await doctor();
-      expect(r.code).toBe(1);
-      expect(r.stdout).toContain(`✗ Audit log not writable (${log})`);
-      expect(r.stdout).toContain('→ Check file permissions on ~/.aquaman/audit/');
+      expect(r.stdout).toContain(`✓ Audit directory writable (2 chains, ${bytes()} bytes)`);
+
+      const old = '{"a":1}\n{"a":2}\n{"a":3}\n';
+      fs.writeFileSync(path.join(dir, 'current.jsonl'), old);
+      const withOld = await doctor();
+      expect(withOld.stdout).toContain(`✓ Audit directory writable (3 chains, ${bytes() + old.length} bytes)`);
+      // Looking is all it did.
+      expect(chainFilesOf(dir)).toHaveLength(2);
+    }, T);
+
+    it('fails on a directory it cannot write to: a process makes a file of its own there', async () => {
+      sb.writeConfig(baseConfig(sb));
+      withAudit();
+      const dir = path.join(sb.configDir, 'audit');
+      fs.chmodSync(dir, 0o500);
+      try {
+        const r = await doctor();
+        expect(r.code).toBe(1);
+        expect(r.stdout).toContain(`✗ Audit directory not writable (${dir})`);
+        expect(r.stdout).toContain('→ Check file permissions on ~/.aquaman/audit/');
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
     }, T);
   });
 

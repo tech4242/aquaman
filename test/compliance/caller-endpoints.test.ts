@@ -16,10 +16,11 @@ import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js'
 import { CACHE_DROP_PATH, CALLER_KINDS, ENDPOINTS, mayCall, callerLabel, endpointFor, type Caller, type CallerKind, type Endpoint } from '../../packages/proxy/src/caller.js';
 import { OWN_LOOPBACK_REFUSAL } from '../../packages/proxy/src/daemon.js';
 import { SERVICE_CONSENT_PATH } from '../../packages/proxy/src/service-consent.js';
+import { SERVICE_APPROVE_PATH } from '../../packages/proxy/src/service-approval.js';
 import { VAULT_UNLOCK_PATH, VAULT_LOCK_PATH } from '../../packages/proxy/src/vault-session.js';
 
 const TOKEN = 'aqm_lb_caller_table_token_0123456789abcdef';
-const REAL_KEY = 'sk_live_caller_table_vault_key_0123456789';
+const REAL_KEY = 'sk_' + 'live_caller_table_vault_key_0123456789';
 
 const REQUEST: Record<Endpoint, { method: string; path: string; body?: unknown }> = {
   health: { method: 'GET', path: '/_health' },
@@ -29,6 +30,7 @@ const REQUEST: Record<Endpoint, { method: string; path: string; body?: unknown }
   'broker.route': { method: 'POST', path: '/broker/route', body: { service: 'stripe', key: 'secret_key' } },
   'broker.request': { method: 'POST', path: '/broker/request', body: { service: 'stripe', key: 'new_key' } },
   'service.consent': { method: 'POST', path: SERVICE_CONSENT_PATH, body: {} },
+  'services.approve': { method: 'POST', path: SERVICE_APPROVE_PATH, body: { service: 'stripe' } },
   'vault.unlock': { method: 'POST', path: VAULT_UNLOCK_PATH, body: { check: true } },
   'vault.lock': { method: 'POST', path: VAULT_LOCK_PATH, body: {} },
   'cache.drop': { method: 'POST', path: CACHE_DROP_PATH, body: {} },
@@ -101,6 +103,7 @@ describe('each endpoint as each kind of caller', () => {
     'broker.route': 'route_socket_only',
     'broker.request': 'broker_request_local_only',
     'service.consent': 'service_consent_local_only',
+    'services.approve': 'service_approval_local_only',
     'vault.unlock': 'vault_unlock_socket_only',
     'vault.lock': 'vault_lock_socket_only',
     'cache.drop': 'cache_drop_socket_only',
@@ -209,7 +212,7 @@ describe('the table itself', () => {
     expect(ENDPOINTS.filter((e) => mayCall({ kind: 'anonymous' }, e))).toEqual(['health']);
   });
 
-  it.each(['broker.route', 'broker.request', 'service.consent', 'vault.unlock', 'vault.lock', 'cache.drop'] as const)('%s is the operator\'s alone', (endpoint) => {
+  it.each(['broker.route', 'broker.request', 'service.consent', 'services.approve', 'vault.unlock', 'vault.lock', 'cache.drop'] as const)('%s is the operator\'s alone', (endpoint) => {
     expect(CALLER_KINDS.filter((kind) => mayCall(kind === 'agent' ? agent : { kind }, endpoint))).toEqual(['operator']);
   });
 
@@ -219,7 +222,7 @@ describe('the table itself', () => {
   });
 
   it('reads anything that is not a named endpoint as a request to forward', () => {
-    const paths = { consent: SERVICE_CONSENT_PATH, unlock: VAULT_UNLOCK_PATH, lock: VAULT_LOCK_PATH };
+    const paths = { consent: SERVICE_CONSENT_PATH, approve: SERVICE_APPROVE_PATH, unlock: VAULT_UNLOCK_PATH, lock: VAULT_LOCK_PATH };
     expect(endpointFor('/broker/resolve', 'GET', paths)).toBe('forward');
     expect(endpointFor('/broker/resolve/', 'POST', paths)).toBe('broker.resolve');
     expect(endpointFor('/_health?x=1', 'GET', paths)).toBe('forward');

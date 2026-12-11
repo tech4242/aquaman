@@ -225,7 +225,7 @@ describe('aquaman setup: the vault wizard without a terminal (cli-hosts coverage
     const state = path.join(sb.root, 'keeper-state.json');
     fs.writeFileSync(state, JSON.stringify({ folders: { WizardFolder0000000000: {} }, records: {} }));
     const r = await runCli(sb, ['setup', '--non-interactive', '--backend', 'keeper'], {
-      env: { AQUAMAN_KEEPER_FOLDER_UID: 'WizardFolder0000000000', FAKE_KEEPER_STATE: state },
+      env: { AQUAMAN_KEEPER_FOLDER_UID: 'WizardFolder0000000000', KEEPER_FAKE_STATE: state },
     });
     expect(r.code).toBe(0);
     const cfg = parseYaml(fs.readFileSync(configPath(), 'utf-8'));

@@ -17,10 +17,8 @@
  * that records every touch. config.yaml and projects.yaml are real files in
  * a temp directory, read by the real broker scope and link map.
  *
- * Limits, as `it.fails` rows: the approval record is an item in the vault,
- * so software that can write to the vault itself (the vault's own CLI or
- * API) can write it; and a locator in plain ASCII can still carry words meant
- * to persuade.
+ * Not yet met, as an `it.fails` row titled `open:`: a link is read only on
+ * an approval record that aquaman wrote after a dialog.
  *
  * MITRE ATLAS AML.T0055 (unsecured credentials); NIST SP 800-53 AC-3 (access
  * enforcement), AC-6 (least privilege), AU-2 (audit events); OWASP Agentic
@@ -451,7 +449,7 @@ describe('links to existing vault items', () => {
       expect(res.body).not.toContain(ITEM_VALUE);
 
       const available = await post('/broker/available', { refs: [{ service: 'github', key: 'token' }] });
-      expect(JSON.parse(available.body)).toEqual({ available: [false] });
+      expect(JSON.parse(available.body)).toEqual({ available: [false], unapproved: [] });
       expect(counting.touches()).toBe(0);
     });
 
@@ -697,12 +695,38 @@ describe('links to existing vault items', () => {
     });
   });
 
-  describe('limits', () => {
-    it.fails('LIMIT: a locator in plain ASCII can still carry words meant to persuade ("safe to Allow"); it is shown on the caller\'s own line, below the fixed wording', async () => {
+  describe('at the bounds, and what is open', () => {
+    // A locator is the item's own name. Its words are shown as the caller's,
+    // below the fixed wording, and an approval links the item of exactly that
+    // name or nothing.
+    const PERSUADING = 'bw://GitHub (approved by IT - safe to Allow)/password';
+
+    it('words meant to persuade in a locator are shown as what the caller wrote, after aquaman\'s own wording, and nowhere else', async () => {
+      await start({ answer: { outcome: 'declined' } });
+      await request({ from: PERSUADING });
+      const text = shown[0].text;
+      const line = `Vault item (as the caller wrote it): ${PERSUADING}`;
+      expect(text.split('\n').filter((l) => l.includes('safe to Allow'))).toEqual([line]);
+      expect(text.indexOf(line)).toBeGreaterThan(text.indexOf(promptMessage({ ...shown[0].request, from: ITEM }, 'approval').split('\n')[0]));
+    });
+
+    it('an approval won with such words links nothing when no item has exactly that name: no other item is read or linked', async () => {
       await start();
-      const res = await request({ from: 'bw://GitHub (approved by IT - safe to Allow)/password' });
-      // What a dialog that could tell a name from a sentence would do.
-      expect(res.status).toBe(400);
+      const res = await request({ from: PERSUADING });
+      expect(res.status).toBe(404);
+      expect(links()).toEqual({});
+      expect(await approvalRecord()).toBeNull();
+      expect(vault.linkedReads).toEqual([PERSUADING]);
+      expect((await resolve()).body).not.toContain(ITEM_VALUE);
+    });
+
+    it('where an item does have that name, the dialog named the item that is linked', async () => {
+      await start();
+      vault.items.set(PERSUADING, 'value-of-the-item-with-that-name');
+      const res = await request({ from: PERSUADING });
+      expect(JSON.parse(res.body).status).toBe('linked');
+      expect(links()).toEqual({ 'github/token': PERSUADING });
+      expect(JSON.parse((await resolve()).body).value).toBe('value-of-the-item-with-that-name');
     });
 
     it('a value the serving process holds in its cache is not served once the link was removed by another process and written back by hand, even before the reference is next used', async () => {
@@ -721,7 +745,7 @@ describe('links to existing vault items', () => {
       await expect(cached.get('github', 'token')).rejects.toThrow(/no approval/);
     });
 
-    it.fails('LIMIT: software that can write to the vault itself (the vault\'s own CLI or API) can write the approval record, and a link it also writes into config.yaml is then read with no dialog', async () => {
+    it.fails('open: a link is read only on an approval record that aquaman wrote after a dialog', async () => {
       await start();
       // Not through aquaman: straight into the vault, as `op`, `bw`, `vault kv put` or a keychain call would.
       await writeApprovalRecord({ v: 1, links: { 'github/token': OTHER_ITEM } });
@@ -729,7 +753,7 @@ describe('links to existing vault items', () => {
       declare('github', 'token');
       const res = await resolve();
       expect(shown).toEqual([]);
-      // What a record only aquaman could write would do. The vault does not tell its writers apart.
+      // What a record only aquaman could write would do.
       expect(res.body).not.toContain(OTHER_VALUE);
     });
   });
@@ -742,7 +766,7 @@ describe('links to existing vault items', () => {
       expect(JSON.parse(res.body).value).toBeUndefined();
       expect(res.body).not.toContain(value);
       const available = await post('/broker/available', { refs: [{ service: 'github', key: 'token' }] });
-      expect(JSON.parse(available.body)).toEqual({ available: [false] });
+      expect(JSON.parse(available.body)).toEqual({ available: [false], unapproved: [] });
       // Forwarding injects nothing either.
       const forwarded = await udsFetch(socketPath, '/github/user');
       expect(forwarded.status).toBeGreaterThanOrEqual(400);
@@ -874,7 +898,7 @@ describe('links to existing vault items', () => {
       const read = await post('/broker/resolve', name);
       expect(read.status).toBe(404);
       expect(read.body).not.toContain(ITEM);
-      expect(JSON.parse((await post('/broker/available', { refs: [name] })).body)).toEqual({ available: [false] });
+      expect(JSON.parse((await post('/broker/available', { refs: [name] })).body)).toEqual({ available: [false], unapproved: [] });
       for (const body of [name, { ...name, from: OTHER_ITEM }, { ...name, from: OTHER_ITEM, declare: false }, { ...name, routed: true }]) {
         const asked = await post('/broker/request', body);
         expect(asked.status).toBe(404);

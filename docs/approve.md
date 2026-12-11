@@ -44,10 +44,10 @@ After that the agent runs commands that need the key as `aquaman-coder exec -- <
 ## What the agent can and cannot do afterwards
 
 - It can run commands in this project that use the key. Those commands hold the real value while they run, the same as with a `.env` file.
-- The value is not put in the conversation, the transcript or any file in your repository. aquaman hands it to this project's commands, so a command the agent writes can read it; where it would appear in a command's output, the agent sees a redaction marker.
+- The value is not put in the conversation, the transcript or any file in your repository. aquaman hands it to this project's commands; where it would appear in a command's output, the agent sees a redaction marker.
 - Every use is written to a log on your machine: `aquaman audit tail`.
 
-aquaman keeps the key out of the conversation. It is not a sandbox and does not separate programs running as you. The full statement of its limits is in [what aquaman does not do](compare.md#what-aquaman-does-not-do).
+aquaman keeps the key out of the conversation. It is not a sandbox and does not separate programs running as you: [what aquaman does not do](compare.md#what-aquaman-does-not-do).
 
 ## Two things the agent may ask for later
 

@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { redact, redactDeep, containsSecret, BUILTIN_PATTERNS, buildValuePatterns, createStreamRedactor } from 'aquaman-core';
 
 describe('redact (single string)', () => {
@@ -93,6 +94,78 @@ describe('redact (single string)', () => {
       const secret = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY=';
       const { output } = redact(`aws_secret_access_key = ${secret}`);
       expect(output).toContain('[REDACTED:aws-secret-access-key]');
+    });
+
+    it.each(['+', '/'])('redacts a secret access key that ends in %s', (last) => {
+      const { output } = redact(`AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKE${last}\n`);
+      expect(output).toBe('[REDACTED:aws-secret-access-key]\n');
+    });
+
+    it('a run of eyJ- that is no token is read in linear time', () => {
+      const started = Date.now();
+      expect(redact('eyJ-'.repeat(50_000)).output).toBe('eyJ-'.repeat(50_000));
+      expect(Date.now() - started).toBeLessThan(2000);
+    });
+
+    it('a value that holds another injected value is replaced whole, whichever was given first', () => {
+      const url = 'postgres://admin:s3cretPassw0rd@db.internal:5432/app';
+      for (const values of [['s3cretPassw0rd', url], [url, 's3cretPassw0rd']]) {
+        expect(redact(`DATABASE_URL=${url}`, buildValuePatterns(values)).output).toBe('DATABASE_URL=[REDACTED:injected-value]');
+      }
+    });
+
+    describe('an injected value as real tools print it', () => {
+      const value = 'q7RkP2mXw9LbT4hJcN8sVfY3zAeU6dGiQ1oHtZ5x';
+      const symbols = 'Tr0ub4dor&3!(x)*';
+      const patterns = buildValuePatterns([value, symbols]);
+      const tool = (cmd: string, args: string[], input: string) => spawnSync(cmd, args, { input, encoding: 'utf-8' }).stdout;
+
+      it.each([
+        ['xxd -p', 'xxd', ['-p']],
+        ['od -An -tx1', 'od', ['-An', '-tx1']],
+      ])('%s: nothing of the value is left', (_name, cmd, args) => {
+        const printed = tool(cmd, args, value);
+        // Not every machine has the tool (a slim container has no xxd).
+        if (typeof printed !== 'string' || printed === '') return;
+        expect(printed.replace(/\s/g, '')).toContain(Buffer.from(value).toString('hex'));
+        const { output } = redact(`before\n${printed}after\n`, patterns);
+        expect(output).toContain('[REDACTED:injected-value]');
+        expect(output.replace(/\s/g, '')).not.toContain(Buffer.from(value).toString('hex').slice(0, 12));
+        expect(output.replace(/\s/g, '')).not.toContain(Buffer.from(value).toString('hex').slice(-12));
+      });
+
+      it('base64 on one line is a form; base64 wrapped over lines is not one, in a whole text and in a stream alike', () => {
+        const encoded = Buffer.from(`user-name-of-some-length:${value}`).toString('base64');
+        expect(redact(`Authorization: Basic ${encoded}\ndone\n`, patterns).output).not.toContain(encoded.slice(30, 50));
+        const wrapped = `${encoded.replace(/(.{20})/g, '$1\n')}\n`;
+        const whole = redact(wrapped, patterns).output;
+        expect(whole).toBe(wrapped);
+        const stream = createStreamRedactor(patterns, 0, [value]);
+        expect(wrapped.split('\n').map((line, i, all) => stream.push(i < all.length - 1 ? `${line}\n` : line)).join('') + stream.end()).toBe(whole);
+      });
+
+      it.each([
+        ['every reserved character encoded, capitals', 'Tr0ub4dor%263%21%28x%29%2A'],
+        ['the same in lower case', 'Tr0ub4dor%263%21%28x%29%2a'],
+        ['only what encodeURIComponent encodes', 'Tr0ub4dor%263!(x)*'],
+        ['every character encoded', [...symbols].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('')],
+      ])('percent-encoded, %s', (_name, form) => {
+        expect(redact(`GET /login?password=${form}&next=1`, patterns).output).toBe('GET /login?password=[REDACTED:injected-value]&next=1');
+      });
+
+      it('a space written as +', () => {
+        expect(redact('q=my+secret+pass+phrase&x=1', buildValuePatterns(['my secret pass phrase'])).output).toBe('q=[REDACTED:injected-value]&x=1');
+      });
+
+      it('text that only resembles a form is left alone', () => {
+        const text = 'Tr0ub4dor%26 and 71 37 52 6b 50 and cTdSa1AybVh3\nOUxiVDRo';
+        expect(redact(text, patterns).output).toBe(text);
+      });
+    });
+
+    it('a value with half of a surrogate pair in it is still a value to look for', () => {
+      const value = 'abc\ud800defghijkl';
+      expect(redact(`x ${value} y`, buildValuePatterns([value])).output).toBe('x [REDACTED:injected-value] y');
     });
 
     it('does not false-positive an arbitrary 40-char string', () => {
@@ -239,13 +312,26 @@ describe('Atlassian API token', () => {
 });
 
 describe('buildValuePatterns', () => {
-  it('produces one pattern per non-empty value', () => {
+  it('produces patterns for each non-empty value, the literal one first, and none for an empty one', () => {
     const patterns = buildValuePatterns(['hello', 'world', '']);
-    expect(patterns).toHaveLength(2);
+    // Each form of a value is a pattern of its own and carries the value's expression.
+    expect([...new Set(patterns.map((p) => p.regex.source))]).toEqual(['hello', 'world']);
+    for (const p of patterns) expect(p.find).toBeTypeOf('function');
+    expect(patterns[0].regex.source).toBe('hello');
+    expect(buildValuePatterns([''])).toEqual([]);
     for (const p of patterns) {
       expect(p.kind).toBe('injected-value');
       expect(p.regex.flags).toContain('g');
     }
+  });
+
+  it('takes a value of any length: 20,000 characters, as it is and with colour codes inside it', () => {
+    const value = `kubeconfig ${'certificate-data: Zm9vYmFy '.repeat(800)}end`;
+    expect(value.length).toBeGreaterThan(20_000);
+    const patterns = [...buildValuePatterns([value]), ...BUILTIN_PATTERNS];
+    expect(redact(`a ${value} b`, patterns).output).toBe('a [REDACTED:injected-value] b');
+    const coloured = `${value.slice(0, 9000)}\u001b[01;31m\u001b[K${value.slice(9000, 9010)}\u001b[m\u001b[K${value.slice(9010)}`;
+    expect(redact(`a ${coloured} b`, patterns).output).toBe('a [REDACTED:injected-value] b');
   });
 
   it('redacts a value that has NO recognizable shape (the whole point)', () => {
@@ -378,8 +464,9 @@ describe('createStreamRedactor with the literal values', () => {
 
   it('keeps back the end of a finished line only while it could be the start of a value', () => {
     const r = createStreamRedactor(patterns, 0, all);
-    expect(r.push('x first-line-of-a-key\n')).toBe('x ');
-    expect(r.push('unrelated\n')).toBe('first-line-of-a-key\nunrelated\n');
+    // The end of the line is held, and with it the line: nothing of a line is written before its end is settled.
+    expect(r.push('x first-line-of-a-key\n')).toBe('');
+    expect(r.push('unrelated\n')).toBe('x first-line-of-a-key\nunrelated\n');
   });
 
   for (const v of all) {
@@ -554,13 +641,23 @@ describe('createStreamRedactor: a match that is still arriving is kept whole, in
     expect(written[0]).toBe('before\n');
   });
 
-  it('a BEGIN line that is never closed does not hold the stream back for good', () => {
+  it('a BEGIN line followed by more key material than is held for a block is a key: its marker is written and the rest is dropped as it arrives', () => {
     const r = createStreamRedactor(BUILTIN_PATTERNS, 0, []);
     let written = r.push('-----BEGIN PRIVATE KEY-----\n');
     expect(written).toBe('');
     for (let i = 0; i < 80; i++) written += r.push(`${'m'.repeat(1023)}\n`);
-    expect(written.length).toBeGreaterThan(0);
-    expect(written + r.end()).toBe(`-----BEGIN PRIVATE KEY-----\n${`${'m'.repeat(1023)}\n`.repeat(80)}`);
+    written += r.push('after the key\n');
+    expect(written).toBe('[REDACTED:private-key]after the key\n');
+    expect(r.end()).toBe('');
+    expect(redact(`-----BEGIN PRIVATE KEY-----\n${`${'m'.repeat(1023)}\n`.repeat(80)}after the key\n`).output).toBe('[REDACTED:private-key]after the key\n');
+  });
+
+  it('a BEGIN line that is never closed, with less after it than that, is written when the text ends', () => {
+    const r = createStreamRedactor(BUILTIN_PATTERNS, 0, []);
+    const text = `-----BEGIN PRIVATE KEY-----\n${`${'m'.repeat(1023)}\n`.repeat(20)}`;
+    expect(r.push(text)).toBe('');
+    expect(r.end()).toBe(text);
+    expect(redact(text).output).toBe(text);
   });
 
   it('text around a match is written unchanged and in order, at every cut', () => {
@@ -572,3 +669,45 @@ describe('createStreamRedactor: a match that is still arriving is kept whole, in
     }
   });
 });
+
+describe('an injected value in forms found by review', () => {
+  const both = (text: string, values: string[]) => {
+    const patterns = [...buildValuePatterns(values), ...BUILTIN_PATTERNS];
+    const whole = redact(text, patterns).output;
+    for (const size of [1, 3, 7, text.length]) {
+      const stream = createStreamRedactor(patterns, 0, values);
+      let out = '';
+      for (let at = 0; at < text.length; at += size) out += stream.push(text.slice(at, at + size));
+      expect(out + stream.end(), `in pieces of ${size}`).toBe(whole);
+    }
+    return whole;
+  };
+
+  // The shape of a client secret some identity providers issue: nothing in it an ordinary encoder touches but `~`.
+  const unreserved = 'abc8Q' + '~dEfGhIjKlMnOpQrStUvWxYz0123456789_.-';
+  it.each([
+    ['an encoder that encodes `~` (Java, PHP)', unreserved.replace('~', '%7E')],
+    ['the same in lower case', unreserved.replace('~', '%7e')],
+    ['an encoder that encodes every byte', [...unreserved].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('')],
+  ])('a value of unreserved characters only, percent-encoded by %s', (_name, form) => {
+    expect(both(`client_id=app&client_secret=${form}&grant_type=client_credentials\n`, [unreserved])).toBe('client_id=app&client_secret=[REDACTED:injected-value]&grant_type=client_credentials\n');
+  });
+
+  const value = 'hunter2-S3cretPassw0rd';
+  it.each([
+    ['what `tput sgr0` prints for xterm', '\u001b(B\u001b[m'],
+    ['sgr0 with shift in', '\u001b[m\u000f'],
+    ['a truecolor foreground and background in one sequence', '\u001b[38;2;255;255;255;48;2;100;100;100m'],
+    ['colon sub-parameters', '\u001b[4:3m'],
+    ['a private-mode sequence', '\u001b[?25l'],
+  ])('with %s between two of its characters', (_name, sequence) => {
+    const out = both(`found: ${value.slice(0, 8)}${sequence}${value.slice(8)}\n`, [value]);
+    expect(out).toBe('found: [REDACTED:injected-value]\n');
+  });
+
+  it('an OSC hyperlink between two characters is not one of the forms, in a whole text and a stream alike', () => {
+    const text = `found: ${value.slice(0, 8)}\u001b]8;;https://example.com\u001b\\${value.slice(8)}\n`;
+    expect(both(text, [value])).toBe(text);
+  });
+});
+

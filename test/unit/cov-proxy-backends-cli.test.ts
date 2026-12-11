@@ -793,7 +793,20 @@ describe('SystemdCredsStore: error and branch paths', () => {
     expect(isSystemdCredsAvailable()).toBe(false);
     cp.execFileSync.mockReturnValue('systemd 256 (256.4)\n');
     expect(isSystemdCredsAvailable()).toBe(true);
-    expect(cp.execFileSync).toHaveBeenLastCalledWith('systemd-creds', ['--version'], { encoding: 'utf-8' });
+    expect(cp.execFileSync).toHaveBeenLastCalledWith('systemd-creds', ['--version'], { encoding: 'utf-8', env: expect.any(Object) });
+    // Started without aquaman's secrets or any vault's.
+    process.env['AQUAMAN_ENCRYPTION_PASSWORD'] = 'file-password';
+    process.env['BW_SESSION'] = 'bw-session';
+    try {
+      isSystemdCredsAvailable();
+      const env = cp.execFileSync.mock.calls.at(-1)![2].env;
+      expect(env).not.toHaveProperty('AQUAMAN_ENCRYPTION_PASSWORD');
+      expect(env).not.toHaveProperty('BW_SESSION');
+      expect(env).toHaveProperty('PATH');
+    } finally {
+      delete process.env['AQUAMAN_ENCRYPTION_PASSWORD'];
+      delete process.env['BW_SESSION'];
+    }
   });
 });
 

@@ -2,6 +2,7 @@
  * A request the proxy handled, as an entry in the audit log.
  */
 
+import { createHash } from 'node:crypto';
 import type { AuditLogger } from './core/audit/logger.js';
 import type { RequestInfo } from './daemon.js';
 import type { CredentialAccess } from './core/types.js';
@@ -9,11 +10,11 @@ import type { CredentialAccess } from './core/types.js';
 export function auditOperation(method: string): 'read' | 'rotate' | 'use' {
   if (method === 'BROKER') return 'read';
   // A broker request stores or declares a credential; the rest are a person's decisions too.
-  if (method === 'BROKER_REQUEST' || method === 'SERVICE_CONSENT' || method === 'VAULT_UNLOCK' || method === 'VAULT_LOCK' || method === 'CACHE_DROP') return 'rotate';
+  if (method === 'BROKER_REQUEST' || method === 'SERVICE_CONSENT' || method === 'SERVICE_APPROVAL' || method === 'VAULT_UNLOCK' || method === 'VAULT_LOCK' || method === 'CACHE_DROP') return 'rotate';
   return 'use';
 }
 
-const INTERNAL_METHODS = new Set(['BROKER', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'VAULT_UNLOCK', 'VAULT_LOCK', 'CACHE_DROP', 'REFUSED']);
+const INTERNAL_METHODS = new Set(['BROKER', 'BROKER_ROUTE', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'SERVICE_APPROVAL', 'VAULT_UNLOCK', 'VAULT_LOCK', 'CACHE_DROP', 'REFUSED']);
 const AUDIT_PATH_MAX = 512;
 /** An error text can repeat the path and what an upstream answered; neither may set the size of an entry. */
 const AUDIT_ERROR_MAX = 1024;
@@ -30,7 +31,8 @@ export function recordInAuditLog(
   info: RequestInfo,
 ): ReturnType<AuditLogger['logCredentialAccess']> {
   const query = info.path.indexOf('?');
-  const path = (query === -1 ? info.path : info.path.slice(0, query)).slice(0, AUDIT_PATH_MAX);
+  const whole = query === -1 ? info.path : info.path.slice(0, query);
+  const path = whole.slice(0, AUDIT_PATH_MAX);
   return auditLogger.logCredentialAccess('system', 'system', {
     service: info.service,
     operation: auditOperation(info.method),
@@ -39,6 +41,9 @@ export function recordInAuditLog(
     caller: info.caller,
     ...(INTERNAL_METHODS.has(info.method) ? {} : { method: info.method }),
     path,
+    // A path longer than the entry holds is recorded as cut, with its length and digest, so a cut one cannot pass for a whole one.
+    ...(whole.length > AUDIT_PATH_MAX ? { pathCut: { length: whole.length, sha256: createHash('sha256').update(whole).digest('hex') } } : {}),
+    ...(info.also ? { also: info.also } : {}),
     ...(info.statusCode === undefined ? {} : { status: info.statusCode }),
     ...(info.phase ? { phase: info.phase, request: info.id } : {}),
     // Flushed first: an entry something is about to be done on the strength of.
@@ -53,7 +58,10 @@ export function recordInAuditLog(
  * outcome followed.
  */
 export function formatAccess(data: CredentialAccess, unanswered = false): string {
-  const request = data.method && data.path ? ` ${data.method} ${data.path}` : '';
+  const also = data.also
+    ? ` [override: ${[...(data.also.methods ?? []), ...(data.also.paths ?? []), ...(data.also.unread ? ['not all recorded'] : [])].join(' ')}]`
+    : '';
+  const request = data.method && data.path ? ` ${data.method} ${data.path}${also}` : '';
   const status = data.status === undefined ? '' : ` ${data.status}`;
   const result = data.phase === 'intent'
     ? (unanswered ? 'SENT, outcome not recorded' : 'SENT')

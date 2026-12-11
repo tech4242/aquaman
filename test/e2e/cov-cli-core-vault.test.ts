@@ -7,6 +7,7 @@
  * user what to do next.
  */
 
+import { chainFilesOf } from '../helpers/audit-log.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -255,9 +256,10 @@ describe('cli-core: credentials, services, broker and audit commands', () => {
 
   describe('audit', () => {
     const auditDir = () => path.join(sb.config, 'audit');
-    const logFile = () => path.join(auditDir(), 'current.jsonl');
+    /** The file of the one chain `seed()` writes. */
+    const logFile = () => chainFilesOf(auditDir())[0];
 
-    async function seed(): Promise<void> {
+    async function seed(): Promise<string> {
       const logger = createAuditLogger({ logDir: auditDir(), enabled: true });
       await logger.initialize();
       await logger.logToolCall('s1', 'agent', 'Bash', { command: 'gh pr list' });
@@ -265,6 +267,8 @@ describe('cli-core: credentials, services, broker and audit commands', () => {
       await logger.logCredentialAccess('s1', 'agent', { service: 'github', operation: 'use', success: true });
       await logger.logCredentialAccess('s1', 'agent', { service: 'stripe', operation: 'read', success: false, error: 'not declared' });
       await logger.logCredentialAccess('s1', 'agent', { service: 'slack', operation: 'use', success: false });
+      logger.close();
+      return logger.getPosition().chain!;
     }
 
     it('tail says when the log is empty', async () => {
@@ -276,7 +280,7 @@ describe('cli-core: credentials, services, broker and audit commands', () => {
     it('tail prints one line per entry, formatted by entry type, newest last, and honours -n', async () => {
       await seed();
       // A type this version does not know is still shown, as its data.
-      fs.appendFileSync(logFile(), JSON.stringify({ id: 'x', timestamp: new Date().toISOString(), type: 'future_event', sessionId: 's1', agentId: 'agent', data: { note: 'hello' }, previousHash: 'p', hash: 'h' }) + '\n');
+      fs.appendFileSync(logFile(), JSON.stringify({ id: 'x', seq: 6, timestamp: new Date().toISOString(), type: 'future_event', sessionId: 's1', agentId: 'agent', data: { note: 'hello' }, previousHash: 'p', hash: 'h' }) + '\n');
 
       const r = await sb.run(['audit', 'tail']);
       expect(r.code).toBe(0);
@@ -295,37 +299,64 @@ describe('cli-core: credentials, services, broker and audit commands', () => {
       expect(last[0]).toContain('slack use FAIL');
     }, T * 2);
 
-    it('verify passes an intact chain with its entry count, and fails with exit 1 once a line is altered', async () => {
+    it('tail puts the entries of several chains in the order of their times', async () => {
       await seed();
+      const second = createAuditLogger({ logDir: auditDir(), enabled: true });
+      await second.logCredentialAccess('s2', 'agent', { service: 'linear', operation: 'use', success: true });
+      second.close();
+      expect(chainFilesOf(auditDir())).toHaveLength(2);
+      const r = await sb.run(['audit', 'tail', '-n', '2']);
+      const last = r.stdout.trim().split('\n');
+      expect(last).toHaveLength(2);
+      expect(last[0]).toContain('slack use FAIL');
+      expect(last[1]).toContain('linear use OK');
+    }, T * 2);
+
+    it('verify passes an intact chain with its entry count, and fails with exit 1 once a line is altered', async () => {
+      const id = await seed();
       const ok = await sb.run(['audit', 'verify']);
       expect(ok.code).toBe(0);
       expect(ok.stdout).toContain('Audit log integrity verified');
       expect(ok.stdout).toContain('  Entries: 5');
-      expect(ok.stdout).toMatch(/Last hash: [0-9a-f]{16}\.\.\./);
+      expect(ok.stdout).toContain('  Chains: 1\n');
+      expect(ok.stdout).toContain('  Anchor: not anchored yet');
 
       fs.writeFileSync(logFile(), fs.readFileSync(logFile(), 'utf-8').replace('"github"', '"gitlab"'));
       const tampered = await sb.run(['audit', 'verify']);
       expect(tampered.code).toBe(1);
       expect(tampered.stdout).toContain('Audit log integrity FAILED');
-      expect(tampered.stdout).toMatch(/ {2}- Entry 2: hash mismatch/);
+      expect(tampered.stdout).toContain(`  - Chain ${id} entry 2: hash mismatch`);
       expect(tampered.stdout).not.toContain('integrity verified');
     }, T * 2);
 
-    it('rotate moves the log into the archive, and fails with exit 1 when there is no log', async () => {
-      const nothing = await sb.run(['audit', 'rotate']);
-      expect(nothing.code).toBe(1);
-      expect(nothing.stderr).toContain('Failed to rotate log:');
-      expect(nothing.stderr).toContain('No log file to rotate');
+    it('verify reads the log an earlier version wrote as one more chain, and a new chain beside it', async () => {
+      // Two entries as that version wrote them: numbered, linked, and naming no chain.
+      const { computeChainedHash } = await import('aquaman-core');
+      let previous = '0'.repeat(64);
+      const old = [1, 2].map((seq) => {
+        const entry: Record<string, unknown> = { id: `old-${seq}`, seq, timestamp: '2026-01-01T00:00:00.000Z', type: 'credential_access', sessionId: 's0', agentId: 'agent', data: { service: 'github', operation: 'use', success: true }, previousHash: previous };
+        entry.hash = computeChainedHash(JSON.stringify({ ...entry, hash: undefined }), previous);
+        previous = entry.hash as string;
+        return entry;
+      });
+      fs.mkdirSync(auditDir(), { recursive: true });
+      const legacy = path.join(auditDir(), 'current.jsonl');
+      fs.writeFileSync(legacy, old.map((e) => JSON.stringify(e) + '\n').join(''));
+      const before = fs.readFileSync(legacy, 'utf-8');
 
-      await seed();
-      const before = fs.readFileSync(logFile(), 'utf-8');
-      const r = await sb.run(['audit', 'rotate']);
-      expect(r.code).toBe(0);
-      const archive = r.stdout.match(/Log rotated to: (.+)/)?.[1].trim();
-      expect(archive).toBeTruthy();
-      expect(path.dirname(archive!)).toBe(path.join(auditDir(), 'archive'));
-      expect(fs.readFileSync(archive!, 'utf-8')).toBe(before);
-      expect(fs.existsSync(logFile())).toBe(false);
-    }, T * 2);
+      const alone = JSON.parse((await sb.run(['audit', 'verify', '--json'])).stdout);
+      expect(alone).toMatchObject({ valid: true, chain: { entries: 2, chains: [{ id: 'legacy', entries: 2, first_seq: 1, last_seq: 2 }] } });
+
+      const id = await seed();
+      expect(fs.readFileSync(legacy, 'utf-8')).toBe(before);
+      const both = JSON.parse((await sb.run(['audit', 'verify', '--json'])).stdout);
+      expect(both).toMatchObject({ valid: true, chain: { entries: 7, missing: [], chains: [{ id: 'legacy', last_seq: 2 }, { id, last_seq: 5 }] } });
+
+      // The new chain sealed the old log where it ended: one entry fewer there is found without any anchor.
+      fs.writeFileSync(legacy, JSON.stringify(old[0]) + '\n');
+      const cut = await sb.run(['audit', 'verify', '--chain-only']);
+      expect(cut.code).toBe(1);
+      expect(cut.stdout).toContain(`  - Chain legacy is not what chain ${id} sealed: at sequence 2 it has no entry`);
+    }, T * 3);
   });
 });

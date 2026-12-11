@@ -140,7 +140,7 @@ const META: Record<string, { title?: string; description: string }> = {
   'security': { description: "aquaman's security policy: how to report a vulnerability privately, what is in scope, and which versions receive fixes." },
   'compliance/atlas-mapping': { description: "How aquaman's controls map to MITRE ATLAS v5.4.0 techniques for AI systems, with the test that exercises each one." },
   'compliance/nist-800-53': { description: 'How aquaman maps to NIST SP 800-53 Rev 5 controls for authentication, access enforcement, key management and audit.' },
-  'compliance/bsi-tr-02102': { description: "How aquaman's own cryptography compares with BSI TR-02102-1 (2026-01): AES-256-GCM vault file, key derivation, tokens. A self-assessment." },
+  'compliance/bsi-tr-02102': { description: "The cryptographic mechanisms aquaman uses, set beside BSI TR-02102-1 (2026-01): AES-256-GCM vault file, key derivation, tokens. A self-assessment." },
   'compliance/agentic-ai-guidance': { description: 'How aquaman relates to 2026 agentic AI security guidance from CISA, CSA MAESTRO and OWASP, with the test behind each OWASP claim. Not a certification.' },
 };
 

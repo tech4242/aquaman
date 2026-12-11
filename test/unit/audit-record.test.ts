@@ -5,11 +5,14 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import * as fs from 'node:fs';
+import nodeFs, * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { AuditLogger } from 'aquaman-core';
 import type { RequestInfo } from 'aquaman-proxy';
+import { auditTextOf } from '../helpers/audit-log.js';
 import { recordInAuditLog, formatAccess, unansweredIntents, OUTCOME_GRACE_MS } from '../../packages/proxy/src/audit-record.js';
 
 const info = (over: Partial<RequestInfo> = {}): RequestInfo => ({
@@ -40,6 +43,7 @@ describe('a request as an audit entry', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    syncBuiltinESMExports();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -59,7 +63,9 @@ describe('a request as an audit entry', () => {
   ])('leaves the query out of the path: %s', async (sent, recorded) => {
     const entry = await recordInAuditLog(logger, info({ path: sent }));
     expect((entry!.data as { path: string }).path).toBe(recorded);
-    expect(fs.readFileSync(path.join(dir, 'current.jsonl'), 'utf-8')).not.toContain('sk_in_the_query');
+    const text = auditTextOf(dir);
+    expect(text).toContain(`"path":${JSON.stringify(recorded)}`);
+    expect(text).not.toContain('sk_in_the_query');
   });
 
   it('bounds the path it records', async () => {
@@ -67,10 +73,18 @@ describe('a request as an audit entry', () => {
     expect((entry!.data as { path: string }).path).toHaveLength(512);
   });
 
-  it.each(['BROKER', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'VAULT_UNLOCK', 'VAULT_LOCK'])('%s is an operation of the proxy, not an HTTP method', async (method) => {
+  it('a path that was cut says so, with the length and digest of the whole, and a path that fits does not', async () => {
+    const whole = '/stripe/v1/customers;pad=' + 'a'.repeat(520) + '/admin/delete';
+    const cut = (await recordInAuditLog(logger, info({ path: `${whole}?q=1` })))!.data as { path: string; pathCut?: { length: number; sha256: string } };
+    expect(cut.path).toBe(whole.slice(0, 512));
+    expect(cut.pathCut).toEqual({ length: whole.length, sha256: createHash('sha256').update(whole).digest('hex') });
+    expect((await recordInAuditLog(logger, info({ path: '/stripe/' + 'a'.repeat(504) })))!.data).not.toHaveProperty('pathCut');
+  });
+
+  it.each(['BROKER', 'BROKER_ROUTE', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'VAULT_UNLOCK', 'VAULT_LOCK'])('%s is an operation of the proxy, not an HTTP method', async (method) => {
     const entry = await recordInAuditLog(logger, info({ method, path: '/broker/resolve', caller: 'operator' }));
     expect(entry!.data).not.toHaveProperty('method');
-    expect((entry!.data as { operation: string }).operation).toBe(method === 'BROKER' ? 'read' : 'rotate');
+    expect((entry!.data as { operation: string }).operation).toBe(method === 'BROKER' ? 'read' : method === 'BROKER_ROUTE' ? 'use' : 'rotate');
   });
 
   it('ties the two entries of a forwarded request together by its id', async () => {
@@ -106,7 +120,30 @@ describe('a request as an audit entry', () => {
     });
 
     it('the directory as well when the entry is the first of a new file, which would otherwise exist only in the directory\'s cache', async () => {
-      expect(await flushes(info({ phase: 'intent' }))).toBe(2);
+      const directories: string[] = [];
+      const fsyncSync = nodeFs.fsyncSync;
+      vi.spyOn(nodeFs, 'fsyncSync').mockImplementation(((fd: number) => {
+        if (fs.fstatSync(fd).isDirectory()) directories.push('chains');
+        return fsyncSync(fd);
+      }) as typeof fs.fsyncSync);
+      syncBuiltinESMExports();
+      // The first entry of this logger begins its chain file.
+      expect(await flushes(info({ phase: 'intent' }))).toBe(1);
+      expect(directories).toEqual(['chains']);
+      // The next durable entry is in a file the directory already holds.
+      expect(await flushes(info({ phase: 'intent' }))).toBe(1);
+      expect(directories).toEqual(['chains']);
+      // A new chain is a new file.
+      logger.endChain();
+      expect(await flushes(info({ method: 'BROKER', path: '/broker/resolve', statusCode: 200 }))).toBe(1);
+      expect(directories).toEqual(['chains', 'chains']);
+    });
+
+    it('an entry nothing waits on does not flush the directory either, though it is the first of a new file', async () => {
+      const fsync = vi.spyOn(nodeFs, 'fsyncSync');
+      syncBuiltinESMExports();
+      expect(await flushes(info({ phase: 'outcome', statusCode: 200 }))).toBe(0);
+      expect(fsync).not.toHaveBeenCalled();
     });
 
     it('not an outcome or a refusal, which nothing waits on', async () => {
@@ -126,6 +163,9 @@ describe('a request as an audit entry', () => {
     it('a flush that fails fails the write, so the request is not sent', async () => {
       flushFails = true;
       await expect(recordInAuditLog(logger, info({ phase: 'intent' }))).rejects.toThrow(/EIO/);
+      await expect(recordInAuditLog(logger, info({ method: 'BROKER', path: '/broker/resolve', statusCode: 200 }))).rejects.toThrow(/EIO/);
+      // What nothing waits on is still written.
+      expect((await recordInAuditLog(logger, info({ phase: 'outcome', statusCode: 200 })))!.seq).toBe(3);
     });
   });
 });
@@ -136,6 +176,8 @@ describe('audit tail', () => {
     [{ service: 'stripe', operation: 'use', success: true, caller: 'route', method: 'POST', path: '/stripe/v1/refunds', phase: 'outcome', request: 'r', status: 200 }, 'route stripe use POST /stripe/v1/refunds OK 200'],
     [{ service: 'stripe', operation: 'use', success: false, error: 'Policy denied: DELETE /v1/customers/cus_1', caller: 'agent:nightly', method: 'DELETE', path: '/stripe/v1/customers/cus_1', status: 403 }, 'agent:nightly stripe use DELETE /stripe/v1/customers/cus_1 FAIL 403: Policy denied: DELETE /v1/customers/cus_1'],
     [{ service: 'github', operation: 'read', success: true, caller: 'operator', path: '/broker/resolve', status: 200 }, 'operator github read OK 200'],
+    [{ service: 'stripe', operation: 'use', success: true, caller: 'route', method: 'POST', path: '/stripe/v1/customers', also: { methods: ['DELETE'], paths: ['/v1/admin'] }, phase: 'intent', request: 'r' }, 'route stripe use POST /stripe/v1/customers [override: DELETE /v1/admin] SENT'],
+    [{ service: 'stripe', operation: 'use', success: true, caller: 'route', method: 'POST', path: '/stripe/v1/customers', also: { unread: true }, phase: 'outcome', request: 'r', status: 200 }, 'route stripe use POST /stripe/v1/customers [override: not all recorded] OK 200'],
     // An entry written before entries named a caller reads as it always did.
     [{ service: 'github', operation: 'read', success: true }, 'github read OK'],
     [{ service: 'stripe', operation: 'read', success: false, error: 'broker_ref_not_declared: stripe/secret_key' }, 'stripe read FAIL: broker_ref_not_declared: stripe/secret_key'],

@@ -12,7 +12,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { EncryptedFileStore } from '../../packages/proxy/src/core/credentials/store.js';
+import { approveServicesInFile, approveRoutesInFile } from '../helpers/approve-ref.js';
 import { createSandbox, startDaemon, freePort, CODER_CLI, TSX, PASSWORD, T, type Sandbox, type RunResult } from './cov-cli-core-helpers.js';
+import { auditTextOf } from '../helpers/audit-log.js';
 import { startVendorUpstream, type VendorUpstream } from '../helpers/approute-vendor-upstream.js';
 
 const FIXTURES = path.resolve('test/fixtures/approute');
@@ -94,6 +96,23 @@ describe('a basic-auth service routed from services.yaml to exec', () => {
     expect(projects().app.routes).toEqual({ ZENDESK_API_TOKEN: { url_env: 'ZENDESK_API_URL' } });
 
     await startDaemon(sb);
+    // The route is a line in projects.yaml, which a program can write too: it waits for a person.
+    const unrouted = await coder(['exec', '--', 'node', path.join(FIXTURES, 'zendesk-fetch.mjs'), '--summary'], { ZENDESK_EMAIL: 'agent@example.com' });
+    expect(unrouted.code).not.toBe(0);
+    expect(unrouted.stderr).toContain('aquaman request aquaman://zendesk/api_token');
+    await approveRoutesInFile(sb.config, PASSWORD, 'zendesk/api_token');
+    // services.yaml is any program's to write, so until a person approved the
+    // service and its address nothing is routed to it, and nothing arrives there.
+    const refused = await coder(['exec', '--', 'node', path.join(FIXTURES, 'zendesk-fetch.mjs'), '--summary'], { ZENDESK_EMAIL: 'agent@example.com' });
+    expect(refused.code).not.toBe(0);
+    expect(refused.stdout).toBe('');
+    expect(refused.stderr).toContain('aquaman services approve zendesk');
+    expect(upstream.requests).toEqual([]);
+    const listed = await sb.run(['services', 'list', '--custom', '--approvals']);
+    expect(listed.stdout).toContain('zendesk (custom, not approved yet: aquaman services approve zendesk)');
+
+    await approveServicesInFile(sb.config, PASSWORD, 'zendesk');
+    expect((await sb.run(['services', 'list', '--custom', '--approvals'])).stdout).toContain('zendesk (custom, approved)');
     const ran = await coder(['exec', '--', 'node', path.join(FIXTURES, 'zendesk-fetch.mjs'), '--summary'], { ZENDESK_EMAIL: 'agent@example.com' });
     expect(ran.code, ran.stderr).toBe(0);
     expect(JSON.parse(ran.stdout.trim())).toEqual({
@@ -117,7 +136,7 @@ describe('a basic-auth service routed from services.yaml to exec', () => {
     expect(got.stderr).toContain('aquaman://zendesk/api_token is bound through the proxy, so its value is not handed out');
 
     // The audit log names the service and holds neither the token nor a value.
-    const audit = fs.readFileSync(path.join(sb.config, 'audit', 'current.jsonl'), 'utf-8');
+    const audit = auditTextOf(path.join(sb.config, 'audit'));
     expect(audit).toContain('zendesk');
     expect(audit).not.toMatch(/aqm_rt_/);
     expect(audit).not.toContain(REAL_PASSWORD);
@@ -127,6 +146,8 @@ describe('a basic-auth service routed from services.yaml to exec', () => {
     await coder(['init', '--agent', 'claude-code', '--no-hooks', '--json']);
     await coder(['bind', 'ZENDESK_API_TOKEN=aquaman://zendesk/api_token', '--via-proxy', 'ZENDESK_API_URL', '--json']);
     await vault().delete('zendesk', 'email');
+    await approveServicesInFile(sb.config, PASSWORD, 'zendesk');
+    await approveRoutesInFile(sb.config, PASSWORD, 'zendesk/api_token');
     await startDaemon(sb);
     const ran = await coder(['exec', '--', 'node', '-e', 'console.log(JSON.stringify([process.env.ZENDESK_API_TOKEN ?? null, process.env.ZENDESK_API_URL ?? null]))']);
     // The route is the project's only binding, so nothing resolved and exec stops.

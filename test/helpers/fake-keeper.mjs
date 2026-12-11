@@ -7,15 +7,15 @@
  *   keeper --batch-mode [--config F] rm -f <UID>
  *   keeper --batch-mode [--config F] -      (commands on stdin, stops at `q`,
  *                                            exits 1 on the first failure)
- * State lives in $FAKE_KEEPER_STATE (JSON). Every argv is appended to
- * $FAKE_KEEPER_ARGV_LOG so tests can assert no secret reached argv.
- * $FAKE_KEEPER_LOGGED_OUT=1 simulates a lapsed persistent login: the process
+ * State lives in $KEEPER_FAKE_STATE (JSON). Every argv is appended to
+ * $KEEPER_FAKE_ARGV_LOG so tests can assert no secret reached argv.
+ * $KEEPER_FAKE_LOGGED_OUT=1 simulates a lapsed persistent login: the process
  * fails, and in stdin mode it "reads the first line as the email" and logs it.
  */
 import * as fs from 'node:fs';
 
-const statePath = process.env.FAKE_KEEPER_STATE;
-const argvLog = process.env.FAKE_KEEPER_ARGV_LOG;
+const statePath = process.env.KEEPER_FAKE_STATE;
+const argvLog = process.env.KEEPER_FAKE_ARGV_LOG;
 const args = process.argv.slice(2);
 if (argvLog) fs.appendFileSync(argvLog, JSON.stringify(args) + '\n');
 
@@ -69,7 +69,9 @@ function execLine(line) {
     const uid = 'rec' + String(Object.keys(s.records).length + 1).padStart(19, '0');
     s.records[uid] = { title, password: fieldValue(t), folder };
   } else if (t[0] === 'record-update') {
-    const uid = t[t.indexOf('-r') + 1];
+    // As argparse reads it: `-r UID`, or the value attached (`-r-UID`) when it begins with a dash.
+    const attached = t.find((x) => x.startsWith('-r') && x.length > 2 && x !== '-rt');
+    const uid = attached ? attached.slice(2) : t[t.indexOf('-r') + 1];
     if (!s.records[uid]) throw new Error('record not found');
     s.records[uid].password = fieldValue(t);
   } else {
@@ -78,10 +80,10 @@ function execLine(line) {
   save(s);
 }
 
-if (process.env.FAKE_KEEPER_LOGGED_OUT === '1') {
+if (process.env.KEEPER_FAKE_LOGGED_OUT === '1') {
   if (rest[0] === '-') {
     const first = fs.readFileSync(0, 'utf-8').split('\n')[0];
-    fs.appendFileSync(process.env.FAKE_KEEPER_LEAK_LOG, first + '\n');
+    fs.appendFileSync(process.env.KEEPER_FAKE_LEAK_LOG, first + '\n');
   }
   process.stderr.write('Not logged in\n');
   process.exit(1);
@@ -95,7 +97,10 @@ try {
       if (line.trim()) execLine(line);
     }
   } else if (rest[0] === 'get') {
-    const [, uid, , fmt] = rest;
+    // `get UID --format F`, or `get --format F -- UID` for a UID that begins with a dash. A dash-leading UID in the first form is an option to argparse.
+    const dashed = rest.indexOf('--');
+    const [uid, fmt] = dashed === -1 ? [rest[1], rest[3]] : [rest[dashed + 1], rest[rest.indexOf('--format') + 1]];
+    if (dashed === -1 && String(uid).startsWith('-')) throw new Error('unrecognized arguments: ' + uid);
     const s = load();
     if (s.folders[uid]) {
       const records = Object.entries(s.records)
@@ -119,6 +124,7 @@ try {
     }
   } else if (rest[0] === 'rm') {
     const uid = rest[rest.length - 1];
+    if (uid.startsWith('-') && rest[rest.length - 2] !== '--') throw new Error('unrecognized arguments: ' + uid);
     const s = load();
     delete s.records[uid];
     save(s);

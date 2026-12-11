@@ -409,6 +409,35 @@ describe.each(PLATFORMS)('installer on $platform', (p) => {
     expect(snapshot(path.dirname(w.unitPath))).toEqual([path.basename(w.unitPath)]);
   });
 
+  it('after a yes from the daemon\'s dialog, writes the program that dialog named and not the one the command was run with', async () => {
+    const shown = { nodePath: '/daemon/bin/node', cliPath: '/daemon/aquaman/cli/index.js' };
+    w.answer = { outcome: 'approved', unit: shown };
+    const r = await installService(w.deps);
+    expect(r.exitCode).toBe(0);
+    const unit = fs.readFileSync(w.unitPath, 'utf-8');
+    expect(unit).toContain('/daemon/bin/node');
+    expect(unit).toContain('/daemon/aquaman/cli/index.js');
+    expect(unit).not.toContain(NODE);
+    expect(unit).not.toContain(CLI);
+    // The person is told which one runs, since it is not the one they ran.
+    expect(r.result['runs']).toContain('/daemon/bin/node /daemon/aquaman/cli/index.js');
+  });
+
+  it('says nothing more when the dialog named the program the command was run with', async () => {
+    w.answer = { outcome: 'approved', unit: { nodePath: NODE, cliPath: CLI } };
+    const r = await installService(w.deps);
+    expect(r.result['runs']).toBeUndefined();
+    expect(fs.readFileSync(w.unitPath, 'utf-8')).toBe(p.expected(w));
+  });
+
+  it('writes nothing when the program the dialog named cannot be put in a unit', async () => {
+    w.answer = { outcome: 'approved', unit: { nodePath: '/daemon/bin/no\nde', cliPath: CLI } };
+    const r = await installService(w.deps);
+    expect(r.exitCode).toBe(1);
+    expect(fs.existsSync(w.unitPath)).toBe(false);
+    expect(mutating(w.calls)).toEqual([]);
+  });
+
   it('runs the tool by absolute path with a fixed environment that holds nothing of the caller\'s but the session address', async () => {
     await installService(w.deps);
     expect(w.calls.every((c) => c.startsWith(p.platform === 'darwin' ? '/bin/launchctl ' : '/usr/bin/systemctl --user '))).toBe(true);

@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { generateOpenClawEnv, writeEnvFile, appendToShellRc, formatEnvForDisplay } from './env-writer.js';
 import type { WrapperConfig, ServiceConfig } from '../core/index.js';
+import { helperEnv } from '../core/credentials/vault-cli.js';
 
 export interface OpenClawInfo {
   installed: boolean;
@@ -120,7 +121,8 @@ export class OpenClawIntegration {
 
     return new Promise((resolve) => {
       const proc = spawn(binaryPath, ['--version'], {
-        stdio: ['ignore', 'pipe', 'pipe']
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: helperEnv(process.env, 'openclaw'),
       });
 
       let stdout = '';

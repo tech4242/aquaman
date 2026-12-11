@@ -13,7 +13,7 @@ This package is the core every other aquaman package talks to: the daemon, vault
 
 **Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
-**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) (latest: [GHSA-9qh6-wffq-9m9v](https://github.com/tech4242/aquaman/security/advisories/GHSA-9qh6-wffq-9m9v), fixed in 0.17.2) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not protect against](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
+**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not do](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
 
 **Requires:** Node.js 18 or later on macOS, Linux or WSL2.
 
@@ -86,7 +86,7 @@ The token is a capability to reach the local proxy, not a credential. Generated 
 
 The Telegram Bot API has no auth header, so there the token travels in the `/bot<TOKEN>` path segment instead. The proxy accepts it there, strips it before the policy check and the request log, and puts the real bot token back at the same position, which is what keeps `/file/bot<TOKEN>/<path>` downloads working.
 
-Trade-off: any local process can reach a loopback port, including other users, where the socket's `0600` shuts them out. The token is the gate there, so the listener stays off until `aquaman hermes setup` or `aquaman openclaw setup` turns it on.
+A loopback port has no file permissions as the socket does. The token is the gate there, and the listener stays off until `aquaman hermes setup` or `aquaman openclaw setup` turns it on.
 
 **Bring your own vault.** aquaman runs no vault service. It injects credentials from the secret store you already run: Keychain, 1Password, HashiCorp Vault, Bitwarden, Keeper, KeePassXC or systemd-creds, or from an encrypted file if you have none. No migration.
 
@@ -105,7 +105,7 @@ Scoped since v0.15.0, because it hands out values rather than injecting them:
 - Served by `aquaman daemon` only. A proxy started by the OpenClaw plugin answers `404 broker_disabled`: that path never materializes a credential.
 - Only refs that are declared resolve (the `env` refs in `~/.aquaman/projects.yaml`, plus anything added with `aquaman broker allow`), and only once you approved them in the daemon's dialog (`aquaman request <ref>`; until `aquaman broker revoke`). Anything else is `404 broker_ref_not_declared` or `404 broker_ref_unapproved`, decided before the reference's item is read, so a refusal reveals nothing about what you store.
 - Over the loopback listener the LLM provider keys are never materialized, declared or not (`404 broker_ref_isolated`). They stay on the proxy path.
-- Declaring a ref is an explicit opt-in to handing that value to processes running as you. Refusals and resolves are both audited.
+- Declaring and approving a ref is an explicit opt-in to handing that value out. The value is then in the process that asked, so this path is not isolation. Refusals and resolves are both audited.
 
 `aquaman get <aquaman://service/key>` (v0.16.0+) is the command-line form, for tools that take a command printing a secret: Docker Sandboxes (`sbx secret set <svc> --command`), the auth command of a provider you define in Codex, Claude Code (`apiKeyHelper`), Hermes (`key_cmd`) and an OpenClaw exec secrets provider ([the form each needs](https://aquaman.sh/docs/helper-commands/)). It only talks to the running daemon, so the same scope applies and every read is audited. It refuses to print to an interactive terminal without `--show`, and prints no trailing newline when another program reads it. The value goes to the program that runs the command.
 
@@ -115,7 +115,7 @@ Scoped since v0.15.0, because it hands out values rather than injecting them:
 aquaman request aquaman://github/token --env GITHUB_TOKEN --json
 ```
 
-`POST /broker/request` is how an agent gets a credential it must not see. The daemon shows a dialog on the machine (macOS: a native dialog; Linux: `zenity` when there is a desktop session). The person types the value, or approves one that is already stored. The value goes from the dialog into the vault, the reference is declared, and the caller receives only a status: `ready`, `stored`, `approved`, `linked`, `declined` or `pending`.
+`POST /broker/request` is how an agent gets a credential it must not see. The daemon asks the person at the machine (macOS: a native dialog; Linux: the account password, asked by polkit after a one-time `sudo aquaman polkit install`, and a `zenity` box when a new value is typed). The person types the value, or approves one that is already stored. The value goes from the dialog into the vault, the reference is declared, and the caller receives only a status: `ready`, `stored`, `approved`, `linked`, `declined` or `pending`.
 
 - The dialog is shown by the daemon, not by the command the agent ran, so the value never passes through that command or its output.
 - The command waits while the dialog is open: 90 seconds by default, `--timeout <seconds>` (10 to 600) to change it. An unanswered dialog is `pending`.
@@ -126,7 +126,7 @@ aquaman request aquaman://github/token --env GITHUB_TOKEN --json
 - Every dialog outcome is written to the audit log. A decline comes back with no command to run.
 - Text the caller supplies is shown as one bounded line at the end of the dialog, with control, formatting and line-break characters removed, so it cannot reshape what the person reads.
 
-It is a way to supply a secret without the agent handling it, and a consent step. It is not a boundary against other software running as you, which can already edit the files that declare references.
+It is a way to supply a secret without the agent handling it, and a consent step. Software running as you is outside what it protects against.
 
 `aquaman init --agent claude-code|codex` is the matching one-step setup: config, daemon, hooks, skill, project and instructions block, with no prompts. See [Using aquaman from an AI agent](https://aquaman.sh/docs/agent-setup/).
 

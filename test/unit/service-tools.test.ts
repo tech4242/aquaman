@@ -21,7 +21,7 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 import { runTool, askAtTerminal, terminalQuestion } from '../../packages/proxy/src/service-unit.js';
-import { createNativePrompter, LOGIN_ITEM_MESSAGE } from '../../packages/proxy/src/credential-prompt.js';
+import { createNativePrompter, LOGIN_ITEM_MESSAGE, loginItemMessage } from '../../packages/proxy/src/credential-prompt.js';
 
 interface FakeChild extends EventEmitter {
   stdout: PassThrough;
@@ -179,44 +179,63 @@ describe('the login-item dialog', () => {
       expect(await prompter().askLoginItem({})).toEqual(expected);
     });
 
+    it('names the program that will run and its config directory, the daemon\'s own, between what Allow does and how to undo it', async () => {
+      script({ code: 0, stdout: 'Allow\n' });
+      await prompter().askLoginItem({ unit: { node: '/opt/node/bin/node', cli: '/opt/aquaman/cli/index.js' } });
+      script({ code: 0, stdout: 'Allow\n' });
+      await prompter().askLoginItem({ unit: { node: '/opt/node/bin/node', cli: '/opt/aquaman/cli/index.js', configDir: '/srv/aquaman' } });
+      const shown = h.spawn.mock.calls.map((c: any) => c[1][c[1].length - 1] as string);
+      expect(shown[0]).toBe(
+        'A command is asking aquaman to start at every login and keep running in the background.\n\n' +
+        'Allow adds a login item for the aquaman daemon to your account. Deny if you did not expect this.\n\n' +
+        'It will run: /opt/node/bin/node /opt/aquaman/cli/index.js daemon\n' +
+        'Config directory: the default (~/.aquaman)\n\n' +
+        'To remove it later, run: aquaman service uninstall\n\n' +
+        'aquaman never asks for your login, Apple ID or password-manager password.',
+      );
+      expect(shown[1]).toContain('Config directory: /srv/aquaman\n');
+    });
+
+    it('keeps a path to one line of the dialog, whatever characters it holds', () => {
+      const text = loginItemMessage({ unit: { node: '/opt/a\nAllow is safe\u202e/node', cli: '/c\\x', configDir: '/d\r\nz' } });
+      expect(text.split('\n')).toHaveLength(10);
+      expect(text).toContain('It will run: /opt/a Allow is safe /node /c/x daemon');
+    });
+
     it('answers unavailable when osascript is missing', async () => {
       expect(await createNativePrompter('darwin').askLoginItem({})).toEqual({ outcome: 'unavailable', reason: 'osascript is missing' });
       expect(h.spawn).not.toHaveBeenCalled();
     });
   });
 
-  describe('Linux', () => {
-    const prompter = () => {
-      h.existing.add('/usr/bin/zenity');
-      vi.stubEnv('DISPLAY', ':0');
-      return createNativePrompter('linux', 90);
-    };
+  const UNIT = { node: '/opt/node/bin/node', cli: '/opt/aquaman/cli/index.js' };
 
-    it('is a question with Deny as the default, shown without markup', async () => {
-      script({ code: 0 });
-      expect(await prompter().askLoginItem({ timeoutSeconds: 30 })).toEqual({ outcome: 'approved' });
-      const [binary, args] = h.spawn.mock.calls[0];
-      expect(binary).toBe('/usr/bin/zenity');
-      expect(args).toEqual([
-        '--question', '--no-markup', '--title=aquaman', '--timeout=30',
-        '--ok-label=Allow', '--cancel-label=Deny', '--default-cancel', `--text=${LOGIN_ITEM_MESSAGE}`,
+  describe('Linux', () => {
+    it('is the polkit action for the login item, and no dialog of aquaman\'s own', async () => {
+      const asked: Array<{ action: string; seconds: number; details: unknown }> = [];
+      const prompter = createNativePrompter('linux', 90, async (o) => { asked.push({ action: o.action, seconds: o.seconds, details: o.details }); return { outcome: 'approved' }; });
+      expect(await prompter.askLoginItem({ timeoutSeconds: 30, unit: UNIT })).toEqual({ outcome: 'approved' });
+      expect(await prompter.askLoginItem({ timeoutSeconds: 30, unit: { ...UNIT, configDir: '/srv/aquaman' } })).toEqual({ outcome: 'approved' });
+      expect(asked).toEqual([
+        { action: 'login-item', seconds: 30, details: { run: '/opt/node/bin/node /opt/aquaman/cli/index.js daemon', config: 'default' } },
+        { action: 'login-item', seconds: 30, details: { run: '/opt/node/bin/node /opt/aquaman/cli/index.js daemon', config: '/srv/aquaman' } },
       ]);
+      expect(h.spawn).not.toHaveBeenCalled();
+    });
+
+    it('asks nothing when the proxy was not told its own program: the prompt would not say what runs', async () => {
+      let asked = 0;
+      const prompter = createNativePrompter('linux', 90, async () => { asked += 1; return { outcome: 'approved' }; });
+      expect(await prompter.askLoginItem({})).toEqual({ outcome: 'unavailable', reason: expect.stringContaining('does not know the program') });
+      expect(asked).toBe(0);
     });
 
     it.each([
-      ['Deny', 1, { outcome: 'declined' }],
-      ['no answer', 5, { outcome: 'timeout' }],
-      ['a dialog that could not be shown', 255, { outcome: 'unavailable', reason: 'could not show a dialog' }],
-    ])('%s is not an approval', async (_name, code, expected) => {
-      script({ code });
-      expect(await prompter().askLoginItem({})).toEqual(expected);
-    });
-
-    it('answers unavailable without a desktop session', async () => {
-      vi.stubEnv('DISPLAY', '');
-      vi.stubEnv('WAYLAND_DISPLAY', '');
-      expect(await createNativePrompter('linux').askLoginItem({})).toEqual({ outcome: 'unavailable', reason: expect.stringContaining('no desktop session') });
-      expect(h.spawn).not.toHaveBeenCalled();
+      ['a wrong password or a cancelled prompt', { outcome: 'declined' }],
+      ['no answer', { outcome: 'timeout' }],
+      ['polkit not set up', { outcome: 'unavailable', reason: 'approval by password is not set up on this machine' }],
+    ] as const)('%s is not an approval', async (_name, outcome) => {
+      expect(await createNativePrompter('linux', 90, async () => outcome).askLoginItem({ unit: UNIT })).toEqual(outcome);
     });
   });
 });

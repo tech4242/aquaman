@@ -102,7 +102,7 @@ The setup is the same as above: the token stored or linked as `github/token`, `a
 - **`exec` matters.** The shell is replaced by the server, so the host's pipes are the server's own stdin and stdout and nothing sits between them.
 - **`|| exit 1` matters.** If aquaman cannot hand out the token (the daemon is not running, the reference is not declared), the server does not start, and aquaman's message with the fix is written to the server's stderr. Without it the server would start with an empty token.
 - **Where the token is:** in the environment of the server process, for as long as it runs. It is not in `.mcp.json`, not in the host's own environment, and not in the environment of the commands the agent runs. Each server start is one entry in `aquaman audit tail`.
-- **The server holds the real value.** This keeps the token out of files and out of the agent's reach through its shell; it does not keep it from the server itself. Nothing redacts what the server sends back, so a server that returns its own token in a tool result puts it in the conversation.
+- **The server holds the real value.** This keeps the token out of files and out of the agent's reach through its shell. To have the server's replies redacted as well, start it [under `aquaman-coder exec`](#a-stdio-server-under-aquaman-coder-exec): a reply that contains the injected value is redacted before it reaches the host.
 - **The token is read once, at start.** After you replace it in the vault, restart the server (in Claude Code, reconnect it from `/mcp`).
 - `aquaman` has to be on the `PATH` the host starts servers with. If it is not, write the absolute paths of `node` and `aquaman`. Claude Code starts a stdio server in the project folder, so a relative path such as `./mcp/server.js` is found there.
 - Claude Code expands `${VAR}` in `command`, `args` and `env` from its own environment. The line above uses `$(...)` and no `${...}`, so nothing in it is expanded by Claude Code. A token supplied as `${GITHUB_TOKEN}` would have to be in Claude Code's own environment, which is what this page avoids.
@@ -133,7 +133,7 @@ aquaman request aquaman://github/token --env GITHUB_TOKEN
 
 Compared with the start command above:
 
-- **Replies are redacted.** A reply that contains a value `exec` injected reaches the host with `[REDACTED:injected-value]` in its place, so a server that returns its own token in a tool result does not put it in the conversation. The match is on the literal value: a server that encodes or transforms it is not caught.
+- **Replies are redacted.** A reply that contains a value `exec` injected reaches the host with `[REDACTED:injected-value]` in its place, so a server that returns its own token in a tool result does not put it in the conversation. The match is on the value as it was injected and in the forms tools commonly print it in (base64, hexadecimal, percent-encoded).
 - **The server gets every variable bound in the project**, not only its own.
 - **The folder decides.** `exec` uses the bindings of the project that covers the folder it is started in, and refuses to run outside one. Claude Code starts a stdio server in the project folder.
 - If none of the project's credentials can be handed out (the daemon is not running, nothing is stored), the server is not started and the reason is on its stderr.

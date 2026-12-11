@@ -1,0 +1,16 @@
+#!/usr/bin/expect -f
+# usage: answer.exp <password|__NONE__|__INT__> <command...>
+# Runs the command on a terminal, answers polkit's password prompt there, and prints the command's exit code.
+set timeout 40
+set pw [lindex $argv 0]
+spawn -noecho {*}[lrange $argv 1 end]
+expect {
+  -re "Password: " {
+    if {$pw eq "__INT__"} { send "\003" } elseif {$pw eq "__NONE__"} { } else { send "$pw\r" }
+    exp_continue
+  }
+  timeout { puts "\n<<expect timeout>>" }
+  eof { }
+}
+lassign [wait] pid spawnid os_error value
+puts "exit=$value"

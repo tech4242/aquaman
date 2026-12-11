@@ -23,7 +23,8 @@ const STDOUT_MAX = 4096;
 /** The first `bw` on the PATH, found without starting anything. */
 function findBw(): string | null {
   for (const dir of (process.env['PATH'] ?? '').split(path.delimiter)) {
-    if (!dir) continue;
+    // An absolute directory only: a relative one names a different file in every working directory.
+    if (!dir || !path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, 'bw');
     try {
       fs.accessSync(candidate, fs.constants.X_OK);

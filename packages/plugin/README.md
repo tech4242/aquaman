@@ -13,7 +13,7 @@ This package is the adapter for the [OpenClaw Gateway](https://openclaw.ai). It 
 
 **Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
-**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) (latest: [GHSA-9qh6-wffq-9m9v](https://github.com/tech4242/aquaman/security/advisories/GHSA-9qh6-wffq-9m9v), fixed in 0.17.2) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not protect against](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
+**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not do](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
 
 **Requires:** Node.js 18 or later for the proxy, on macOS, Linux or WSL2. OpenClaw itself needs the Node version it declares (24.16 or later on current lines).
 
@@ -87,7 +87,7 @@ Telegram is the one bundled channel with an endpoint override. `aquaman openclaw
 
 The Bot API carries its token in the URL path rather than a header, so the loopback token travels in the `/bot<TOKEN>` segment. The proxy accepts it there, strips it, and injects your real bot token from the vault. Setup leaves a channel untouched and says why when it uses a self-hosted `apiRoot`, a `tokenFile`, multiple accounts, or has no vault credential yet.
 
-Other channels are vault storage and `aquaman openclaw migrate` only: OpenClaw uses the token directly, so the proxy is not in the path and those calls are not audited. Discord can be pointed elsewhere only through a process-wide `DISCORD_API_URL` that also moves its WebSocket, which the proxy does not carry; Matrix, Mattermost and Nextcloud Talk already point at your own server. `aquaman openclaw doctor` reports which of your channels are in which group.
+Telegram and model traffic go through the proxy and are audited. Other channels are vault storage and `aquaman openclaw migrate` only: their tokens are stored in the vault (at rest). Discord can be pointed elsewhere only through a process-wide `DISCORD_API_URL` that also moves its WebSocket, which the proxy does not carry; Matrix, Mattermost and Nextcloud Talk already point at your own server. `aquaman openclaw doctor` reports which of your channels are in which group.
 
 ### Transports and access control
 
@@ -96,13 +96,15 @@ The proxy listens two ways, and which one a host uses depends on what that host 
 - **Unix socket** `~/.aquaman/proxy.sock` (`0600`): coding agents and anything else that can dial a socket. File permissions mean only processes running as you can connect.
 - **Loopback TCP** `127.0.0.1:<port>`, token-gated: Hermes (v0.13.0+), OpenClaw model traffic and Telegram (v0.15.0+), because each builds its own HTTP client.
 
-The token is a capability to reach the local proxy, not a credential: generated per install, stored in `~/.aquaman/config.yaml` (`0600`), stripped by the proxy before your real key is injected. Any local process can reach a loopback port, including other users, where the socket's `0600` shuts them out, so the listener stays off until a host needs it. Full table in the [root README](https://github.com/tech4242/aquaman#transports-and-access-control).
+The token is a capability to reach the local proxy, not a credential: generated per install, stored in `~/.aquaman/config.yaml` (`0600`), stripped by the proxy before your real key is injected. A loopback port has no file permissions as the socket does, so the token is the gate there and the listener stays off until a host needs it. Full table in the [root README](https://github.com/tech4242/aquaman#transports-and-access-control).
 
-**What a compromised agent can and can't do**
+**What the agent process gets**
 
-- **Can't read your keys.** They are in the proxy's address space. Since v0.15.0 the proxy this plugin spawns (`aquaman openclaw plugin-mode`) serves no endpoint that returns a credential value. Through v0.14.x it exposed `POST /broker/resolve`, the coding-agent credential broker, to any process that could reach the socket. That is what ClawHub's ClawScan flagged on 0.14.x. Upgrade if you're on 0.12–0.14.
-- **Can** send requests through the proxy to the services in your `services` list while it runs. The socket's `chmod 0o600` keeps other users out, not other processes running as you. Request policy (deny rules, enforced before injection) bounds what those requests can do, and every one is in the hash-chained audit log.
-- **If you also run `aquaman daemon`** for coding agents or the Hermes secret source, refs you declared there (`projects.yaml`, `aquaman broker allow`) and approved in its dialog (`aquaman request <ref>`) can be fetched by any process running as you, since that is what approving a ref means. Both proxies bind `~/.aquaman/proxy.sock`; the one started last owns it, and this plugin's proxy never serves the broker.
+- **Not your keys.** They are in the proxy's address space. The proxy this plugin spawns (`aquaman openclaw plugin-mode`) serves no endpoint that returns a credential value. Use 0.15.0 or later.
+- **Requests through the proxy** to the services in your `services` list. Request policy (deny rules, enforced before injection) bounds what those requests can do, and every one is in the hash-chained audit log.
+- **If you also run `aquaman daemon`** for coding agents or the Hermes secret source: both proxies bind `~/.aquaman/proxy.sock`; the one started last owns it, and this plugin's proxy never serves the broker.
+
+aquaman is not a sandbox: software running as the same user on the machine is outside what it protects against.
 
 **Proxy process**
 
@@ -128,7 +130,7 @@ The token is a capability to reach the local proxy, not a credential: generated 
 
 **Audit log**
 
-- Every credential use is recorded in `~/.aquaman/audit/current.jsonl` with a SHA-256 hash chain so an altered or inserted entry is detectable. The log stays local - no telemetry.
+- Every credential use is recorded under `~/.aquaman/audit/chains/` with a SHA-256 hash chain so an altered or inserted entry is detectable. The log stays local - no telemetry.
 - `aquaman openclaw doctor` surfaces audit log issues; `aquaman audit tail` shows recent entries.
 - Operators can constrain which upstream endpoints get proxied (and therefore credentialed) via the `policy` config in `~/.aquaman/config.yaml`. Denied requests return 403 before any credential is injected.
 
@@ -147,7 +149,7 @@ The token is a capability to reach the local proxy, not a credential: generated 
 - **`dangerous-exec`** on the proxy-manager module: the plugin spawns the proxy as a separate process. This is how credential isolation works.
 - **`tools_reachable_permissive_policy`**: advisory about your tool policy, not an aquaman vulnerability. Set `"tools": { "profile": "coding" }` in `openclaw.json` if your agents handle untrusted input.
 
-ClawHub's ClawScan additionally produces a higher-level review of plugin behavior. Its verdict on 0.14.x was `suspicious` because of the broker endpoint described above; v0.15.0 removes that endpoint from the plugin's proxy. See the publisher note on the package page for context on each item.
+ClawHub's ClawScan additionally produces a higher-level review of plugin behavior. See the publisher note on the package page for context on each item.
 
 `aquaman openclaw setup` appends the plugin to your `plugins.allow` list if you have one, and never creates one. That list governs OpenClaw's own plugins too, including the `anthropic`/`openai` model providers, so a list holding only `aquaman-plugin` blocks them, and setup did exactly that through v0.14.x. If you have that leftover list, add `"anthropic"` and `"openai"` to it. `aquaman openclaw doctor` flags it.
 

@@ -31,6 +31,9 @@ interface CacheEntry {
 export const MISS_TTL_MS = 5000;
 const MISS_MAX = 1000;
 
+/** How long a session confirmed by the vault's CLI is taken as still open while its stamp does not change. */
+export const SESSION_CONFIRMED_MS = 60_000;
+
 export class CachingStore implements CredentialStore {
   private inner: CredentialStore;
   private ttlMs: number;
@@ -45,7 +48,11 @@ export class CachingStore implements CredentialStore {
     this.ttlMs = ttlSeconds * 1000;
   }
 
+  /** Counts what makes a read that is under way out of date: a dropped cache, a write, a delete. */
+  private generation = 0;
+
   private clearAll(): void {
+    this.generation++;
     this.cache.clear();
     this.misses.clear();
   }
@@ -56,8 +63,38 @@ export class CachingStore implements CredentialStore {
     return `${service}\u0000${key}`;
   }
 
+  /** The stamp of the vault CLI's session state under which it last confirmed the session. */
+  private confirmedStamp: string | undefined;
+  private confirmedAt = 0;
+
+  /**
+   * Before anything is answered from memory on a vault a session opens: the
+   * session has to be the one the vault's CLI last confirmed. Its state on
+   * disk is looked at (a `stat`), and when that changed, or cannot be seen,
+   * the CLI is asked. A session ended outside this process (`bw lock`) is
+   * therefore found before a cached value is served, not at the next read
+   * that happens to reach the CLI. If the CLI cannot be asked the call
+   * fails: nothing is served on a session nobody confirmed.
+   */
+  private async confirmSession(): Promise<void> {
+    if (!this.inner.sessionStamp || !this.inner.checkSession) return;
+    if (this.inner.vaultState?.() === 'locked') return;
+    // Taken before the CLI is asked: a change after this point is seen next time.
+    const stamp = this.inner.sessionStamp();
+    // An unchanged stamp is believed for a minute and no longer: the file
+    // that was found may be one the CLI no longer keeps its session in.
+    if (stamp !== null && stamp === this.confirmedStamp && Date.now() - this.confirmedAt < SESSION_CONFIRMED_MS) return;
+    this.confirmedStamp = undefined;
+    if ((await this.inner.checkSession()) === 'locked') this.clearAll();
+    else if (stamp !== null) {
+      this.confirmedStamp = stamp;
+      this.confirmedAt = Date.now();
+    }
+  }
+
   async get(service: string, key: string): Promise<string | null> {
     const k = this.cacheKey(service, key);
+    if (this.cache.has(k) || this.misses.has(k)) await this.confirmSession();
     const entry = this.cache.get(k);
     // A value read through one link, or from aquaman's own item, is not the
     // value of the reference once its link is made, changed or removed.
@@ -74,6 +111,7 @@ export class CachingStore implements CredentialStore {
     const missed = this.misses.get(k);
     if (missed && missed.link === link && Date.now() - missed.at < (this.longMisses.has(k) ? this.ttlMs : Math.min(MISS_TTL_MS, this.ttlMs))) return null;
     let value: string | null;
+    const generation = this.generation;
     try {
       value = await this.inner.get(service, key);
     } catch (err) {
@@ -82,6 +120,9 @@ export class CachingStore implements CredentialStore {
       if ((err as { code?: unknown } | null)?.code === 'vault_locked') this.clearAll();
       throw err;
     }
+    // A read that began before the cache was dropped, or before a write, may
+    // hold what was there before. It is answered and not kept.
+    if (generation !== this.generation) return value;
     if (value !== null) {
       this.cache.set(k, { value, fetchedAt: Date.now(), link });
       this.misses.delete(k);
@@ -102,6 +143,7 @@ export class CachingStore implements CredentialStore {
    * read it: the audit anchor.
    */
   async getFresh(service: string, key: string): Promise<string | null> {
+    this.generation++;
     this.cache.delete(this.cacheKey(service, key));
     this.misses.delete(this.cacheKey(service, key));
     return this.get(service, key);
@@ -122,12 +164,14 @@ export class CachingStore implements CredentialStore {
 
   async set(service: string, key: string, value: string, metadata?: Record<string, string>): Promise<void> {
     await this.inner.set(service, key, value, metadata);
+    this.generation++;
     this.cache.delete(this.cacheKey(service, key));
     this.misses.delete(this.cacheKey(service, key));
   }
 
   async delete(service: string, key: string): Promise<boolean> {
     const deleted = await this.inner.delete(service, key);
+    this.generation++;
     this.cache.delete(this.cacheKey(service, key));
     return deleted;
   }
@@ -188,6 +232,10 @@ export class CachingStore implements CredentialStore {
       if (state === 'locked') this.clearAll();
       return state;
     };
+  }
+
+  get sessionStamp(): (() => string | null) | undefined {
+    return this.inner.sessionStamp ? () => this.inner.sessionStamp!() : undefined;
   }
 
   get forgetSession(): (() => void) | undefined {

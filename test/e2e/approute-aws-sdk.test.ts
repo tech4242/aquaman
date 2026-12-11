@@ -19,12 +19,15 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { createCredentialProxy, createBrokerScope, createServiceRegistry, type CredentialProxy, type RequestInfo } from 'aquaman-proxy';
 import { MemoryStore } from 'aquaman-core';
 import { EncryptedFileStore } from '../../packages/proxy/src/core/credentials/store.js';
+import { approveRoutesInFile } from '../helpers/approve-ref.js';
 import { createSandbox, fakeProxy, json, startDaemon, freePort, CODER_CLI, TSX, PASSWORD, type Sandbox, type RunResult, type FakeProxy } from './cov-cli-core-helpers.js';
+import { auditTextOf } from '../helpers/audit-log.js';
 import { startAwsStandIn, type AwsStandIn } from '../helpers/aws-stand-in.js';
 import { SIGV4_PLACEHOLDER_SECRET } from '../../packages/proxy/src/sigv4.js';
 
@@ -368,6 +371,8 @@ describe('aws with a real daemon, up to the point a request would leave the mach
     expect((await coder(['init', '--agent', 'claude-code', '--no-hooks', '--json'])).code).toBe(0);
     const bound = await coder(['bind', 'AWS_ACCESS_KEY_ID=aquaman://aws/access_key_id', '--via-proxy', 'AWS_ENDPOINT_URL', '--json']);
     expect(bound.code, bound.stderr || bound.stdout).toBe(0);
+    // What the daemon records when a person allows the route in its dialog.
+    await approveRoutesInFile(sb.config, PASSWORD, 'aws/access_key_id');
     await startDaemon(sb);
   }, T * 2);
 
@@ -419,8 +424,11 @@ describe('aws with a real daemon, up to the point a request would leave the mach
         req.end();
       });
     // The route token, as a command started by exec would hold it.
-    const ran = await coder(['exec', '--', 'node', '-e', 'console.log(Buffer.from(process.env.AWS_ACCESS_KEY_ID).toString("hex"))']);
-    const token = Buffer.from(ran.stdout.trim().split('\n').pop()!, 'hex').toString();
+    // Written to a file: on the command's output the token is redacted, also as hexadecimal or base64.
+    const tokenFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aq-route-token-')), 'token');
+    const ran = await coder(['exec', '--', 'node', '-e', 'require("fs").writeFileSync(process.argv[1], process.env.AWS_ACCESS_KEY_ID); console.log(Buffer.from(process.env.AWS_ACCESS_KEY_ID).toString("hex"))', tokenFile]);
+    const token = fs.readFileSync(tokenFile, 'utf8');
+    expect(ran.stdout).not.toContain(Buffer.from(token).toString('hex'));
     expect(token).toMatch(/^aqm_rt_[0-9a-f]{48}$/);
 
     const rows: Array<[string, string, Record<string, string>, string, number, string | undefined]> = [
@@ -441,7 +449,7 @@ describe('aws with a real daemon, up to the point a request would leave the mach
       expect(res.body, name).not.toContain(REAL_SECRET);
     }
 
-    const audit = fs.readFileSync(path.join(sb.config, 'audit', 'current.jsonl'), 'utf-8');
+    const audit = auditTextOf(path.join(sb.config, 'audit'));
     expect(audit).toContain('"aws"');
     expect(audit).not.toMatch(/aqm_rt_/);
     expect(audit).not.toContain(REAL_SECRET);

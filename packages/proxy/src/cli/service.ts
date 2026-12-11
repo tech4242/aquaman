@@ -42,7 +42,20 @@ async function consentByDialog(helpers: ServiceCliHelpers, socketPath: string, t
   }
   const { status, json } = response;
   if (status !== 200) return { outcome: 'error', error: String(json.error), code: json.code, fix: json.fix };
-  if (json.status === 'approved') return { outcome: 'approved' };
+  if (json.status === 'approved') {
+    // The dialog named the daemon's own program, and the unit is written from that. An answer without it is not one of this version's daemon.
+    const unit = json.unit;
+    const isPath = (v: unknown): v is string => typeof v === 'string' && path.isAbsolute(v);
+    if (typeof unit !== 'object' || unit === null || !isPath(unit.node) || !isPath(unit.cli) || (unit.config_dir !== undefined && !isPath(unit.config_dir))) {
+      return {
+        outcome: 'error',
+        error: 'The daemon approved a login item without saying which program it showed in its dialog',
+        code: 'consent_without_unit',
+        fix: 'Restart the daemon so that it is this version (aquaman stop, then aquaman daemon), then run this command again',
+      };
+    }
+    return { outcome: 'approved', unit: { nodePath: unit.node, cliPath: unit.cli, ...(unit.config_dir === undefined ? {} : { configDirEnv: unit.config_dir }) } };
+  }
   if (json.status === 'declined') return { outcome: 'declined', reason: String(json.reason) };
   return { outcome: 'pending', reason: String(json.reason ?? 'no answer') };
 }
@@ -96,6 +109,7 @@ export function renderResult(result: Record<string, unknown>): string[] {
     lines.push('\nNothing was changed.');
   }
   if (result['warning']) lines.push(`Warning: ${result['warning']}`);
+  if (result['runs']) lines.push(String(result['runs']));
   if (result['note']) lines.push(String(result['note']));
   if (result['status'] === 'installed' || result['status'] === 'already_installed') {
     lines.push(`Log: ${result['log']}`, 'Remove it with: aquaman service uninstall');

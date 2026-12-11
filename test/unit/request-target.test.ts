@@ -130,6 +130,9 @@ describe('policyMethods', () => {
       ['?%5Fmethod=DELETE', ['POST', 'DELETE']],
       ['?_method=%44ELETE', ['POST', 'DELETE']],
       ['?_METHOD=PUT', ['POST', 'PUT']],
+      ['?[_method]=DELETE', ['POST', 'DELETE']],
+      ['?%5B_method%5D=DELETE', ['POST', 'DELETE']],
+      ['?_method]=DELETE', ['POST', 'DELETE']],
       ['?_method=GET&_method=DELETE', ['POST', 'GET', 'DELETE']],
       ['?_method=PUT+PATCH', ['POST', 'PUT', 'PATCH']],
       // Not the parameter, no value, or nothing at all.

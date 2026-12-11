@@ -29,7 +29,7 @@ Three things aquaman does:
 
 **Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
-**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) (latest: [GHSA-9qh6-wffq-9m9v](https://github.com/tech4242/aquaman/security/advisories/GHSA-9qh6-wffq-9m9v), fixed in 0.17.2) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not protect against](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
+**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not do](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
 
 **Requires:** Node.js 18 or later on macOS, Linux or WSL2.
 
@@ -61,7 +61,7 @@ Aquaman ships as four packages sharing one vault and one daemon, plus two host i
 | **[`aquaman-coder`](packages/coder/)** | AI coding-agent adapter. Project-scoped `aquaman://service/key` references resolved per Bash tool call. | If you use Claude Code or Codex. |
 | **[`aquaman-hermes`](packages/hermes/)** | Hermes agent-host plugin (Python; in the Hermes plugin catalog and on PyPI). Points Hermes at an opt-in, token-gated loopback listener via its native `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL`; adds an in-session `/aquaman-status` command, tool, and health probe. Isolation is proxy-side; the plugin holds no credentials. | If you run the Hermes agent host. `hermes plugins install aquaman` |
 | **Docker Sandboxes** | Not a package: a separate path that needs only `aquaman-proxy`. Docker's own proxy injects the secrets; `aquaman get` supplies them from your vault, with the allow-list and audit log. | If you run agents in Docker Sandboxes. See [Quick Start 5](#5-docker-sandboxes-secrets-from-your-own-vault). |
-| **OpenShell** | Not a package: `aquaman daemon` becomes the OpenShell gateway's credential driver. OpenShell isolates the key from the sandbox; aquaman supplies it from your vault by reference, with the allow-list and audit log. | If you run agents in OpenShell sandboxes. See [Quick Start 6](#6-your-vault-as-the-nvidia-openshell-credential-driver). |
+| **OpenShell** | Not a package: `aquaman daemon` becomes the OpenShell gateway's credential driver. OpenShell isolates the key from the sandbox; aquaman supplies it from your vault by reference, with the allow-list and audit log. | If you run agents in OpenShell sandboxes. See [Quick Start 6](#6-your-vault-as-the-openshell-credential-driver). |
 
 A single `aquaman` CLI surfaces all of them: top-level commands for vault and audit, `aquaman openclaw ...` for the OpenClaw integration, `aquaman coder ...` for the coding-agent integration (delegates to `aquaman-coder` under the hood), `aquaman hermes ...` for Hermes, and `aquaman openshell ...` for the OpenShell driver.
 
@@ -149,7 +149,7 @@ When Claude Code or Codex runs a shell command in `~/code/my-app`, aquaman's hoo
 - Pipes stdout/stderr through a redactor that prepends a value-based pattern for each resolved value: **whatever string was injected gets redacted, regardless of shape** (Atlassian tokens, Notion secrets, internal-API keys - none of them need to match a known provider format). Generic shape-based patterns (sk-ant-, ghp_, sk_live_, AKIA…, JWTs, PEM blocks, ATATT3xF…) still run after as defense-in-depth for secrets the child surfaces that we did NOT inject.
 - Cleans up when the command exits.
 
-**Claude Code sandbox:** it blocks Unix sockets by default, so `aquaman coder setup claude-code` allowlists the proxy socket on macOS (`sandbox.network.allowUnixSockets`). Linux and WSL2 ignore that list, where the only option is `sandbox.network.allowAllUnixSockets: true`, which opens every Unix socket to sandboxed commands.
+**Claude Code sandbox:** it blocks Unix sockets by default, so `aquaman coder setup claude-code` allowlists the proxy socket on macOS (`sandbox.network.allowUnixSockets`). Linux and WSL2 ignore that list; there the setting that works is `sandbox.network.allowAllUnixSockets: true`.
 
 **Codex:** approve the aquaman hooks in Codex's startup hook review after setup (Codex skips new hooks until you trust them). Its sandbox also blocks the proxy socket by default; `aquaman coder setup codex` prints the `config.toml` permissions profile that allows it. Codex hooks cannot rewrite shell output, so redaction happens inside `aquaman-coder exec`. Details in [`packages/coder/README.md`](packages/coder/README.md#codex).
 
@@ -250,13 +250,13 @@ On the proxy paths the agent sees a local endpoint plus a marker: the `aquaman-p
 
 | Layer | What it does | What it stops |
 |---|---|---|
-| **Process isolation** | Credentials in a separate process, reached over a Unix socket (`chmod 0o600`) or a token-gated loopback listener | Compromised agent can't read proxied keys: different address space |
+| **Process isolation** | Credentials in a separate process, reached over a Unix socket (`chmod 0o600`) or a token-gated loopback listener | A compromised agent can't read proxied keys out of its own process: they are in another one |
 | **Broker scope** | Only `aquaman daemon` hands out values, and only for refs you declared; OpenClaw-hosted proxies never do (v0.15.0+) | An agent can't pull arbitrary vault entries through the socket |
 | **Service allowlisting** | `proxiedServices` controls which APIs the agent can reach | Agent can't talk to services you didn't authorize |
 | **Request policies** | Method + path rules per service, enforced before credential injection | Agent can reach Anthropic but not its admin API; can draft emails but not send them |
-| **Audit trail** | SHA-256 hash-chained log of every credential use, with its last position anchored in your vault | Post-incident forensics, compliance evidence; `aquaman audit verify` notices an altered entry and a log cut short, emptied or rebuilt ([limits](docs/compliance/nist-800-53.md)) |
+| **Audit trail** | SHA-256 hash-chained log of every credential use, with its last position anchored in your vault | Post-incident forensics, compliance evidence; `aquaman audit verify` detects an altered, inserted or deleted entry, and a log cut short before its anchored entry, emptied or rebuilt |
 | **Per-tool-call broker (coder)** | `aquaman-coder exec` materializes creds for one command at a time | Credentials don't sprawl across the agent's shell environment |
-| **Output redaction (coder)** | `aquaman-coder exec` pipes stdout/stderr through a redactor that scrubs each value it just injected verbatim - plus generic provider patterns as a fallback | Even arbitrary, shape-less credentials never reach the agent transcript |
+| **Output redaction (coder)** | `aquaman-coder exec` pipes stdout/stderr through a redactor that scrubs each value it just injected verbatim - plus generic provider patterns as a fallback | A credential of any shape is scrubbed from the transcript when it is printed as it is |
 
 ### Transports and access control
 
@@ -270,7 +270,7 @@ Hermes and OpenClaw each build their own HTTP client and can't dial a socket, so
 
 The token is a capability to reach the local proxy, not a credential. Generated per install, stored in `~/.aquaman/config.yaml` (`0600`), sent by the host as its provider api key. The proxy checks it, strips it, injects your real key. Telegram has no auth header, so there the token rides in the `/bot<TOKEN>` path segment instead.
 
-Trade-off: any local process can reach a loopback port, including other users, where the socket's `0600` shuts them out. The token is the gate there, so the listener stays off until `aquaman hermes setup` or `aquaman openclaw setup` turns it on.
+A loopback port has no file permissions as the socket does. The token is the gate there, and the listener stays off until `aquaman hermes setup` or `aquaman openclaw setup` turns it on.
 
 ### Channel credentials on current OpenClaw (2026.7.33 and later)
 
@@ -281,9 +281,9 @@ Trade-off: any local process can reach a loopback port, including other users, w
 
 Each channel builds its own HTTP client per request, so the plugin's `fetch` interceptor no longer sees channel traffic on these versions. Routing a channel needs an endpoint override from the host, and Telegram is the only one that has it: `aquaman openclaw setup` points `channels.telegram.apiRoot` at the proxy and sets the bot token to a reference that aquaman's secrets provider answers with the loopback token (on OpenClaw before 2026.6.5, the token itself).
 
-For the rest, your token stays in the vault but OpenClaw uses it directly, so the proxy is not in the path and those calls are not audited. `aquaman openclaw doctor` lists which of your configured channels are in which group. Model providers are unaffected.
+Telegram and model traffic go through the proxy, and each request is audited. For the other channels the token is stored in the vault (at rest). `aquaman openclaw doctor` lists which of your configured channels are in which group.
 
-**What same-user isolation can't do.** The socket's `0o600` keeps other users out, not other processes running as you. Such a process can send requests through the proxy while it runs (bounded by request policy, recorded in the audit log) and can fetch refs you declared, which is what declaring means. It cannot read the keys the proxy injects. For a harder boundary, run the agent as a different OS user or in a sandbox.
+**Scope.** aquaman protects credentials from the agent and from apps routed through it. Software running as the same user on the machine is outside what it protects against. For a harder boundary, run the agent as a different OS user or in a sandbox.
 
 Detailed model - per-integration specifics (HTTP interceptor scope, auth profiles, scanner findings, ClawScan publisher note) - lives in [`packages/plugin/README.md`](packages/plugin/README.md) and [`packages/coder/README.md`](packages/coder/README.md).
 
@@ -296,7 +296,7 @@ Aquaman ships runnable conformance tests under `test/compliance/` mapped to:
 - **BSI TR-02102-1** Version 2026-01: the `encrypted-file` vault's parameters and the local tokens (`test/compliance/bsi/`)
 - **OWASP Top 10 for Agentic Applications 2026** and **for LLM Applications 2025**: ASI02, ASI03, ASI04, ASI09, LLM02, LLM06 (`test/compliance/owasp-agentic/` and the tests the mapping links)
 
-Plus alignment narratives for CISA/Five-Eyes "Careful Adoption of Agentic AI Services" (April 2026) and CSA MAESTRO. An attack the code does not stop is written as a known-limit row in the test and stated in the mapping. The tests run as part of `npm test`. See [`docs/compliance/`](docs/compliance/) for the mappings.
+Plus alignment narratives for CISA/Five-Eyes "Careful Adoption of Agentic AI Services" (April 2026) and CSA MAESTRO. The tests run as part of `npm test`. See [`docs/compliance/`](docs/compliance/) for the mappings.
 
 
 ## Request Policies
@@ -368,17 +368,17 @@ With `bitwarden` the daemon starts and stays up while the vault is locked, for e
 
 Backends with a per-access cost, like `1password` (a biometric prompt per read in desktop-app mode), `bitwarden` (~1-2 s CLI spawn), `keeper` (a Commander spawn that logs in and syncs) and `vault` (an HTTP round-trip), are cached **in the daemon's memory** for 15 minutes by default, so a busy agent session unlocks the vault once per window instead of once per request. The other backends are already fast or cache internally, so caching is off for them by default. Tune with `credentials.cacheTtlSeconds` in `~/.aquaman/config.yaml` (or `AQUAMAN_CACHE_TTL`); `0` disables.
 
-The honest trade-off: a per-access biometric prompt is a user-presence check, and the cache removes per-access presence for the TTL window. For unattended agents that prompt never gets answered, so the vault gets abandoned for a plaintext `.env`, which is strictly worse. The cache does **not** move the isolation boundary: values live only in the proxy process (where they already transit on every request), are never written to disk, and are invalidated immediately when you rotate through `aquaman credentials add`. Writes always go to your vault. Conformance-tested in [`test/compliance/cache-residency.test.ts`](test/compliance/cache-residency.test.ts). For zero prompts with 1Password, use a service account scoped to the `aquaman` vault; `aquaman doctor` will point you there.
+The trade-off: a per-access biometric prompt is a user-presence check, and the cache removes per-access presence for the TTL window. For unattended agents that prompt never gets answered, so the vault gets abandoned for a plaintext `.env`, which is strictly worse. The cache does **not** move the isolation boundary: values live only in the proxy process (where they already transit on every request), are never written to disk, and are invalidated immediately when you rotate through `aquaman credentials add`. Writes always go to your vault. Conformance-tested in [`test/compliance/cache-residency.test.ts`](test/compliance/cache-residency.test.ts). For zero prompts with 1Password, use a service account scoped to the `aquaman` vault; `aquaman doctor` will point you there.
 
 ### Audit log size
 
-The audit log is kept in files of 10 MB. When the current file is full it is set aside, and the ten most recent of those are kept, so the log holds about 110 MB before the oldest entries are deleted. `audit.maxArchives` in `~/.aquaman/config.yaml` changes that number; `0` keeps every file.
+The audit log is kept in files of at most 10 MB under `~/.aquaman/audit/chains/`, one per process that writes and a new one when a file is full. The log holds about 110 MB before the oldest files are deleted. `audit.maxArchives` in `~/.aquaman/config.yaml` changes that (the limit is 10 MB times that number plus one); `0` keeps every file.
 
 ## How aquaman compares
 
-Most agent hosts now protect credentials in some way, and tools such as 1Password `op run`, fnox, dotenvx, Doppler and Infisical cover similar ground. The difference that matters is whether a key is injected at egress, so the program never holds it, or into the program's environment. aquaman injects at egress for traffic through its proxy and into the environment for a coding agent's commands. Its place is the vault you already have, across several hosts, with setup and credential requests an agent can run itself and a hash-chained log of each use. It is not a sandbox and it is not a boundary against other software running as you. It has one maintainer; its release record, tests and OpenSSF Scorecard are public.
+Most agent hosts now protect credentials in some way, and tools such as 1Password `op run`, fnox, dotenvx, Doppler and Infisical cover similar ground. The difference that matters is whether a key is injected at egress, so the program never holds it, or into the program's environment. aquaman injects at egress for traffic through its proxy and into the environment for a coding agent's commands. Its place is the vault you already have, across several hosts, with setup and credential requests an agent can run itself and a hash-chained log of each use. It is not a sandbox. Its release record, tests and OpenSSF Scorecard are public.
 
-The full table, when to pick something else, and the limits: [aquaman compared with other approaches](https://aquaman.sh/docs/compare/).
+The full table, when to pick something else, and what aquaman does not do: [aquaman compared with other approaches](https://aquaman.sh/docs/compare/).
 
 ## License
 

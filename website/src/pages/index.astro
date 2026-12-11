@@ -83,7 +83,7 @@ const scorecard = await scorecardScore();
         </div>
         <div class="sides">
           <figure class="box">
-            <figcaption>What your agent holds</figcaption>
+            <figcaption>What a routed app holds</figcaption>
             <pre><code>OPENAI_API_KEY=<span class="masked">aqm_rt_…</span>
 <span class="prompt"># a local token. Not the key.</span></code></pre>
           </figure>
@@ -192,7 +192,7 @@ const scorecard = await scorecardScore();
           </div>
           <div class="box core">
             <Sprite name="OCTOPUS" px={3} lit />
-            <div><b>aquaman</b><span>One daemon on your machine. It checks your rules, hands over or adds the key, and writes every use to one log.</span></div>
+            <div><b>aquaman</b><span>One daemon on your machine. It checks your rules, hands over or adds the key, and writes each use that goes through it to one log.</span></div>
           </div>
           <p class="updown">&#9650;&#9660;</p>
           <div class="box core vault">
@@ -222,16 +222,16 @@ const scorecard = await scorecardScore();
             <h3>You approve</h3>
             <p>A new key is typed into a system dialog, never into the chat.</p>
             <pre><code><span class="prompt">&gt; </span>aquaman request <span class="ref">aquaman://github/token</span>
-{`{ "status": "stored" }`}</code></pre>
+stored: aquaman://github/token</code></pre>
           </article>
           <article class="box">
             <h3>Rules per request</h3>
-            <p>You say which calls may use a key. The rest get a 403.</p>
+            <p>For calls that go through aquaman, you say which may use a key. The rest get a 403.</p>
             <pre><code><span class="prompt">DELETE /v1/customers/cus_1</span>
 <span class="masked">403 denied by policy</span></code></pre>
           </article>
           <article class="box">
-            <h3>Every use is logged</h3>
+            <h3>What goes through it is logged</h3>
             <p>Who asked, for what, how it ended. Chained by SHA-256.</p>
             <pre><code><span class="prompt">&gt; </span>aquaman audit tail
 <span class="prompt">route </span>stripe use POST /stripe/v1/refunds OK 200

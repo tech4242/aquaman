@@ -50,6 +50,21 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 // folder "UID" can never smuggle a second command into a batch line.
 const KEEPER_UID = /^[A-Za-z0-9_-]{16,32}$/;
 
+/**
+ * A UID and the flags of its command, in an order Commander's parser reads as
+ * meant. URL-safe base64 can begin with `-` (one UID in 64 does), and such a
+ * UID in the usual place would be read as an option. It goes after the flags
+ * and a `--`, which Commander passes on to the command's own argparse parser.
+ */
+function uidWithFlags(uid: string, flags: string[]): string[] {
+  return uid.startsWith('-') ? [...flags, '--', uid] : [uid, ...flags];
+}
+
+/** A name from Keeper for an error message: one bounded line of printable ASCII. */
+function displayable(text: string): string {
+  return text.replace(/[^\x20-\x7e]/g, '?').slice(0, 80);
+}
+
 export function keeperTitle(service: string, key: string): string {
   return `${TITLE_PREFIX}::${service}::${key}`;
 }
@@ -152,7 +167,7 @@ export class KeeperStore implements CredentialStore {
 
   /** Records in the aquaman folder, by title. */
   private records(): Map<string, string[]> {
-    const out = this.run(['get', this.folderUid, '--format', 'json']);
+    const out = this.run(['get', ...uidWithFlags(this.folderUid, ['--format', 'json'])]);
     let parsed: any;
     try {
       parsed = JSON.parse(out);
@@ -162,6 +177,10 @@ export class KeeperStore implements CredentialStore {
     const byTitle = new Map<string, string[]>();
     for (const r of Array.isArray(parsed?.records) ? parsed.records : []) {
       if (typeof r?.record_uid !== 'string' || typeof r?.record_name !== 'string') continue;
+      // The UID goes on a command line. One that is not a UID is not passed on, and not skipped either: a record that seemed absent would be written a second time.
+      if (!KEEPER_UID.test(r.record_uid)) {
+        throw new Error(`Keeper answered with a record UID that is not a UID for "${displayable(r.record_name)}"; nothing was read or written`);
+      }
       const list = byTitle.get(r.record_name) ?? [];
       list.push(r.record_uid);
       byTitle.set(r.record_name, list);
@@ -180,7 +199,7 @@ export class KeeperStore implements CredentialStore {
   async get(service: string, key: string): Promise<string | null> {
     const uid = this.findUid(service, key);
     if (!uid) return null;
-    const out = this.run(['get', uid, '--format', 'password']);
+    const out = this.run(['get', ...uidWithFlags(uid, ['--format', 'password'])]);
     // Commander prints the password followed by a newline.
     const value = out.replace(/\r?\n$/, '');
     return value.length > 0 ? value : null;
@@ -192,7 +211,7 @@ export class KeeperStore implements CredentialStore {
     const uid = this.findUid(service, key);
     const encoded = `$BASE64:${Buffer.from(value, 'utf-8').toString('base64')}`;
     const line = uid
-      ? `record-update -r ${uid} ${quote(`password=${encoded}`)}`
+      ? `record-update ${uid.startsWith('-') ? `-r${uid}` : `-r ${uid}`} ${quote(`password=${encoded}`)}`
       : `record-add --folder=${this.folderUid} -t ${quote(keeperTitle(service, key))} -rt login ${quote(`password=${encoded}`)}`;
     this.runStdin([line]);
 
@@ -204,7 +223,7 @@ export class KeeperStore implements CredentialStore {
   async delete(service: string, key: string): Promise<boolean> {
     const uid = this.findUid(service, key);
     if (!uid) return false;
-    this.run(['rm', '-f', uid]);
+    this.run(['rm', '-f', ...uidWithFlags(uid, [])]);
     return true;
   }
 

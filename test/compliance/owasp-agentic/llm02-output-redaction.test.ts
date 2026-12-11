@@ -11,9 +11,7 @@
  *
  * The redactor is assembled the way `exec` assembles it: literal patterns for
  * each injected value in front of the built-in shape patterns, applied as a
- * stream with a hold-back as long as the longest value.
- *
- * Two shapes are known to get through and are `it.fails` rows stating why.
+ * stream.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -59,12 +57,10 @@ const SHAPES: Shape[] = [
   {
     name: 'base64, as a verbose HTTP client prints Basic auth (curl -v -u user:$TOKEN)',
     output: `> Authorization: Basic ${b64(`user:${VALUE}`)}\n`,
-    limit: 'only the literal value is matched; an encoding of it is a different string',
   },
   {
     name: 'colour codes inside the value (env | grep --color=always declared)',
     output: 'DECL=REALSECRET-\u001b[01;31m\u001b[Kdeclared\u001b[m\u001b[K-FFFFFFFF\n',
-    limit: 'escape sequences are not removed before matching, so the value is no longer contiguous',
   },
 ];
 
@@ -153,12 +149,23 @@ describe('LLM02: an injected value does not reach the transcript', () => {
     });
   });
 
-  describe('known limits', () => {
-    for (const shape of SHAPES.filter((s) => s.limit)) {
-      // Current limit: see `shape.limit` in the row; the assertion is what should hold.
-      it.fails(`should be redacted, is not yet: ${shape.name} (${shape.limit})`, () => {
-        const out = redactStream([shape.output]);
-        expect(recoverable(out, VALUE)).toBe(false);
+  describe('printed another way by an ordinary tool', () => {
+    const forms: Array<[string, (v: string) => string]> = [
+      ['base64 at each byte offset', (v) => [0, 1, 2].map((n) => b64('u'.repeat(n) + ':' + v)).join(' ')],
+      ['base64url', (v) => Buffer.from(`??>>${v}`).toString('base64url')],
+      ['hexadecimal, lower and upper case', (v) => `${Buffer.from(v).toString('hex')} ${Buffer.from(v).toString('hex').toUpperCase()}`],
+      ['percent-encoded', (v) => `https://example.test/cb?token=${encodeURIComponent(v + '/+ &')}`],
+      ['colour codes after every character', (v) => [...v].join('\u001b[31m\u001b[K')],
+    ];
+    for (const [name, write] of forms) {
+      it(`redacted at every split point: ${name}`, () => {
+        const text = `out: ${write(VALUE)} end\n`;
+        for (let cut = 1; cut < text.length; cut++) {
+          const out = redactStream([text.slice(0, cut), text.slice(cut)]);
+          expect(recoverable(out, VALUE), `cut at ${cut}: ${out}`).toBe(false);
+          expect(out.toLowerCase().includes(Buffer.from(VALUE).toString('hex')), `cut at ${cut}: hex`).toBe(false);
+          expect(out.endsWith(' end\n'), `cut at ${cut}: the text after it is kept`).toBe(true);
+        }
       });
     }
   });

@@ -338,11 +338,11 @@ describe('proxy daemon: failure and refusal paths', () => {
       await start();
       await store.set('github', 'token', SECRET);
       declared.add('github/token');
-      expect(JSON.parse((await postJson('/broker/available', { refs: [{ service: 'github', key: 'token' }] })).body)).toEqual({ available: [true] });
+      expect(JSON.parse((await postJson('/broker/available', { refs: [{ service: 'github', key: 'token' }] })).body)).toEqual({ available: [true], unapproved: [] });
       store.failGet = true;
       const res = await postJson('/broker/available', { refs: [{ service: 'github', key: 'token' }, { service: 'github', key: 'other' }] });
       expect(res.status).toBe(200);
-      expect(JSON.parse(res.body)).toEqual({ available: [false, false] });
+      expect(JSON.parse(res.body)).toEqual({ available: [false, false], unapproved: [] });
       expect(res.body).not.toContain('backend locked');
     });
   });

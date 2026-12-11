@@ -67,8 +67,14 @@ describe('cli-core: aquaman request', () => {
     const out = JSON.parse(r.stdout);
     expect(out.status).toBe('pending');
     expect(out.reason).toContain('made up by whatever answered');
-    expect(out.reason).toContain('the question is not put at a terminal here');
-    expect(out.fix).toMatch(/^Start the daemon inside your desktop session/);
+    if (process.platform === 'linux') {
+      // No typed yes exists there, and with no step from the daemon the command names the one-time setup.
+      expect(out.reason).toContain('no approval could be asked for');
+      expect(out.fix).toMatch(/sudo aquaman polkit install$/);
+    } else {
+      expect(out.reason).toContain('the question is not put at a terminal here');
+      expect(out.fix).toMatch(/^Start the daemon inside your desktop session/);
+    }
     expect(r.stderr).not.toContain('Type yes');
     // Nothing was declared and no vault was opened or written.
     expect(fs.existsSync(path.join(sb.config, 'config.yaml'))).toBe(false);

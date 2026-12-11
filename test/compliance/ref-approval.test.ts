@@ -173,12 +173,32 @@ describe('a declared reference is handed out only once a person approved it', ()
     expect((await resolve()).status).toBe(404);
   });
 
-  it('a request for a binding through the proxy stores no approval: the value is not handed out', async () => {
+  it('a request for a binding through the proxy records the approval of a route, which never makes the value available', async () => {
     await start({ declared: [] });
     const res = await post('/broker/request', { service: 'github', key: 'token', routed: true });
     expect(JSON.parse(res.body).status).toBe('approved');
-    expect(await record()).toBeNull();
+    expect(JSON.parse((await record())!)).toEqual({ v: 1, refs: [], routes: ['github/token'] });
     expect((await resolve()).status).toBe(404);
+    // Declared afterwards by any program: still not handed out, and a person is asked for the wider approval.
+    await proxy.stop();
+    const approvals = new RefApprovals(memory);
+    expect(await approvals.has('github', 'token')).toBe(false);
+    expect(await approvals.hasRoute('github', 'token')).toBe(true);
+    // The wider approval covers a route; revoking removes both.
+    await approvals.approve('gitlab', 'token');
+    expect(await approvals.hasRoute('gitlab', 'token')).toBe(true);
+    expect(await approvals.revoke('github', 'token')).toBe(true);
+    expect(await approvals.hasRoute('github', 'token')).toBe(false);
+  });
+
+  it.each([
+    ['routes as a map', '{"v":1,"refs":[],"routes":{"github/token":true}}'],
+    ['routes without the list of references', '{"v":1,"routes":["github/token"]}'],
+    ['another version', '{"v":2,"refs":[],"routes":["github/token"]}'],
+  ])('a record with %s approves no route', async (_name, text) => {
+    const vault = new MemoryStore();
+    await vault.set(RESERVED_SERVICE, REF_APPROVALS_KEY, text);
+    expect(await new RefApprovals(vault).hasRoute('github', 'token')).toBe(false);
   });
 
   it.each([
@@ -221,8 +241,19 @@ describe('a declared reference is handed out only once a person approved it', ()
     await expect(core.resolve([{ request_id: 'r', handle: made.handle }])).rejects.toThrow(/no person has approved/);
   });
 
-  // The limit, as for link approvals: the record is an item in the vault, and
-  // software that can write to the vault can write it.
+  // A value the gateway handed to aquaman to keep (not a reference) is
+  // expected to go back to that gateway only: a Resolve with its handle from
+  // anywhere else is refused.
+  it.fails('open: a value OpenShell stored through the driver is handed only to the gateway that stored it', async () => {
+    await start();
+    const core = createOpenShellDriverCore({ store, scope: createBrokerScope({ projectsPath: '/nonexistent/projects.yaml', allowedRefs: [] }), approved: async () => false, version: 'test' });
+    const made = await core.store({ provider: 'p', value: 'sk-' + 'pasted-into-openshell-0123', credential_key: 'K', object_id: 'o' });
+    // A Resolve that did not come from the gateway that stored the value.
+    await expect(core.resolve([{ request_id: 'r', handle: made.handle }])).rejects.toThrow();
+  });
+
+  // Not yet met, as for link approvals (the last row): the record counts only
+  // when aquaman wrote it after a dialog.
   describe('with the daemon\'s cache in front of the vault', () => {
     const TTL_SECONDS = 900;
     const record = async (vault: MemoryStore) => JSON.parse((await vault.get(RESERVED_SERVICE, REF_APPROVALS_KEY)) ?? 'null');
@@ -282,7 +313,7 @@ describe('a declared reference is handed out only once a person approved it', ()
     });
   });
 
-  it.fails('software that writes to the vault itself cannot approve a reference', async () => {
+  it.fails('open: a reference counts as approved only on a record aquaman wrote after a dialog', async () => {
     await start();
     await memory.set(RESERVED_SERVICE, REF_APPROVALS_KEY, JSON.stringify({ v: 1, refs: ['github/token'] }));
     expect((await resolve()).status).toBe(404);

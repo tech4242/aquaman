@@ -20,7 +20,7 @@ Claude then runs the commands that need a key as `aquaman-coder exec -- <command
 aquaman init --agent claude-code
 ```
 
-This also installs a `PreToolUse`/`PostToolUse` hook in `~/.claude/settings.json` (user level, so it loads in every project and acts only in ones registered with aquaman). Restart Claude Code afterwards so it loads the hook. Every shell command in the project is then wrapped for you, your `deny` and `ask` rules keep seeing the original command, and secret-shaped strings are scrubbed from every tool's output. The cost: the hook answers the permission prompt for what it wraps (see below).
+This also installs a `PreToolUse`/`PostToolUse` hook in `~/.claude/settings.json` (user level, so it loads in every project and acts only in ones registered with aquaman). Restart Claude Code afterwards so it loads the hook. Every shell command in the project is then wrapped for you, your `deny` and `ask` rules keep seeing the original command, and secret-shaped strings are scrubbed from every tool's output. The hook answers the permission prompt for what it wraps (see below).
 
 ## Add a credential
 
@@ -84,12 +84,12 @@ That is the protection: the commands Claude runs, and the app they start, hold t
 
 - The hook rewrites each Bash command to run under `aquaman-coder exec`, which fetches the project's references from the daemon over a Unix socket and sets them for that one command.
 - Output is scrubbed of every injected value, plus common secret shapes, before Claude sees it.
-- With the hook, your `deny` and `ask` permission rules still apply to the original command. **A command no rule matches runs without a permission prompt in a project that has a binding with a credential behind it**, because the hook answers `allow` for what it wraps. Add `ask` rules for anything you want to keep confirming.
+- With the hook, your `deny` and `ask` permission rules apply to the original command. In a project that has a binding with a credential behind it, the hook answers the permission prompt for what it wraps. Add `ask` rules for anything you want to keep confirming.
 - Each read is written to a hash-chained audit log: `aquaman audit tail`.
 
 ## Good to know
 
-- **Sandbox:** Claude Code's sandbox blocks Unix sockets. On macOS the hook setup allowlists the aquaman socket; with `--no-hooks` add it yourself, by the socket's real path and not through a symlink (`aquaman coder doctor` shows the entry). On Linux and WSL2 only `sandbox.network.allowAllUnixSockets: true` works, which opens every socket.
+- **Sandbox:** Claude Code's sandbox blocks Unix sockets. On macOS the hook setup allowlists the aquaman socket; with `--no-hooks` add it yourself, by the socket's real path and not through a symlink (`aquaman coder doctor` shows the entry). On Linux and WSL2 the setting that works is `sandbox.network.allowAllUnixSockets: true`.
 - **If the daemon is not running**, `aquaman-coder exec` stops and says how to start it; in hook mode the hook refuses shell commands in the project instead of running them without their credentials. `aquaman` commands are never refused. The daemon is not a system service: after a reboot, run `aquaman init --agent claude-code --no-hooks` again (it changes nothing else, and leaves an installed hook in place) or `aquaman daemon` in a terminal of your own.
 - **If the hook itself cannot start** (for example aquaman was uninstalled), Claude Code runs the command without credentials. `aquaman coder setup claude-code --fail-closed` blocks it instead (Claude Code 2.1.295+).
 - **Monitor commands** are not wrapped.

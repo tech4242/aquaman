@@ -67,6 +67,14 @@ export interface CredentialStore {
   adoptSession?(session: string): Promise<SessionAdoption>;
   checkSession?(): Promise<VaultState>;
   forgetSession?(): void;
+  /**
+   * What the vault's CLI keeps on disk about its session, as a stamp that
+   * changes whenever that changes (the session ended, a new one was made),
+   * or null when it cannot be seen. A cache in front of the store answers
+   * from memory only while the stamp is the one under which the CLI last
+   * confirmed the session; with null it asks the CLI every time.
+   */
+  sessionStamp?(): string | null;
 }
 
 export interface CredentialStoreOptions {

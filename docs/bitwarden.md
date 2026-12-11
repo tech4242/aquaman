@@ -39,17 +39,17 @@ A key that is not in Bitwarden yet: leave out `--from`, and the dialog asks you 
 
 ## The log
 
-Every time a key is handed out or refused, the daemon appends one entry to `~/.aquaman/audit/current.jsonl`. `aquaman audit tail` prints the newest:
+Every time a key is handed out or refused, the daemon appends one entry to its file under `~/.aquaman/audit/chains/`. `aquaman audit tail` prints the newest:
 
 ```text
-2026-12-06T13:04:04.691Z [CREDENTIAL_ACCESS] operator github read OK 200
-2026-12-06T13:04:05.275Z [CREDENTIAL_ACCESS] operator stripe read FAIL 404: broker_ref_not_declared: stripe/secret_key
+2026-12-11T10:33:09.285Z [CREDENTIAL_ACCESS] operator github read OK 200
+2026-12-11T10:33:09.407Z [CREDENTIAL_ACCESS] operator stripe read FAIL 404: broker_ref_not_declared: stripe/secret_key
 ```
 
-That is the output of a run on 2026-12-06 with aquaman 1.0.0: one read that was allowed and one that was refused. The log is written by the daemon and has the same form with every vault; this run used the encrypted-file vault. The first entry as it is on disk:
+That is the output of a run on 2026-12-11 with aquaman 1.0.0: one read that was allowed and one that was refused. The log is written by the daemon and has the same form with every vault; this run used the encrypted-file vault. The first entry as it is on disk:
 
 ```json
-{"id":"ce8206aa-a23d-421b-acc4-9a50ab549afa","seq":1,"timestamp":"2026-12-06T13:04:04.691Z","type":"credential_access","sessionId":"system","agentId":"system","data":{"service":"github","operation":"read","success":true,"caller":"operator","path":"/broker/resolve","status":200},"previousHash":"0000000000000000000000000000000000000000000000000000000000000000","hash":"b3a262820f26b0ac2a27c31ce214bfd9ceab91800a4b747131f4e32f545f16fa"}
+{"id":"6eef748d-ace3-40d8-ac75-21d035c7be41","seq":1,"timestamp":"2026-12-11T10:33:09.285Z","type":"credential_access","sessionId":"system","agentId":"system","data":{"service":"github","operation":"read","success":true,"caller":"operator","path":"/broker/resolve","status":200},"chain":{"id":"2026-12-11T10-33-09-285Z-a1bc5968"},"previousHash":"0000000000000000000000000000000000000000000000000000000000000000","hash":"452ac4957a5facab408e8e8fbcd71e744632d03e92da92f7a414988fa61395db"}
 ```
 
 | Field | What it says |
@@ -61,11 +61,12 @@ That is the output of a run on 2026-12-06 with aquaman 1.0.0: one read that was 
 | `data.path`, `data.status` | What was asked for and how it was answered. For a forwarded request, `data.method` is there too, and the path is the request's path without its query |
 | `data.phase`, `data.request` | Forwarded requests only. Each is written twice under one `request` id: `intent` before it is sent, `outcome` when the answer is known |
 | `data.success`, `data.error` | Whether it was handed out, and if not, the reason and the reference |
-| `seq`, `previousHash`, `hash` | The entry's position and its SHA-256 link to the entry before it |
+| `seq`, `previousHash`, `hash` | The entry's position in its file and its SHA-256 link to the entry before it |
+| `chain` | Only in the first entry of a file: the file's name, and where the files before it ended |
 
-An entry names the service, who asked and the kind of use. It does not record the command that was run, and for a forwarded request neither the query nor the body.
+An entry names the service, who asked and the kind of use.
 
-`aquaman audit verify` checks the chain and compares the log with an anchor aquaman keeps in your vault. It detects an entry that was altered, inserted or deleted, and a log that was cut short or replaced. What it does not detect is listed on [the comparison page](compare.md).
+`aquaman audit verify` checks the chain and compares the log with an anchor aquaman keeps in your vault. It detects an entry that was altered, inserted or deleted, and a log that was cut short before its anchored entry or replaced.
 
 ## The Bitwarden session
 
@@ -74,7 +75,7 @@ An entry names the service, who asked and the kind of use. It does not record th
 - **`aquaman unlock`** hands a session to the running daemon. In a shell that already has a `BW_SESSION`, it hands that one over. Otherwise it starts Bitwarden's own `bw unlock`, which asks for the master password in your terminal.
 - **The session is kept in the daemon's memory.** It is not written to disk, not printed, and not put into a command's arguments.
 - **It lasts** until the daemon stops, until `aquaman lock`, or until Bitwarden ends it (`bw lock`, `bw logout`, or another `bw unlock`). After that a command that needs a key stops with the code `vault_locked` and the fix `Run: aquaman unlock`. The daemon does not have to be restarted.
-- **Values are cached in the daemon's memory for 15 minutes** by default, so a busy session does not start `bw` for every command. `credentials.cacheTtlSeconds: 0` in `~/.aquaman/config.yaml` turns that off.
+- **Values are cached in the daemon's memory for 15 minutes** by default, so a busy session does not start `bw` for every command. A cached value is not handed out after Bitwarden ended the session: before it answers from memory the daemon looks at whether `bw`'s data file changed, and asks `bw` when it did and at least once a minute. Where it finds no data file it asks `bw` every time. `credentials.cacheTtlSeconds: 0` in `~/.aquaman/config.yaml` turns that off.
 - **After a reboot** the daemon is gone unless you installed the login item (`aquaman service install`), and it starts locked either way: [Bitwarden: unlock after you log in](autostart.md#bitwarden-unlock-after-you-log-in).
 
 ## Good to know

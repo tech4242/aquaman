@@ -196,6 +196,28 @@ describe('Loopback listener — compliance (Hermes path)', () => {
       expect(requestLog.find((r) => r.service === 'anthropic')).toBeUndefined();
     });
 
+    it('a token holder\'s refusals past thirty a minute are counted, not given an entry each, so they cannot push what it did out of the log; what it is served is still recorded', async () => {
+      // Refused after the token was accepted: the credential is not there.
+      await store.delete('anthropic', 'api_key');
+      const refused = () => fetch(`${baseUrl}/anthropic/v1/x`, { headers: { 'x-api-key': TOKEN } });
+      for (let i = 0; i < 50; i++) expect((await refused()).status).toBeGreaterThanOrEqual(400);
+      await store.set('anthropic', 'api_key', REAL_ANTHROPIC_KEY);
+      const single = requestLog.filter((r) => r.caller === 'loopback' && r.error);
+      expect(single).toHaveLength(30);
+      // A request that is served after that has its entries as always.
+      const served = await fetch(`${baseUrl}/anthropic/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': TOKEN },
+        body: JSON.stringify({ model: 'claude-3', messages: [] }),
+      });
+      expect(served.status).toBe(200);
+      expect(requestLog.filter((r) => r.service === 'anthropic' && !r.error).length).toBeGreaterThan(0);
+      await proxy.stop();
+      const counted = requestLog.filter((r) => r.method === 'REFUSED' && r.caller === 'loopback');
+      expect(counted).toHaveLength(1);
+      expect(counted[0].error).toMatch(/^refusals_not_listed: 20 more refused requests from this caller within 60 s/);
+    });
+
     it('records a request refused for its Host header the same way', async () => {
       const [host, port] = proxy.getLoopbackAddress()!.split(':');
       const status = await new Promise<number>((resolve, reject) => {

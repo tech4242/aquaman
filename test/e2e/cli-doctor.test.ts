@@ -299,7 +299,7 @@ describe('aquaman doctor E2E', () => {
       const { stdout } = runDoctor(tempEnv);
 
       // Temp env creates audit dir + config with audit.enabled: true
-      expect(stdout).toMatch(/Audit.*directory writable|Audit.*log writable/);
+      expect(stdout).toContain('Audit directory writable (no entries yet)');
     }, TEST_TIMEOUT);
 
     it('reports audit directory missing when removed', () => {

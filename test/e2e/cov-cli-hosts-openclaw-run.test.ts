@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import {
   createSandbox, baseConfig, runCli, startCli, addCredential, waitForOutput, waitForExit, type Sandbox,
 } from '../helpers/cov-cli-hosts.js';
+import { auditEntriesOf } from '../helpers/audit-log.js';
 import { installFakeOpenClaw, fakeOpenClawCalls } from '../helpers/fake-openclaw.js';
 
 const T = 120_000;
@@ -97,8 +98,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       expect(await waitForExit(child)).toBe(0);
       expect(fs.existsSync(launched)).toBe(false);
 
-      const audit = fs.readFileSync(path.join(sb.configDir, 'audit', 'current.jsonl'), 'utf-8')
-        .trim().split('\n').map((l) => JSON.parse(l));
+      const audit = auditEntriesOf(path.join(sb.configDir, 'audit'));
       const access = audit.filter((e) => JSON.stringify(e).includes('"anthropic"'));
       expect(access.length).toBeGreaterThan(0);
       expect(JSON.stringify(access)).toContain('"success":false');
