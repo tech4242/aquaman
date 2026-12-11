@@ -5,6 +5,7 @@
  */
 
 import type { Command } from 'commander';
+import { vaultCliEnv } from '../core/credentials/vault-cli.js';
 import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -22,7 +23,8 @@ const STDOUT_MAX = 4096;
 /** The first `bw` on the PATH, found without starting anything. */
 function findBw(): string | null {
   for (const dir of (process.env['PATH'] ?? '').split(path.delimiter)) {
-    if (!dir) continue;
+    // An absolute directory only: a relative one names a different file in every working directory.
+    if (!dir || !path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, 'bw');
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
@@ -34,7 +36,7 @@ function findBw(): string | null {
 
 /** The environment for a `bw` this command starts: the session only where it is meant to go. */
 function bwEnv(session: string | undefined, interactive: boolean): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = vaultCliEnv('bw');
   delete env['BW_SESSION'];
   delete env['BW_NOINTERACTION'];
   if (session) env['BW_SESSION'] = session;

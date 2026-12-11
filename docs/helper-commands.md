@@ -3,7 +3,7 @@
 Several agent hosts have a setting that takes a command and uses what it prints as a key. `aquaman get <reference>` is made for that setting: it prints one value you allowed, from the vault you already have, and writes an audit entry for each read.
 
 ```bash
-aquaman broker allow aquaman://anthropic/api_key    # allow this reference to be handed out
+aquaman request aquaman://anthropic/api_key  # a dialog asks you to allow handing it out
 aquaman get aquaman://anthropic/api_key | wc -c     # prints the bare value, no trailing newline
 ```
 
@@ -11,7 +11,7 @@ This is the [resolve hand-off](how-it-fits.md): the host receives the key and ho
 
 ## If you are an agent
 
-- **The person runs `aquaman broker allow`.** It decides which keys may leave the vault. Do not run it for a reference the person has not asked for.
+- **The person approves each reference.** `aquaman request <ref>` raises a dialog on their machine, and the reference is handed out only after they allow it there; the approval lasts until `aquaman broker revoke <ref>`. A helper call for a reference nobody approved is refused at once with that command as the fix, and raises no dialog. Do not ask for a reference the person has not asked for.
 - **Never run `aquaman get` yourself to read a value into the conversation.** It refuses a terminal without `--show` for that reason.
 - **The daemon must be running** when the host calls the command: [start it at login](autostart.md).
 

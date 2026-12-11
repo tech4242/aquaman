@@ -7,7 +7,7 @@
  * needs the vault. The second is the ways the hand-over could be abused, one
  * row each: the worst a caller may reach is making the proxy read the vault
  * that `bw` is logged in to with a session the caller already holds, or a
- * refusal. The rows marked LIMIT are what the code does not stop.
+ * refusal. The rows marked `open:` state what is expected and not yet met.
  *
  * The proxy is a real one in this process on a real `BitwardenStore`; `bw`
  * is the stand-in from test/helpers/fake-bw.ts. The real CLI is never run.
@@ -179,7 +179,7 @@ describe('a vault a person unlocks', () => {
     it('/broker/available answers false and says the vault is locked, so a caller can tell it from "nothing stored"', async () => {
       await daemon();
       const res = await post('/broker/available', { refs: [{ service: 'github', key: 'token' }] });
-      expect(JSON.parse(res.body)).toEqual({ available: [false], locked: true, code: 'vault_locked', fix: FIX });
+      expect(JSON.parse(res.body)).toEqual({ available: [false], unapproved: [], locked: true, code: 'vault_locked', fix: FIX });
     });
 
     it.each([
@@ -197,7 +197,7 @@ describe('a vault a person unlocks', () => {
     it('/broker/available for references out of scope does not report the lock', async () => {
       await daemon();
       const res = await post('/broker/available', { refs: [{ service: 'github', key: 'undeclared' }] });
-      expect(JSON.parse(res.body)).toEqual({ available: [false] });
+      expect(JSON.parse(res.body)).toEqual({ available: [false], unapproved: [] });
     });
 
     it('a request that policy denies is denied as before, without the vault', async () => {
@@ -223,7 +223,7 @@ describe('a vault a person unlocks', () => {
       expect(JSON.parse((await resolve()).body).value).toBe(GITHUB_VALUE);
       expect((await udsFetch(socketPath, '/github/user')).status).toBe(200);
       expect(upstream.requests[0].headers['authorization']).toContain(GITHUB_VALUE);
-      expect(JSON.parse((await post('/broker/available', { refs: [{ service: 'github', key: 'token' }] })).body)).toEqual({ available: [true] });
+      expect(JSON.parse((await post('/broker/available', { refs: [{ service: 'github', key: 'token' }] })).body)).toEqual({ available: [true], unapproved: [] });
       expect((await post('/broker/route', { service: 'stripe', key: 'secret_key' })).status).toBe(200);
     });
 
@@ -457,54 +457,149 @@ describe('a vault a person unlocks', () => {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // What the code does not stop. Each assertion states what would have to
-  // hold for the limit to be gone.
+  describe('a session ended outside the daemon is found before a cached value is served', () => {
+    const NEXT = fakeSession('a-session-made-in-another-shell');
+    const statusCalls = () => bw.bwCalls('status').length;
 
-  describe('limits', () => {
-    it.fails('LIMIT: any program running as the user can hand over a session it holds; the endpoint cannot tell a person from a program, so this is not a boundary against same-user software', async () => {
+    it('a data file that does not change when the session ends (one bw no longer uses) is believed for a minute and no longer', async () => {
+      bw = createFakeBw({ dataFile: true });
+      bw.state.items.set('aquaman::github::token', GITHUB_VALUE);
+      await daemon({ cacheTtl: 900 });
+      await unlock();
+      expect((await resolve()).status).toBe(200);
+      // The session ends and the file the daemon watches stays as it was.
+      bw.state.sessions.clear();
+      const now = vi.spyOn(Date, 'now');
+      try {
+        const at = Date.now();
+        now.mockReturnValue(at + 61_000);
+        const res = await resolve();
+        expect(res.status).toBe(503);
+        expect(res.body).not.toContain(GITHUB_VALUE);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    for (const dataFile of [true, false]) {
+      const where = dataFile ? 'bw keeps a data file the daemon can see' : 'no data file of bw is found';
+
+      it(`bw lock, ${where}: the next request is refused as locked and nothing cached is handed out`, async () => {
+        bw = createFakeBw({ dataFile });
+        bw.state.items.set('aquaman::github::token', GITHUB_VALUE);
+        await daemon({ cacheTtl: 900 });
+        await unlock();
+        expect((await resolve()).status).toBe(200);
+        expect((await resolve()).status).toBe(200);
+        bw.lock();
+        const res = await resolve();
+        expect(res.status).toBe(503);
+        expect(JSON.parse(res.body).code).toBe('vault_locked');
+        expect(res.body).not.toContain(GITHUB_VALUE);
+        expect(await health()).toMatchObject({ vault: 'locked' });
+      });
+
+      it(`bw unlock in another shell, which ends the daemon's session, ${where}: refused as locked`, async () => {
+        bw = createFakeBw({ dataFile });
+        bw.state.items.set('aquaman::github::token', GITHUB_VALUE);
+        await daemon({ cacheTtl: 900 });
+        await unlock();
+        expect((await resolve()).status).toBe(200);
+        bw.unlockElsewhere(NEXT);
+        expect((await resolve()).status).toBe(503);
+      });
+
+      it(`a forwarded request after bw lock, ${where}: nothing goes upstream`, async () => {
+        bw = createFakeBw({ dataFile });
+        bw.state.items.set('aquaman::github::token', GITHUB_VALUE);
+        await daemon({ cacheTtl: 900 });
+        await unlock();
+        expect((await udsFetch(socketPath, '/github/user')).status).toBe(200);
+        const sent = upstream.requests.length;
+        bw.lock();
+        expect((await udsFetch(socketPath, '/github/user')).status).toBe(503);
+        expect(upstream.requests.length).toBe(sent);
+      });
+    }
+
+    it('while the data file does not change, cached values are served without starting bw', async () => {
+      bw = createFakeBw({ dataFile: true });
+      bw.state.items.set('aquaman::github::token', GITHUB_VALUE);
+      await daemon({ cacheTtl: 900 });
+      await unlock();
+      expect((await resolve()).status).toBe(200);
+      expect((await resolve()).status).toBe(200);
+      const started = bw.bwCalls().length;
+      for (let i = 0; i < 5; i++) expect((await resolve()).status).toBe(200);
+      expect(bw.bwCalls().length).toBe(started);
+    });
+
+    it('with no data file to look at, bw is asked about the session before every answer from memory', async () => {
+      bw = createFakeBw();
+      bw.state.items.set('aquaman::github::token', GITHUB_VALUE);
+      await daemon({ cacheTtl: 900 });
+      await unlock();
+      expect((await resolve()).status).toBe(200);
+      const before = statusCalls();
+      for (let i = 0; i < 3; i++) expect((await resolve()).status).toBe(200);
+      expect(statusCalls()).toBe(before + 3);
+    });
+
+    it('a data file that changed under a session bw still accepts costs one question, and the cache goes on', async () => {
+      bw = createFakeBw({ dataFile: true });
+      bw.state.items.set('aquaman::github::token', GITHUB_VALUE);
+      await daemon({ cacheTtl: 900 });
+      await unlock();
+      expect((await resolve()).status).toBe(200);
+      expect((await resolve()).status).toBe(200);
+      fs.appendFileSync(bw.dataFile!, ' ');
+      const before = statusCalls();
+      const gets = bw.bwCalls('get').length;
+      for (let i = 0; i < 3; i++) expect((await resolve()).status).toBe(200);
+      expect(statusCalls()).toBe(before + 1);
+      expect(bw.bwCalls('get').length).toBe(gets);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Not yet met. Each assertion states what is expected to hold.
+
+  describe('open', () => {
+    it.fails('open: a session handed over without a person at a terminal is refused', async () => {
       await daemon();
       // No terminal, no person: a program that already holds a valid session.
       const res = await unlock();
       expect(res.status).not.toBe(200);
     });
 
-    it.fails('LIMIT: any program running as the user can lock the daemon; the person then has to run aquaman unlock again', async () => {
+    it.fails('open: a lock request that no person made leaves the daemon unlocked', async () => {
       await daemon();
       await unlock();
       await post(VAULT_LOCK_PATH, {});
       expect(await health()).toMatchObject({ vault: 'unlocked' });
     });
 
-    it.fails('LIMIT: a program that keeps sending refused sessions keeps a person\'s aquaman unlock out for the length of the window', async () => {
+    it.fails('open: a valid session is adopted right after a run of refused ones', async () => {
       await daemon();
       for (let i = 0; i < UNLOCK_MAX_REFUSALS; i++) await post(VAULT_UNLOCK_PATH, { session: fakeSession(`flood-${i}`) });
       expect((await unlock()).status).toBe(200);
     });
 
-    it.fails('LIMIT: a session ended outside the daemon (bw lock) is noticed at the next read that reaches bw; a value already in the cache is served until its TTL', async () => {
-      await daemon({ cacheTtl: 900 });
-      await unlock();
-      expect((await resolve()).status).toBe(200);
-      bw.lock();
-      expect((await resolve()).status).toBe(503);
-    });
-
-    it.fails('LIMIT: the account is pinned for one run of the daemon; a program that logs bw in to another account before the daemon starts has it read that account\'s vault', async () => {
+    it.fails('open: the account is pinned beyond one run of the daemon, and a session for an account bw was moved to before the start is refused', async () => {
       bw.state.userId = 'user-of-the-caller';
       bw.state.sessions.add(OTHER);
       await daemon();
       expect((await post(VAULT_UNLOCK_PATH, { session: OTHER })).status).not.toBe(200);
     });
 
-    it.fails('LIMIT: bw takes the session from its environment, so each bw the daemon starts carries it where other software running as the user can read a process environment', async () => {
+    it.fails('open: no bw process the daemon starts has the session in its environment', async () => {
       await daemon();
       await unlock();
       await resolve();
       for (const call of bw.bwCalls()) expect(Object.values(call.env)).not.toContain(SESSION);
     });
 
-    it.fails('LIMIT: aquaman unlock hands the session to whatever answers on the proxy socket; a program that took the socket\'s place receives it', async () => {
+    it.fails('open: aquaman unlock sends the session to the daemon and to nothing else that answers on the proxy socket', async () => {
       const received: unknown[] = [];
       const deps: UnlockDeps = {
         backend: 'bitwarden',

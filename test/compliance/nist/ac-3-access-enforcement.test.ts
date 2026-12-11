@@ -71,6 +71,20 @@ describe('NIST AC-3 — Access Enforcement', () => {
     ])('%s %s %s → allowed', (svc, method, p) => {
       expect(matchPolicy(svc, method, p, presets).allowed).toBe(true);
     });
+    it('lintPolicyConfig flags an aws allow rule that names no service, and AWS fields on another service', () => {
+      const warnings = lintPolicyConfig({
+        aws: { defaultAction: 'deny', rules: [
+          { method: 'GET', path: '/bucket/**', action: 'allow' },
+          { method: 'GET', path: '/other/**', action: 'allow', awsService: 's3' },
+          { method: 'DELETE', path: '/**', action: 'deny' },
+        ] },
+        github: { defaultAction: 'allow', rules: [{ method: 'POST', path: '/', action: 'deny', awsActions: ['X'] }] },
+      });
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toContain('aws: an allow rule names no AWS service (GET /bucket/**)');
+      expect(warnings[1]).toContain('github: a rule with awsService or awsActions');
+    });
+
     it('lintPolicyConfig flags the pre-0.15.0 preset shapes still sitting in configs', () => {
       const legacy: PolicyConfig = {
         slack: { defaultAction: 'allow', rules: [{ method: '*', path: '/admin.*', action: 'deny' }] },

@@ -437,11 +437,14 @@ describe('Credential Injection E2E', () => {
         body: JSON.stringify({})
       });
 
-      expect(requestLog.length).toBe(1);
-      expect(requestLog[0].service).toBe('anthropic');
-      expect(requestLog[0].authenticated).toBe(true);
-      expect(requestLog[0].statusCode).toBe(200);
-      expect(requestLog[0].path).toBe('/anthropic/v1/messages');
+      // Once before it is sent, once with how it ended.
+      expect(requestLog.map((r) => r.phase)).toEqual(['intent', 'outcome']);
+      expect(requestLog[0].statusCode).toBeUndefined();
+      expect(requestLog[1].service).toBe('anthropic');
+      expect(requestLog[1].authenticated).toBe(true);
+      expect(requestLog[1].statusCode).toBe(200);
+      expect(requestLog[1].path).toBe('/anthropic/v1/messages');
+      expect(requestLog[1].caller).toBe('operator');
     });
 
     it('logs each request with unique ID', async () => {
@@ -455,8 +458,10 @@ describe('Credential Injection E2E', () => {
         body: JSON.stringify({})
       });
 
-      expect(requestLog.length).toBe(2);
-      expect(requestLog[0].id).not.toBe(requestLog[1].id);
+      expect(requestLog.map((r) => r.phase)).toEqual(['intent', 'outcome', 'intent', 'outcome']);
+      expect(requestLog[0].id).toBe(requestLog[1].id);
+      expect(requestLog[2].id).toBe(requestLog[3].id);
+      expect(requestLog[0].id).not.toBe(requestLog[2].id);
     });
   });
 

@@ -106,3 +106,85 @@ export function basicValueCarries(value: string, tokens: readonly string[]): boo
   }
   return false;
 }
+
+/** Every well-formed `%XX` decoded, byte for byte, and anything else left as it is: one bad escape elsewhere must not hide a token. */
+export function percentDecodedOnce(text: string): string {
+  return text.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/** How many times a text is percent-decoded when it is searched; a token escaped more often than that is escaped on purpose, by its holder. */
+const DECODE_ROUNDS = 6;
+
+/**
+ * True when `text` holds one of `tokens`: as it is, percent-encoded any
+ * number of times up to `DECODE_ROUNDS`, or inside base64 (either alphabet,
+ * at any byte offset, with or without a scheme word before it). These are
+ * the forms a client or a library produces on its way to a header or a URL;
+ * the search is for a token that got somewhere it should not, and what it
+ * finds is not forwarded.
+ */
+export function textCarries(text: string, tokens: readonly string[]): boolean {
+  let form = text;
+  for (let round = 0; round <= DECODE_ROUNDS; round++) {
+    if (tokens.some((t) => form.includes(t))) return true;
+    // A run of base64 characters long enough to hold a token. Where the token starts inside the encoded bytes is not known, so each of the four offsets is decoded.
+    for (const match of form.matchAll(/[A-Za-z0-9+/_-]{16,}/g)) {
+      const run = match[0].replace(/-/g, '+').replace(/_/g, '/');
+      for (let skip = 0; skip < 4; skip++) {
+        const decoded = Buffer.from(run.slice(skip), 'base64').toString('latin1');
+        if (tokens.some((t) => decoded.includes(t))) return true;
+      }
+    }
+    const next = percentDecodedOnce(form);
+    if (next === form) return false;
+    form = next;
+  }
+  return false;
+}
+
+/**
+ * The byte strings that mean `token` is in a body: the token itself and its
+ * base64 form at each of the three byte offsets a surrounding text can put
+ * it at, in both alphabets. A body can be large and binary, so it is searched
+ * for these fixed strings and not decoded.
+ */
+export function tokenNeedles(token: string): Buffer[] {
+  const needles = new Set<string>([token]);
+  for (let offset = 0; offset < 3; offset++) {
+    const encoded = Buffer.concat([Buffer.alloc(offset), Buffer.from(token, 'latin1')]).toString('base64').replace(/=+$/, '');
+    // The characters at either end that also depend on the neighbouring bytes are left out.
+    const core = encoded.slice([0, 2, 3][offset], (offset + token.length) % 3 === 0 ? undefined : -1);
+    needles.add(core);
+    needles.add(core.replace(/\+/g, '-').replace(/\//g, '_'));
+  }
+  return [...needles].map((n) => Buffer.from(n, 'latin1'));
+}
+
+/**
+ * Watches a body that is passed on in pieces for any of `needles`. `push`
+ * answers what may be sent on, keeping back the last bytes that could be the
+ * start of a needle, or `null` once a needle was seen: nothing of the needle
+ * has been sent then, and nothing more must be.
+ */
+export function bodyGuard(needles: readonly Buffer[]): { push(chunk: Buffer): Buffer | null; end(): Buffer | null } {
+  const keep = Math.max(0, ...needles.map((n) => n.length - 1));
+  let held: Buffer = Buffer.alloc(0);
+  let found = false;
+  const carries = (data: Buffer) => needles.some((n) => data.includes(n));
+  return {
+    push(chunk) {
+      if (found) return null;
+      const view = held.length ? Buffer.concat([held, chunk]) : chunk;
+      if (carries(view)) { found = true; return null; }
+      const cut = Math.max(0, view.length - keep);
+      held = Buffer.from(view.subarray(cut));
+      return view.subarray(0, cut);
+    },
+    end() {
+      if (found) return null;
+      const rest = held;
+      held = Buffer.alloc(0);
+      return rest;
+    },
+  };
+}

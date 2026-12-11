@@ -135,6 +135,6 @@ describe('a locked vault is reported as locked on every path that reads it', () 
     expect(res.status).toBe(200);
     expect(res.json.value).toBe(SECRET);
     const available = await post('/broker/available', { refs: [{ service: 'github', key: 'token' }] });
-    expect(available.json).toEqual({ available: [true] });
+    expect(available.json).toEqual({ available: [true], unapproved: [] });
   });
 });

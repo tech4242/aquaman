@@ -127,8 +127,10 @@ describe('Channel egress routing — compliance (OpenClaw path)', () => {
 
       expect(response.status).toBe(401);
       expect(upstream.getLastRequest()).toBeUndefined();
-      // Rejected at the gate: no credential work, so nothing to audit as use.
-      expect(requestLog).toHaveLength(0);
+      // Rejected at the gate: no credential work, so nothing is recorded as a use of telegram.
+      // The refusal itself is recorded, without the path or the token that was tried.
+      expect(requestLog.map((r) => `${r.service} ${r.method}`)).toEqual(['aquaman-proxy REFUSED']);
+      expect(JSON.stringify(requestLog)).not.toContain('not-the-token');
     });
 
     it('does not accept a path segment in place of a header on header services', async () => {
@@ -144,14 +146,16 @@ describe('Channel egress routing — compliance (OpenClaw path)', () => {
   });
 
   describe('NIST AU-2 — channel egress is audited', () => {
-    it('emits one audit event per channel request', async () => {
+    it('records each channel request before it is sent and again with its outcome', async () => {
       await fetch(`${baseUrl}/telegram/bot${TOKEN}/sendMessage`, { method: 'POST' });
       await fetch(`${baseUrl}/telegram/bot${TOKEN}/getMe`);
 
       const telegramEvents = requestLog.filter(r => r.service === 'telegram');
-      expect(telegramEvents).toHaveLength(2);
+      expect(telegramEvents.map(e => `${e.phase} ${e.path}`)).toEqual([
+        'intent /telegram/sendMessage', 'outcome /telegram/sendMessage',
+        'intent /telegram/getMe', 'outcome /telegram/getMe',
+      ]);
       expect(telegramEvents.every(e => e.authenticated)).toBe(true);
-      expect(telegramEvents.map(e => e.path)).toEqual(['/telegram/sendMessage', '/telegram/getMe']);
     });
 
     it('records a missing channel credential as a failure', async () => {

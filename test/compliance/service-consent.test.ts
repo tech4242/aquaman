@@ -8,8 +8,8 @@
  * `systemctl` are never run: every row ends before the command would call one,
  * and the installer's behaviour after a yes is exercised with a fake runner.
  *
- * The limit, stated in the last row: this is not a boundary against software
- * running as the same user.
+ * Not yet met, in the last row: an approval counts only when it came from
+ * the daemon's dialog.
  *
  * NIST SP 800-53 AC-3 (access enforcement), CM-5 (access restrictions for
  * change), AU-2 (audit events); OWASP Agentic ASI09 (human in the loop).
@@ -203,11 +203,10 @@ describe.skipIf(!supported)('no login item without a person\'s yes', () => {
     expect(homeFiles()).toEqual([]);
   }, T);
 
-  // The limit. The installer takes the yes from whatever answers on the
-  // daemon's socket, and a program running as the user can bind that socket
-  // (or write the unit file itself). Shown at the installer, with a runner
+  // Not yet met. The installer is given an approval that no dialog produced
+  // and is expected to write nothing. Shown at the installer, with a runner
   // that only records: the row would need the real service manager otherwise.
-  it.fails('LIMIT: a program running as the same user that answers on the daemon\'s socket gets the unit installed; this is not a boundary against same-user software', async () => {
+  it.fails('open: the unit is installed only on an approval that came from the daemon\'s dialog', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aqsvc-limit-')));
     try {
       const home = path.join(root, 'home');
@@ -218,7 +217,7 @@ describe.skipIf(!supported)('no login item without a person\'s yes', () => {
         run: async () => ({ code: 0, stdout: '', stderr: '' }),
         sleep: async () => {},
         daemon: { health: async () => ({ reachable: false, pid: null }), pidFile: () => null, isRunning: () => false, stop: () => {}, cleanup: () => {} },
-        // No person: an impostor on the socket said "approved".
+        // An approval that no dialog produced.
         consent: async () => ({ outcome: 'approved' }),
       };
       await installService(deps);

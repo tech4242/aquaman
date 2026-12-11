@@ -12,6 +12,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { parsedWithoutApprovalStep as parsed, APPROVALS_READY } from '../helpers/linux-approvals.js';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -95,7 +96,7 @@ describe.skipIf(!supported)('aquaman service', () => {
     it('--json: one object with the unit text, the commands, and the settings the service would not inherit, by name only', async () => {
       const r = await sb.run(['service', 'install', '--dry-run', '--json'], { env: { ...KEYCHAIN, VAULT_TOKEN: 'hvs.e2e-secret-token-value' } });
       expect(r.code, r.stderr).toBe(0);
-      const out = JSON.parse(r.stdout);
+      const out = parsed(r.stdout);
       expect(out).toMatchObject({ status: 'dry_run', platform: process.platform, unit: unitPath() });
       expect(out.commands.length).toBeGreaterThan(0);
       // The unit runs this Node and this CLI as the daemon, from the sandbox's config directory.
@@ -111,7 +112,7 @@ describe.skipIf(!supported)('aquaman service', () => {
     it('a relative AQUAMAN_CONFIG_DIR goes into the unit as an absolute path', async () => {
       const r = await sb.run(['service', 'install', '--dry-run', '--json'], { cwd: sb.root, env: { ...KEYCHAIN, AQUAMAN_CONFIG_DIR: 'aq' } });
       expect(r.code, r.stderr).toBe(0);
-      expect(JSON.parse(r.stdout).unit_file).toContain(sb.config);
+      expect(parsed(r.stdout).unit_file).toContain(sb.config);
     }, T);
   });
 
@@ -120,7 +121,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 200, { status: 'declined', reason: 'never reached' }));
       const r = await sb.run(['service', 'install', '--json']);
       expect(r.code).toBe(1);
-      const out = JSON.parse(r.stdout);
+      const out = parsed(r.stdout);
       expect(out.status).toBe('error');
       expect(out.error).toContain('AQUAMAN_ENCRYPTION_PASSWORD');
       expect(out.error).toContain('storing it on disk');
@@ -141,20 +142,20 @@ describe.skipIf(!supported)('aquaman service', () => {
       sb.writeConfig('credentials:\n  backend: encrypted-file\n');
       const r = await sb.run(['service', 'install', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(1);
-      expect(JSON.parse(r.stdout).error).toContain('AQUAMAN_ENCRYPTION_PASSWORD');
+      expect(parsed(r.stdout).error).toContain('AQUAMAN_ENCRYPTION_PASSWORD');
     }, T);
 
     it('a --timeout that is not a whole number, with exit 1', async () => {
       const r = await sb.run(['service', 'install', '--timeout', 'soon', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(1);
-      expect(JSON.parse(r.stdout)).toMatchObject({ status: 'error', error: 'Invalid --timeout: soon', fix: expect.stringContaining('between 10 and 600') });
+      expect(parsed(r.stdout)).toMatchObject({ status: 'error', error: 'Invalid --timeout: soon', fix: expect.stringContaining('between 10 and 600') });
     }, T);
 
     it('a proxy on the socket that it may not signal, before anybody is asked', async () => {
       await standInDaemon((res) => json(res, 200, { status: 'declined', reason: 'never reached' }), { pidFile: false });
       const r = await sb.run(['service', 'install', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(1);
-      expect(JSON.parse(r.stdout)).toMatchObject({
+      expect(parsed(r.stdout)).toMatchObject({
         status: 'error',
         error: expect.stringContaining('cannot stop'),
         fix: expect.stringContaining('aquaman stop'),
@@ -168,7 +169,7 @@ describe.skipIf(!supported)('aquaman service', () => {
     it('no daemon: pending, exit 3, with the step for a person, and nothing written', async () => {
       const r = await sb.run(['service', 'install', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(3);
-      expect(JSON.parse(r.stdout)).toEqual({
+      expect(parsed(r.stdout)).toEqual({
         status: 'pending',
         platform: process.platform,
         unit: unitPath(),
@@ -188,7 +189,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 200, { status: 'declined', reason: 'the person at the dialog said no' }));
       const r = await sb.run(['service', 'install', '--json', '--timeout', '5'], { env: KEYCHAIN, input: 'y\n' });
       expect(r.code).toBe(2);
-      const out = JSON.parse(r.stdout);
+      const out = parsed(r.stdout);
       expect(out).toEqual({ status: 'declined', platform: process.platform, unit: unitPath(), reason: 'the person at the dialog said no' });
       expect(out.fix).toBeUndefined();
       // Clamped to the daemon's minimum; the "y" on stdin answered nothing.
@@ -205,7 +206,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 200, { status: 'pending', reason: 'the daemon has no desktop session (no DISPLAY or WAYLAND_DISPLAY)', fix: 'Run in a terminal: aquaman service install' }));
       const r = await sb.run(['service', 'install', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(3);
-      expect(JSON.parse(r.stdout)).toMatchObject({ status: 'pending', reason: 'the daemon has no desktop session (no DISPLAY or WAYLAND_DISPLAY)', fix: 'Run in a terminal: aquaman service install' });
+      expect(parsed(r.stdout)).toMatchObject({ status: 'pending', reason: 'the daemon has no desktop session (no DISPLAY or WAYLAND_DISPLAY)', fix: 'Run in a terminal: aquaman service install' });
       expect(consentRequests()[0].body).toEqual({ timeout_seconds: 90 });
       expect(homeFiles()).toEqual([]);
     }, T);
@@ -214,7 +215,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 200, { status: 'installed' }));
       const r = await sb.run(['service', 'install', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(3);
-      expect(JSON.parse(r.stdout)).toMatchObject({ status: 'pending', reason: 'no answer' });
+      expect(parsed(r.stdout)).toMatchObject({ status: 'pending', reason: 'no answer' });
       expect(homeFiles()).toEqual([]);
     }, T);
 
@@ -222,7 +223,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 404, { error: 'Approval dialogs are disabled on this proxy', fix: 'OpenClaw-hosted proxies never show dialogs. Run in a terminal: aquaman service install', code: 'broker_disabled' }));
       const r = await sb.run(['service', 'install', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(4);
-      expect(JSON.parse(r.stdout)).toMatchObject({
+      expect(parsed(r.stdout)).toMatchObject({
         status: 'error',
         error: 'Approval dialogs are disabled on this proxy',
         code: 'broker_disabled',
@@ -235,7 +236,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('approved'); });
       const r = await sb.run(['service', 'install', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(4);
-      expect(JSON.parse(r.stdout)).toMatchObject({ status: 'error', code: 'bad_response', fix: 'Run in a terminal: aquaman service install' });
+      expect(parsed(r.stdout)).toMatchObject({ status: 'error', code: 'bad_response', fix: 'Run in a terminal: aquaman service install' });
       expect(homeFiles()).toEqual([]);
     }, T);
   });
@@ -299,7 +300,7 @@ describe.skipIf(!supported)('aquaman service', () => {
 
       const r = await sb.run(['service', 'status', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(0);
-      expect(JSON.parse(r.stdout)).toMatchObject({
+      expect(parsed(r.stdout)).toMatchObject({
         supported: true,
         platform: process.platform,
         unit: { path: unitPath(), present: false, current: null },
@@ -313,7 +314,7 @@ describe.skipIf(!supported)('aquaman service', () => {
     it('status sees a daemon on the socket and that no service started it', async () => {
       const pid = await standInDaemon((res) => json(res, 404, {}));
       const r = await sb.run(['service', 'status', '--json'], { env: KEYCHAIN });
-      expect(JSON.parse(r.stdout).daemon).toEqual({ reachable: true, pid, managed_by_service: false });
+      expect(parsed(r.stdout).daemon).toEqual({ reachable: true, pid, managed_by_service: false });
       const text = await sb.run(['service', 'status'], { env: KEYCHAIN });
       expect(text.stdout).toContain('Daemon:     reachable on the socket (not started by the service)');
     }, T * 2);
@@ -321,7 +322,7 @@ describe.skipIf(!supported)('aquaman service', () => {
     it('uninstall with nothing installed finds nothing to do', async () => {
       const r = await sb.run(['service', 'uninstall', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(0);
-      expect(JSON.parse(r.stdout)).toEqual({ status: 'not_installed', platform: process.platform, unit: unitPath() });
+      expect(parsed(r.stdout)).toEqual({ status: 'not_installed', platform: process.platform, unit: unitPath() });
       const text = await sb.run(['service', 'uninstall'], { env: KEYCHAIN });
       expect(text.code).toBe(0);
       expect(text.stdout).toContain(`not_installed: ${unitPath()}`);
@@ -352,7 +353,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 200, { status: 'declined', reason: 'never reached' }));
       const r = await init(['--json']);
       expect(r.code, r.stderr).toBe(0);
-      const out = JSON.parse(r.stdout);
+      const out = parsed(r.stdout);
       expect(out.ok).toBe(true);
       expect(out.service).toBeUndefined();
       expect(out.human_steps).toEqual([expect.stringContaining('aquaman service install')]);
@@ -366,12 +367,12 @@ describe.skipIf(!supported)('aquaman service', () => {
     it('without --service adds no step when a unit file is already there, or when the backend is one install refuses', async () => {
       sb.installFakeCoder(FAKE_CODER);
       await standInDaemon((res) => json(res, 404, {}));
-      const refusedBackend = JSON.parse((await init(['--json'], {})).stdout);
+      const refusedBackend = parsed((await init(['--json'], {})).stdout);
       expect(refusedBackend).toMatchObject({ ok: true, human_steps: [] });
 
       fs.mkdirSync(path.dirname(unitPath()), { recursive: true });
       fs.writeFileSync(unitPath(), 'a unit file somebody installed\n');
-      const present = JSON.parse((await init(['--json'])).stdout);
+      const present = parsed((await init(['--json'])).stdout);
       expect(present).toMatchObject({ ok: true, human_steps: [] });
       expect(present.service).toBeUndefined();
     }, T * 2);
@@ -381,7 +382,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 200, { status: 'declined', reason: 'the person at the dialog said no' }));
       const r = await init(['--service', '--json']);
       expect(r.code, r.stderr).toBe(0);
-      const out = JSON.parse(r.stdout);
+      const out = parsed(r.stdout);
       expect(out).toMatchObject({
         ok: true,
         agent: 'claude-code',
@@ -403,7 +404,7 @@ describe.skipIf(!supported)('aquaman service', () => {
     it('--service with nobody to ask reports pending and the step for a person', async () => {
       sb.installFakeCoder(FAKE_CODER);
       await standInDaemon((res) => json(res, 200, { status: 'pending', reason: 'nobody answered the dialog' }));
-      const out = JSON.parse((await init(['--service', '--json'])).stdout);
+      const out = parsed((await init(['--service', '--json'])).stdout);
       expect(out).toMatchObject({ ok: true, service: { status: 'pending', reason: 'nobody answered the dialog', fix: 'Run in a terminal: aquaman service install' } });
       const text = await init(['--service']);
       expect(text.stdout).toContain('• Start at login: pending');
@@ -415,7 +416,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 200, { status: 'declined', reason: 'never reached' }));
       const r = await init(['--service', '--json'], {});
       expect(r.code, r.stderr).toBe(0);
-      const out = JSON.parse(r.stdout);
+      const out = parsed(r.stdout);
       expect(out.ok).toBe(true);
       expect(out.service.status).toBe('error');
       expect(out.service.error).toContain('AQUAMAN_ENCRYPTION_PASSWORD');
@@ -431,7 +432,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 200, { status: 'declined', reason: 'never reached' }));
       const r = await init(['--service', '--json']);
       expect(r.code).toBe(1);
-      const out = JSON.parse(r.stdout);
+      const out = parsed(r.stdout);
       expect(out.ok).toBe(false);
       expect(out.service).toBeUndefined();
       expect(consentRequests()).toEqual([]);
@@ -444,14 +445,14 @@ describe.skipIf(!supported)('aquaman service', () => {
       await standInDaemon((res) => json(res, 404, {}));
       const without = await sb.run(['doctor']);
       expect(without.stdout).toContain('• Daemon does not start at login (to change that: aquaman service install)');
-      expect(without.stdout).toContain('All baseline checks passed.');
-      expect(without.code).toBe(0);
+      expect(without.stdout).toContain(APPROVALS_READY ? 'All baseline checks passed.' : 'Approvals cannot be asked for');
+      expect(without.code).toBe(APPROVALS_READY ? 0 : 1);
 
       fs.mkdirSync(path.dirname(unitPath()), { recursive: true });
       fs.writeFileSync(unitPath(), 'a unit file somebody installed\n');
       const withUnit = await sb.run(['doctor']);
       expect(withUnit.stdout).toContain('• Daemon starts at login (details: aquaman service status)');
-      expect(withUnit.code).toBe(0);
+      expect(withUnit.code).toBe(APPROVALS_READY ? 0 : 1);
     }, T * 2);
   });
 
@@ -460,7 +461,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       const stranger = idleProcess();
       fs.writeFileSync(pidFile(), String(stranger.pid));
       await startDaemon(sb);
-      const health = JSON.parse((await udsGet(sb.socket, '/_health')).body);
+      const health = parsed((await udsGet(sb.socket, '/_health')).body);
       expect(health.pid).not.toBe(stranger.pid);
       expect(Number(fs.readFileSync(pidFile(), 'utf-8'))).toBe(health.pid);
       // The other process was left alone.
@@ -468,12 +469,13 @@ describe.skipIf(!supported)('aquaman service', () => {
       expect(stranger.signalCode).toBeNull();
     }, T);
 
-    // Only where no dialog can appear: the daemon here is a real one with the native prompter.
-    it.skipIf(process.platform !== 'linux')('records a login-item request in the audit log, without a dialog when there is no desktop session', async () => {
+    // The daemon here is a real one with the native prompter, which on Linux is polkit. This machine's
+    // polkit has no policy file of aquaman's (or is not there), so nobody can be asked and nobody is.
+    it.skipIf(process.platform !== 'linux')('records a login-item request in the audit log, and asks nobody where approval by password is not set up', async () => {
       await startDaemon(sb, { env: { DISPLAY: undefined, WAYLAND_DISPLAY: undefined } });
       const r = await sb.run(['service', 'install', '--json'], { env: { ...KEYCHAIN, DISPLAY: undefined, WAYLAND_DISPLAY: undefined } });
       expect(r.code).toBe(3);
-      expect(JSON.parse(r.stdout)).toMatchObject({ status: 'pending', reason: expect.stringContaining('no desktop session') });
+      expect(parsed(r.stdout)).toMatchObject({ status: 'pending', reason: expect.stringMatching(/approval by password is not set up|polkit|pkcheck/) });
       const tail = (await sb.run(['audit', 'tail'])).stdout;
       expect(tail).toContain('aquaman-service');
       expect(tail).toContain('pending: login item');

@@ -117,9 +117,16 @@ export function daemonLogPath(configDir: string): string {
 const xml = (text: string): string =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
+/**
+ * How the unit starts the daemon. `--wait-for-config`: a service manager
+ * restarts a daemon that exits, so one that exited on a config file it
+ * refuses would be started again every few seconds for good.
+ */
+const DAEMON_ARGS = ['daemon', '--wait-for-config'];
+
 /** The launchd agent: started at login, restarted unless it exits cleanly, logging to the config directory. */
 export function buildLaunchdPlist(spec: UnitSpec): string {
-  const args = [unitPathValue('The path of the Node binary', spec.nodePath), unitPathValue('The path of the aquaman CLI', spec.cliPath), 'daemon'];
+  const args = [unitPathValue('The path of the Node binary', spec.nodePath), unitPathValue('The path of the aquaman CLI', spec.cliPath), ...DAEMON_ARGS];
   const log = unitPathValue('The path of the daemon log', daemonLogPath(spec.configDir));
   const env = unitEnvironment(spec);
   return [
@@ -190,7 +197,7 @@ export function buildSystemdUnit(spec: UnitSpec): string {
     '',
     '[Service]',
     'Type=simple',
-    `ExecStart=${systemdQuote(node, true)} ${systemdQuote(cli, true)} daemon`,
+    `ExecStart=${systemdQuote(node, true)} ${systemdQuote(cli, true)} ${DAEMON_ARGS.join(' ')}`,
     'Restart=on-failure',
     ...Object.entries(env).map(([k, v]) => `Environment=${systemdQuote(`${k}=${v}`, false)}`),
     '',
@@ -248,7 +255,8 @@ export function askAtTerminal(input: NodeJS.ReadableStream, output: NodeJS.Writa
 }
 
 export type Consent =
-  | { outcome: 'approved' }
+  /** `unit`: the program the dialog named, when a daemon's dialog gave the yes. The unit file is written from it. */
+  | { outcome: 'approved'; unit?: { nodePath: string; cliPath: string; configDirEnv?: string } }
   | { outcome: 'declined'; reason: string }
   /** Nobody could be asked: no dialog, no answer, no daemon to show one. */
   | { outcome: 'pending'; reason: string }
@@ -543,6 +551,23 @@ export async function installService(deps: ServiceDeps, opts: { dryRun?: boolean
     return { result: { status: 'error', ...base, error: consent.error, code: consent.code, fix: consent.fix ?? INSTALL_IN_TERMINAL }, exitCode: 4 };
   }
 
+  // A yes from the daemon's dialog is a yes to the program that dialog named:
+  // the daemon's own. The unit is written from that, not from the program
+  // this command happens to run as, which whoever started the command chose.
+  let shownElsewhere: string | undefined;
+  if (consent.unit) {
+    const own = specOf(deps);
+    const shown: UnitSpec = { nodePath: consent.unit.nodePath, cliPath: consent.unit.cliPath, configDir: deps.configDir, configDirEnv: consent.unit.configDirEnv };
+    try {
+      unitText = mgr.buildUnit(shown);
+    } catch (err) {
+      return refused(err, platform);
+    }
+    if (shown.nodePath !== own.nodePath || shown.cliPath !== own.cliPath) {
+      shownElsewhere = `The login item runs the aquaman that is running now (${shown.nodePath} ${shown.cliPath}), which is what the dialog named, not the one this command was run with. To install this one: aquaman stop, aquaman daemon, then aquaman service install`;
+    }
+  }
+
   // From here on the machine changes. `undo` puts the unit file back the way it was found.
   const now = await mgr.query();
   let unloaded = false;
@@ -623,6 +648,7 @@ export async function installService(deps: ServiceDeps, opts: { dryRun?: boolean
       daemon: { running, ...(stopped ? { replaced: true } : {}) },
       log: mgr.log,
       ...(running ? {} : { warning: `The unit is installed but the daemon does not answer on its socket yet. See: ${mgr.log}` }),
+      ...(shownElsewhere ? { runs: shownElsewhere } : {}),
       ...notes(deps),
     },
     exitCode: 0,

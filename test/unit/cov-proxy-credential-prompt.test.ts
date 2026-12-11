@@ -31,7 +31,13 @@ import {
   PROMPT_TIMEOUT_SECONDS,
   PROMPT_TIMEOUT_MIN_SECONDS,
   PROMPT_TIMEOUT_MAX_SECONDS,
+  auditAcceptMessage,
+  serviceMessage,
+  loginItemMessage,
+  loginItemCommand,
+  LOGIN_ITEM_MESSAGE,
 } from '../../packages/proxy/src/credential-prompt.js';
+import type { PolkitCheckOptions, PolkitOutcome } from '../../packages/proxy/src/polkit.js';
 
 interface FakeChild extends EventEmitter {
   stdout: PassThrough;
@@ -200,32 +206,32 @@ describe('createNativePrompter: choosing the mechanism', () => {
     expect(h.spawn).not.toHaveBeenCalled();
   });
 
-  it('answers unavailable on Linux without a desktop session, even with zenity installed', async () => {
+  it('on Linux without a desktop session an approval still goes to polkit, and only a new value has nowhere to be typed', async () => {
     h.existing.add('/usr/bin/zenity');
-    const p = createNativePrompter('linux');
-    const expected = { outcome: 'unavailable', reason: 'the daemon has no desktop session (no DISPLAY or WAYLAND_DISPLAY)' };
-    expect(await p.askValue(REQ)).toEqual(expected);
-    expect(await p.askApproval(REQ)).toEqual(expected);
+    const asked: PolkitCheckOptions[] = [];
+    const p = createNativePrompter('linux', 90, async (o) => { asked.push(o); return { outcome: 'approved' }; });
+    expect(await p.askValue(REQ)).toEqual({ outcome: 'unavailable', reason: 'a new value cannot be typed into a dialog here (no desktop session with zenity)' });
+    expect(await p.askApproval(REQ)).toEqual({ outcome: 'approved' });
+    expect(asked.map((o) => o.action)).toEqual(['hand-out']);
     expect(h.spawn).not.toHaveBeenCalled();
   });
 
-  it('answers unavailable on Linux with a desktop session but no zenity', async () => {
+  it('on Linux with a desktop session but no zenity a new value has nowhere to be typed', async () => {
     process.env['DISPLAY'] = ':0';
-    const p = createNativePrompter('linux');
-    expect(await p.askValue(REQ)).toEqual({ outcome: 'unavailable', reason: 'zenity is not installed' });
+    const p = createNativePrompter('linux', 90, async () => ({ outcome: 'approved' }));
+    expect((await p.askValue(REQ)).outcome).toBe('unavailable');
     expect(h.spawn).not.toHaveBeenCalled();
   });
 
-  it('takes zenity from /usr/bin first, then /usr/local/bin, never from PATH', async () => {
+  it('takes zenity from /usr/bin only: not from /usr/local/bin, which need not be root\'s, and never from PATH', async () => {
     process.env['WAYLAND_DISPLAY'] = 'wayland-0';
     h.existing.add('/usr/local/bin/zenity');
-    script({ code: 0, stdout: 'v\n' });
-    await createNativePrompter('linux').askValue(REQ);
-    expect(lastSpawn().binary).toBe('/usr/local/bin/zenity');
+    expect((await createNativePrompter('linux', 90, async () => ({ outcome: 'approved' })).askValue(REQ)).outcome).toBe('unavailable');
+    expect(h.spawn).not.toHaveBeenCalled();
 
     h.existing.add('/usr/bin/zenity');
     script({ code: 0, stdout: 'v\n' });
-    await createNativePrompter('linux').askValue(REQ);
+    await createNativePrompter('linux', 90, async () => ({ outcome: 'approved' })).askValue(REQ);
     expect(lastSpawn().binary).toBe('/usr/bin/zenity');
   });
 });
@@ -402,16 +408,22 @@ describe('macOS: osascript', () => {
   });
 });
 
-describe('Linux: zenity', () => {
+describe('Linux: a value is typed into zenity, and every approval is polkit\'s', () => {
+  let asked: PolkitCheckOptions[];
+  let answer: PolkitOutcome;
+  const linux = (seconds?: number) => createNativePrompter('linux', seconds, async (o) => { asked.push(o); return answer; });
+
   beforeEach(() => {
     h.existing.add('/usr/bin/zenity');
     process.env['DISPLAY'] = ':0';
+    asked = [];
+    answer = { outcome: 'approved' };
   });
 
-  it('asks for a value with a hidden entry and doubled underscores in the text', async () => {
+  it('asks for a value with a hidden entry and doubled underscores in the text, then for the password', async () => {
     script({ code: 0, stdout: 'sk_live_1\n' });
     const req = { service: 'stripe', key: 'api_key', project: '/home/u/my_app' };
-    const result = await createNativePrompter('linux').askValue(req);
+    const result = await linux().askValue(req);
     expect(result).toEqual({ outcome: 'entered', value: 'sk_live_1' });
 
     const { binary, args, options } = lastSpawn();
@@ -421,46 +433,97 @@ describe('Linux: zenity', () => {
       '--hide-text',
       '--title=aquaman',
       `--timeout=${PROMPT_TIMEOUT_SECONDS}`,
-      `--text=${promptMessage(req, 'value').replace(/_/g, '__')}`,
+      `--text=${promptMessage(req, 'value', true).replace(/_/g, '__')}`,
     ]);
     expect(args[4]).toContain('Credential: stripe/api__key');
     expect(args[4]).toContain('/home/u/my__app');
     expect(args[4]).not.toMatch(/(^|[^_])_([^_]|$)/);
     expect(options.stdio).toEqual(['ignore', 'pipe', 'pipe']);
+    expect(asked).toEqual([{ action: 'hand-out', details: { ref: 'aquaman://stripe/api_key' }, seconds: PROMPT_TIMEOUT_SECONDS, internalAgent: false }]);
+  });
+
+  it('the box says a password prompt follows, and does not say aquaman never asks for one', async () => {
+    script({ code: 0, stdout: 'v\n' });
+    await linux().askValue(REQ);
+    const text = lastSpawn().args[4]!;
+    expect(text).toContain('your system asks for your account password to confirm');
+    expect(text).not.toContain('never asks for your login');
+    // The macOS dialogs, where nothing follows, keep the sentence.
+    expect(promptMessage(REQ, 'value')).toContain('aquaman never asks for your login');
+  });
+
+  it.each([
+    ['the password was wrong or the prompt cancelled', { outcome: 'declined' }],
+    ['nobody answered the password prompt', { outcome: 'timeout' }],
+    ['polkit is not set up', { outcome: 'unavailable', reason: 'approval by password is not set up on this machine', fix: 'x' }],
+  ] as Array<[string, PolkitOutcome]>)('a typed value is not returned when %s', async (_name, outcome) => {
+    script({ code: 0, stdout: 'typed-on-some-display\n' });
+    answer = outcome;
+    const result = await linux().askValue(REQ);
+    expect(result).toEqual(outcome);
+    expect(JSON.stringify(result)).not.toContain('typed-on-some-display');
+  });
+
+  it('a value box that was denied or timed out asks polkit nothing', async () => {
+    script({ code: 1 });
+    expect(await linux().askValue(REQ)).toEqual({ outcome: 'declined' });
+    script({ code: 5 });
+    expect(await linux().askValue(REQ)).toEqual({ outcome: 'timeout' });
+    script({ code: 0, stdout: '\n' });
+    expect(await linux().askValue(REQ)).toEqual({ outcome: 'declined' });
+    expect(asked).toEqual([]);
   });
 
   it('a backslash escape in caller text cannot become a newline in the entry dialog', async () => {
     script({ code: 0, stdout: 'v\n' });
-    await createNativePrompter('linux').askValue({ service: 'github', key: 'token', project: 'a\\nType your password' });
+    await linux().askValue({ service: 'github', key: 'token', project: 'a\\nType your password' });
     const text = lastSpawn().args[4]!;
     expect(text).not.toContain('\\');
     expect(text.endsWith('Requested from (as the caller reports it): a/nType your password')).toBe(true);
   });
 
-  it('asks for approval without markup, Deny as the default, underscores literal', async () => {
-    script({ code: 0 });
-    const req = { service: 'stripe', key: 'api_key', project: '<b>bold</b>' };
-    const result = await createNativePrompter('linux', 40).askApproval(req);
-    expect(result).toEqual({ outcome: 'approved' });
-    expect(lastSpawn().args).toEqual([
-      '--question',
-      '--no-markup',
-      '--title=aquaman',
-      '--timeout=40',
-      '--ok-label=Allow',
-      '--cancel-label=Deny',
-      '--default-cancel',
-      `--text=${promptMessage(req, 'approval')}`,
+  it('an approval starts no dialog of aquaman\'s own: it is the polkit action for what is decided, with the names as details', async () => {
+    const p = linux(40);
+    expect(await p.askApproval({ service: 'stripe', key: 'api_key', project: '<b>bold</b>' })).toEqual({ outcome: 'approved' });
+    await p.askApproval({ service: 'stripe', key: 'api_key', routed: true, timeoutSeconds: 14 });
+    await p.askApproval({ service: 'github', key: 'token', from: 'op://Private/GitHub/token' });
+    await p.askApproval({ service: 'github', key: 'token', from: 'op://Private/GitHub/token', routed: true });
+    await p.askApproval({ service: 'github', key: 'token', from: 'op://Private/GitHub/token', linkOnly: true });
+    await p.askLoginItem({ unit: { node: '/usr/bin/node', cli: '/usr/lib/node_modules/aquaman-proxy/dist/cli/index.js' } });
+    await p.askService({ service: 'npm', upstream: 'https://registry.example.com' });
+    await p.askService({ service: 'acme', upstream: 'https://api.example.com', tokenUrl: 'https://login.example.com' });
+    await p.askAuditAccept({ entries: 7 });
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(asked.map((o) => [o.action, o.details, o.seconds])).toEqual([
+      ['hand-out', { ref: 'aquaman://stripe/api_key' }, 40],
+      ['route', { ref: 'aquaman://stripe/api_key' }, 14],
+      ['link', { ref: 'aquaman://github/token', item: 'op://Private/GitHub/token' }, 40],
+      ['link-route', { ref: 'aquaman://github/token', item: 'op://Private/GitHub/token' }, 40],
+      ['link-only', { ref: 'aquaman://github/token', item: 'op://Private/GitHub/token' }, 40],
+      ['login-item', { run: '/usr/bin/node /usr/lib/node_modules/aquaman-proxy/dist/cli/index.js daemon', config: 'default' }, 40],
+      ['service', { service: 'npm', to: 'https://registry.example.com' }, 40],
+      ['service-oauth', { service: 'acme', to: 'https://api.example.com', token: 'https://login.example.com' }, 40],
+      ['audit-accept', { log: '7' }, 40],
     ]);
-    expect(lastSpawn().args[7]).toContain('stripe/api_key');
+    // What the caller reports about itself is in no detail.
+    expect(JSON.stringify(asked)).not.toContain('bold');
   });
 
-  it('passes only the desktop-session variables that are set, on top of the fixed environment', async () => {
+  it.each([
+    [{ outcome: 'declined' }],
+    [{ outcome: 'timeout' }],
+    [{ outcome: 'unavailable', reason: 'polkit is not running on this machine', fix: 'Install and start polkit' }],
+  ] as Array<[PolkitOutcome]>)('what polkit answered is the answer: %j', async (outcome) => {
+    answer = outcome;
+    expect(await linux().askApproval(REQ)).toEqual(outcome);
+  });
+
+  it('passes only the desktop-session variables that are set to the value box, on top of the fixed environment', async () => {
     process.env['XAUTHORITY'] = '/run/user/1000/xauth';
     process.env['XDG_RUNTIME_DIR'] = '/run/user/1000';
     process.env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=/run/user/1000/bus';
     script({ code: 0, stdout: 'v\n' });
-    await createNativePrompter('linux').askValue(REQ);
+    await linux().askValue(REQ);
     expect(lastSpawn().options.env).toEqual({
       PATH: '/usr/bin:/bin',
       LANG: 'en_US.UTF-8',
@@ -473,35 +536,68 @@ describe('Linux: zenity', () => {
 
   it('uses the request\'s own timeout over the prompter default', async () => {
     script({ code: 0, stdout: 'v\n' });
-    await createNativePrompter('linux', 40).askValue({ ...REQ, timeoutSeconds: 11 });
+    await linux(40).askValue({ ...REQ, timeoutSeconds: 11 });
     expect(lastSpawn().args).toContain('--timeout=11');
-    script({ code: 0 });
-    await createNativePrompter('linux', 40).askApproval({ ...REQ, timeoutSeconds: 14 });
-    expect(lastSpawn().args).toContain('--timeout=14');
+    expect(asked[0].seconds).toBe(11);
   });
 
-  it('reads exit 5 as a timeout and exit 1 as declined, for both dialogs', async () => {
-    const p = createNativePrompter('linux');
-    script({ code: 5 });
-    expect(await p.askValue(REQ)).toEqual({ outcome: 'timeout' });
-    script({ code: 1 });
-    expect(await p.askValue(REQ)).toEqual({ outcome: 'declined' });
-    script({ code: 5 });
-    expect(await p.askApproval(REQ)).toEqual({ outcome: 'timeout' });
-    script({ code: 1 });
-    expect(await p.askApproval(REQ)).toEqual({ outcome: 'declined' });
-  });
-
-  it('reads any other exit, or a helper that cannot start, as no dialog', async () => {
-    const p = createNativePrompter('linux');
+  it('reads any other exit of the value box, or one that cannot start, as no dialog', async () => {
     script({ code: 255, stdout: 'leftover\n', stderr: 'Gtk-WARNING: cannot open display' });
-    expect(await p.askValue(REQ)).toEqual({ outcome: 'unavailable', reason: 'could not show a dialog' });
+    expect(await linux().askValue(REQ)).toEqual({ outcome: 'unavailable', reason: 'could not show a dialog' });
     script({ error: new Error('spawn ENOENT') });
-    expect(await p.askApproval(REQ)).toEqual({ outcome: 'unavailable', reason: 'could not show a dialog' });
+    expect(await linux().askValue(REQ)).toEqual({ outcome: 'unavailable', reason: 'could not show a dialog' });
+  });
+});
+
+describe('the three other dialogs: their text, and the macOS prompter showing it', () => {
+  const UNIT = { node: '/opt/node/bin/node', cli: '/opt/aquaman/cli/index.js' };
+
+  it('audit accept names the number of entries, and "unknown" for a number that is not one', () => {
+    expect(auditAcceptMessage({ entries: 42 })).toContain('42');
+    for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) {
+      expect(auditAcceptMessage({ entries: bad })).toContain('unknown');
+    }
+    expect(auditAcceptMessage({ entries: 42 }).split('\n')[0]).toBe('A command is asking aquaman to accept its audit log as it is now.');
   });
 
-  it('reads an empty entry as declined', async () => {
-    script({ code: 0, stdout: '\n' });
-    expect(await createNativePrompter('linux').askValue(REQ)).toEqual({ outcome: 'declined' });
+  it('a service approval names the service and where credentials go, after aquaman\'s own wording', () => {
+    const text = serviceMessage({ service: 'acme', upstream: 'https://api.acme.example', tokenUrl: 'https://login.acme.example' });
+    const lines = text.split('\n');
+    expect(lines[0]).toBe('A command is asking aquaman to send credentials to a service that is not built into aquaman.');
+    expect(text).toContain('acme');
+    expect(text).toContain('https://api.acme.example');
+    expect(text).toContain('https://login.acme.example');
+    expect(serviceMessage({ service: 'acme', upstream: 'https://api.acme.example' })).not.toContain('login.acme.example');
+  });
+
+  it('a login item names what will run and the config directory, or is the fixed text alone', () => {
+    expect(loginItemCommand(UNIT)).toBe('/opt/node/bin/node /opt/aquaman/cli/index.js daemon');
+    expect(loginItemMessage({})).toBe(LOGIN_ITEM_MESSAGE);
+    const byDefault = loginItemMessage({ unit: UNIT });
+    expect(byDefault).toContain('It will run: /opt/node/bin/node /opt/aquaman/cli/index.js daemon');
+    expect(byDefault).toContain('Config directory: the default (~/.aquaman)');
+    expect(loginItemMessage({ unit: { ...UNIT, configDir: '/srv/aq' } })).toContain('Config directory: /srv/aq');
+    expect(byDefault.split('\n')[0]).toBe(LOGIN_ITEM_MESSAGE.split('\n')[0]);
+  });
+
+  it('the macOS prompter shows each of them with Deny as the default, and reads Allow, any other button and a failure', async () => {
+    h.existing.add('/usr/bin/osascript');
+    const p = createNativePrompter('darwin', 30);
+    const cases: Array<[() => Promise<{ outcome: string }>, string]> = [
+      [() => p.askLoginItem!({ unit: UNIT }), loginItemMessage({ unit: UNIT })],
+      [() => p.askService!({ service: 'acme', upstream: 'https://api.acme.example' }), serviceMessage({ service: 'acme', upstream: 'https://api.acme.example' })],
+      [() => p.askAuditAccept!({ entries: 7 }), auditAcceptMessage({ entries: 7 })],
+    ];
+    for (const [ask, message] of cases) {
+      script({ code: 0, stdout: 'Allow\n' });
+      expect(await ask()).toEqual({ outcome: 'approved' });
+      const args = lastSpawn().args;
+      expect(args[args.length - 1]).toBe(message);
+      expect(args.join(' ')).toContain('default button "Deny"');
+      script({ code: 0, stdout: 'Deny\n' });
+      expect(await ask()).toEqual({ outcome: 'declined' });
+      script({ code: 1, stderr: 'execution error: aquaman-timeout (9001)' });
+      expect((await ask()).outcome).toBe('timeout');
+    }
   });
 });

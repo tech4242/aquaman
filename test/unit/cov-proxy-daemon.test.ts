@@ -338,11 +338,11 @@ describe('proxy daemon: failure and refusal paths', () => {
       await start();
       await store.set('github', 'token', SECRET);
       declared.add('github/token');
-      expect(JSON.parse((await postJson('/broker/available', { refs: [{ service: 'github', key: 'token' }] })).body)).toEqual({ available: [true] });
+      expect(JSON.parse((await postJson('/broker/available', { refs: [{ service: 'github', key: 'token' }] })).body)).toEqual({ available: [true], unapproved: [] });
       store.failGet = true;
       const res = await postJson('/broker/available', { refs: [{ service: 'github', key: 'token' }, { service: 'github', key: 'other' }] });
       expect(res.status).toBe(200);
-      expect(JSON.parse(res.body)).toEqual({ available: [false, false] });
+      expect(JSON.parse(res.body)).toEqual({ available: [false, false], unapproved: [] });
       expect(res.body).not.toContain('backend locked');
     });
   });
@@ -390,7 +390,7 @@ describe('proxy daemon: failure and refusal paths', () => {
         ref: 'aquaman://github/token',
         reason: 'dialog helper crashed',
         code: 'prompt_unavailable',
-        fix: 'aquaman credentials add github token && aquaman broker allow aquaman://github/token',
+        fix: 'In a terminal of your own: aquaman credentials add github token && aquaman request aquaman://github/token',
       });
       expect(await store.get('github', 'token')).toBeNull();
       expect(declared.size).toBe(0);

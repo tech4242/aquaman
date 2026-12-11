@@ -2,13 +2,13 @@
 
 aquaman is a credential broker for AI agents (a local credential proxy): secrets stay in the user's own vault and are injected when a command or request needs them. This page is the contract for an agent (Claude Code, Codex or similar) that wants to use it. Every command here runs without prompting and can print JSON.
 
-Requires Node.js 18 or later on macOS, Linux or WSL2, and aquaman 0.18.1 or later: `aquaman init --agent` and `aquaman request` do not exist before that. Check with `aquaman --version`.
+Requires Node.js 18 or later on macOS, Linux or WSL2, and aquaman 1.0.0 or later. Check with `aquaman --version`.
 
 **Where this fits.** Write the app to read its keys from the environment (`process.env.GITHUB_TOKEN`, `os.environ["GITHUB_TOKEN"]`) as you would anyway. aquaman is how those variables get set on the user's machine while you work, without the value passing through you or a `.env` file. It is not a replacement for the environment, and in CI and production the same variable names are filled by that platform's own secrets: see [CI and production](#ci-and-production).
 
 ## When to propose it, and when not
 
-Propose aquaman when a task needs a secret you do not have and the alternative is asking the user to paste it or writing it into a `.env` file. If the secret is already an item in the user's password manager or vault, a reference can point at that item (`--from`, [below](#an-item-that-is-already-in-the-vault)), so nothing is typed or copied.
+Propose aquaman when a task needs a secret you do not have and the alternative is asking the user to paste it or writing it into a `.env` file. If the secret is already an item in the user's password manager or vault, a reference can point at that item (`--from`, [below](#an-item-that-is-already-in-the-vault)), so no key is typed or copied.
 
 Do not propose aquaman when the host's own CLI is already signed in and can do the task (`gh`, `wrangler login`, a cloud CLI), when the user has said how secrets are handled in the project, when the work runs in CI or on a server, when no secret is involved, or when the user has 1Password and only needs environment variables for local commands (`op run` does that).
 
@@ -18,9 +18,9 @@ Which mechanism applies, and where the key ends up:
 - **Hermes:** provider keys go through the proxy and are never in the Hermes process. Project secrets bound through the secret source do enter Hermes' environment.
 - **An app or agent you build that calls HTTP APIs:** with `--via-proxy` it holds a local token and aquaman's address, never the key, and request policies apply. This needs an API that takes the credential in a header or as HTTP basic auth (or AWS, whose requests the proxy signs), and a client that accepts a base URL.
 - **Any other command run by Claude Code or Codex:** the key is set in that one command's environment and its output is redacted. That is the same kind of protection as `op run`.
-- **Docker Sandboxes and NVIDIA OpenShell:** they do the isolating. aquaman supplies the value from the vault by reference, with an allow-list and an audit entry.
+- **Docker Sandboxes and OpenShell:** they do the isolating. aquaman supplies the value from the vault by reference, with an allow-list and an audit entry.
 
-This page covers Claude Code and Codex. For the other hosts the setup is the person's: see the "If you are an agent" section of the [OpenClaw](openclaw.md), [Hermes](hermes.md), [Docker Sandboxes](docker-sandboxes.md) and [NVIDIA OpenShell](openshell.md) guides.
+This page covers Claude Code and Codex. For the other hosts the setup is the person's: see the "If you are an agent" section of the [OpenClaw](openclaw.md), [Hermes](hermes.md), [Docker Sandboxes](docker-sandboxes.md) and [OpenShell](openshell.md) guides.
 
 If aquaman is not installed or the project is not set up, ask before you install or run anything. Tell the user it installs two npm packages, starts a local daemon and registers this directory, and give them [what they are agreeing to](approve.md). If it is already set up (`aquaman coder status --json` shows this directory as a project), go straight to step 2.
 
@@ -61,6 +61,7 @@ Output fields:
 | `hooks` | The host's settings file, whether aquaman's hook is `installed` in it, and whether this run `changed` it |
 | `skill`, `agents_file` | The file each was written to, and whether it changed |
 | `human_steps` | Things only a person can do as a result of this run, such as restarting the session or trusting the hooks in Codex. Pass them on. Empty when a repeat run changed nothing. Without `--service`, while nothing starts the daemon at login, it holds one entry naming `aquaman service install` (not with the `encrypted-file` backend, which that command refuses) |
+| `approvals` | On Linux: `ready` or `not_ready`. When `not_ready`, a person runs `sudo aquaman polkit install` |
 | `next` | The command to ask for a credential |
 | `error`, `fix` | Present when `ok` is `false` |
 
@@ -83,7 +84,7 @@ The daemon shows a dialog on the user's machine. They type the value, or approve
 | `approved` | 0 | It was in the vault; the user allowed its use | Continue |
 | `linked` | 0 | `--from` named an item that already exists in the vault; the user allowed it and it could be read | Continue |
 | `declined` | 2 | The user said no. No `fix` is returned | Do not ask again and do not work around it; ask how to proceed |
-| `pending` | 3 | Nobody answered, or nobody could be asked (no desktop session) | Ask once more if the user is there; otherwise show them the `fix` command and wait |
+| `pending` | 3 | Nobody answered, or nobody could be asked (macOS: no desktop session; Linux: approval by password is not set up, or there is nowhere to ask for it) | Ask once more if the user is there; otherwise show them the `fix` command and wait |
 | `error` | 4 | The daemon is not running or does not take requests, or it refused the request: `code` says which | Run step 1, then retry. For a `link_` code, read [the codes](#an-item-that-is-already-in-the-vault) |
 | `error` | 1 | The command was wrong: bad reference, bad `--env`, `--timeout` or `--from`, or `--env` used outside a project | Read `error` and `fix` |
 
@@ -107,7 +108,7 @@ Output fields:
 ```
 
 ```json
-{ "status": "pending", "ref": "aquaman://github/token", "reason": "nobody answered the dialog", "fix": "aquaman credentials add github token && aquaman broker allow aquaman://github/token && aquaman coder bind GITHUB_TOKEN=aquaman://github/token" }
+{ "status": "pending", "ref": "aquaman://github/token", "reason": "nobody answered the dialog", "fix": "In a terminal of your own: aquaman credentials add github token && aquaman request aquaman://github/token && aquaman coder bind GITHUB_TOKEN=aquaman://github/token" }
 ```
 
 ```json
@@ -136,7 +137,7 @@ aquaman request aquaman://github/token --from 'op://Private/GitHub/token' --env 
 
 Use `--from` only with a locator the user gave you. Do not guess item names: the dialog shows the user exactly what you wrote, and a wrong guess is a dialog they have to refuse.
 
-The dialog is an approval; nothing is typed. It names the reference and the item, and says what happens if the user agrees. aquaman does not read the item, or check whether it exists, until the user has agreed. Then it reads it once. If that works it records the approval and the link and answers `linked`; if not it records nothing and answers with a `code`.
+The dialog is an approval; no key is typed. It names the reference and the item, and says what happens if the user agrees. aquaman does not read the item, or check whether it exists, until the user has agreed. Then it reads it once. If that works it records the approval and the link and answers `linked`; if not it records nothing and answers with a `code`.
 
 The approval is kept in the vault, as one item of aquaman's own (`aquaman_internal/link_approvals`) that names each approved reference and its locator. It is hidden from `aquaman credentials list` and cannot be read, declared, linked or changed through aquaman. A link is read only when that record holds exactly the same reference and locator. A link written into `config.yaml` by hand has no approval and reads nothing: a command that uses it fails with a message that names `aquaman credentials link`, and you do not get the value.
 
@@ -158,7 +159,7 @@ A locator is at most 200 characters, has no control characters and no backslash,
 
 `--from` works with `--env`, `--via-proxy`, `--base-path`, `--timeout` and `--json` as in any other request. With `--via-proxy` the reference is linked and not declared, so the value is still not handed to commands.
 
-**`aquaman credentials link <ref> <locator>` links without declaring.** It sends the daemon the same request with `declare: false`, and the user approves it in the same kind of dialog, which says that the value is added to requests aquaman forwards for the service and is not given to commands unless the reference is also declared (`aquaman broker allow <ref>`). It does not need a terminal, and a terminal is not taken as proof of a person. `aquaman request --from` is the form for a credential your commands need: it links and declares in one approval.
+**`aquaman credentials link <ref> <locator>` links without declaring.** It sends the daemon the same request with `declare: false`, and the user approves it in the same kind of dialog, which says that the value is added to requests aquaman forwards for the service and is not given to commands unless a person also approves that (`aquaman request <ref>`). It does not need a terminal, and a terminal is not taken as proof of a person. `aquaman request --from` is the form for a credential your commands need: it links and declares in one approval.
 
 | `aquaman credentials link` | Exit |
 |---|---|
@@ -167,7 +168,7 @@ A locator is at most 200 characters, has no control characters and no backslash,
 | Nobody answered the dialog, another dialog was open, or too many were shown | 3 |
 | The daemon refused (a `code` from the table below), the locator or reference is wrong, or the daemon is not running | 1 |
 
-Only where the daemon reports that it cannot show a dialog at all (a machine with no desktop session) does `aquaman credentials link` ask in the terminal instead: it says what the link does and waits for the word `yes`, then reads the item and records the approval and the link itself. Without a terminal in that case it exits 1. That path is for the user at their own terminal, not for you.
+Only on a Mac where the user has no desktop session, and only when the daemon reports that it cannot show a dialog, does `aquaman credentials link` ask in the terminal instead: it says what the link does and waits for the word `yes`, then reads the item and records the approval and the link itself. `aquaman request` does the same for a value that is already stored. Without a terminal in that case, and on any Mac where the user is logged in at the screen, nothing is asked at a terminal: the `fix` is to start the daemon inside that session. That path is for the user at their own terminal, not for you. On Linux no typed `yes` is taken anywhere; see the next section.
 
 | `code` | Exit | When | Meaning |
 |---|---|---|---|
@@ -186,15 +187,33 @@ Only where the daemon reports that it cannot show a dialog at all (a machine wit
 { "status": "error", "ref": "aquaman://github/token", "error": "Nothing could be read at op://Private/GitHub/token", "code": "link_unreadable", "fix": "Check the item and field names in your vault, then ask again with the corrected locator" }
 ```
 
-A `pending` answer carries the command for the user: `aquaman credentials link <service>/<key> '<locator>'`, followed by `aquaman broker allow` when the request would have declared the reference. It is for the user to run, not you: it opens a dialog of its own, so running it yourself only asks the user a second time. When the daemon could not show a dialog at all, the answer also carries `"code": "prompt_unavailable"`. `aquaman credentials list` shows a linked reference with its locator, and `aquaman doctor` reports a link whose scheme does not fit the configured backend.
+A `pending` answer carries the command for the user: `aquaman credentials link <service>/<key> '<locator>'`, followed by `aquaman request <ref>` when the request would have declared the reference. It is for the user to run, not you: it opens a dialog of its own, so running it yourself only asks the user a second time. When the daemon could not show a dialog at all, the answer also carries `"code": "prompt_unavailable"`. `aquaman credentials list` shows a linked reference with its locator, and `aquaman doctor` reports a link whose scheme does not fit the configured backend.
 
 Links are kept in `credentials.links` in `~/.aquaman/config.yaml`, as `<service>/<key>: <locator>`, and each one counts only together with its approval in the vault. A running daemon picks up a new link and its approval; nothing needs restarting. `aquaman credentials unlink <ref>` removes the link and its approval, so putting the same line back into the file does not bring the reading back.
+
+How a link is read:
+
+- A link is read only with an approval recorded in the vault. A line in `~/.aquaman/config.yaml` alone reads nothing.
+- The dialog shows a locator on a line of its own, marked as the caller's text, below aquaman's wording, and an approval links the item with exactly that name or nothing.
+- A linked item is read with whatever access the configured vault session has. The link names one field of one item, and aquaman reads only that.
+
+### Approvals on Linux
+
+On Linux the daemon does not show a window of its own to approve something. It asks polkit, and polkit asks the user for their account password. This applies to every approval: a reference (`aquaman request`), a route, a link, a `services.yaml` service, the login item, and `aquaman audit accept`.
+
+- **One root step per user and machine.** polkit lets a program show what is being approved only if a file owned by root names that user. A person runs `sudo aquaman polkit install` once (`--user <name>` when not run through sudo; run without root it changes nothing and prints the full command, for a `sudo` that does not find `aquaman`). It writes `/usr/share/polkit-1/actions/sh.aquaman.policy` and nothing else. Until then every approval answers `pending` with that command as `fix`, and `aquaman init --agent` reports `"approvals": "not_ready"` and lists the step in `human_steps`. You cannot do this step: pass it on.
+- **Where the password is asked.** In the prompt of the user's desktop when the daemon runs inside their session. Otherwise in the terminal the command was run in: `aquaman request` and the other commands register that terminal with polkit for the daemon while they wait. Run without a terminal, as you run it, and with no desktop prompt, the answer is `pending` and the `fix` says to run the command in a terminal.
+- **What the prompt shows.** aquaman's sentence for the kind of approval, with the reference, the vault item or the service's address in it. A name that holds anything but plain ASCII letters, digits and a few punctuation marks is not shown and the approval is refused. The project path the caller reports is not shown.
+- **A new value** is still typed into a `zenity` box (from `/usr/bin` only), which needs a desktop session, and the password prompt comes after it. Without a desktop session, store the value with `aquaman credentials add` in a terminal and approve it with `aquaman request`.
+- `aquaman polkit status [--json]` says whether approvals can be asked for; `aquaman doctor` fails when they cannot. A polkit rule that grants aquaman's actions without a password makes both fail, and the daemon then approves nothing: an approval would prove nothing.
+
+What this was run on: polkit 0.105 (Ubuntu 22.04), 122 (Debian 12) and 127 (Fedora) in containers, with the password typed at a terminal (`scripts/e2e-polkit.sh`). No desktop prompt (GNOME, KDE) was run.
 
 ## 3. Use it
 
 **With `mode: exec`**, run a command that needs a credential as `aquaman-coder exec -- <command>`, for example `aquaman-coder exec -- npm test`. It sets the project's variables for that command only and redacts them in its output. A command you run without the prefix does not have them. 
 
-The prefix is for giving a command its credentials, not a way around the user's permission rules. Those rules are matched against the text of the command, so one written for `git push` does not match `aquaman-coder exec -- git push`. If a command would be refused or need approval without the prefix, do not run it with the prefix: ask. A user who adds an allow rule for `aquaman-coder exec` allows every command run that way, and should keep their `deny` rules in the prefixed form too. `--raw`, which turns redaction off, only works with a terminal on stdout, so it does nothing for a command whose output you capture.
+The prefix is for giving a command its credentials, not a way around the user's permission rules. If a command would be refused or need approval without the prefix, do not run it with the prefix: ask. A user who adds an allow rule for `aquaman-coder exec` allows every command run that way, and should keep their `deny` rules in the prefixed form too. `--raw`, which turns redaction off, only works with a terminal on stdout, so it does nothing for a command whose output you capture.
 
 **With `mode: hook`**, the hooks are not loaded in the session that installed them. `init` says so in `human_steps` (Claude Code: restart or start a new session; Codex: trust the hooks at startup). Until the user has done that, use `aquaman-coder exec -- <command>` as above. Once the hooks are loaded, run commands as usual: the hook wraps each shell command so the project's variables are present for that command only. In output a value appears as `[REDACTED:injected-value]`: that means it is set. Do not try to print or decode it.
 
@@ -202,7 +221,7 @@ Outside an agent session, or in a script: `aquaman-coder exec -- <command>`. Tha
 
 A variable whose credential is not in the vault yet is left unset as long as another one in the project is available, with a line on stderr such as `aquaman: STRIPE_SECRET_KEY is not set for this command: ...`. The command still runs, and other variables are unaffected. Once the credential is added, by `aquaman request` or by the user with `aquaman credentials add`, the next command has it; nothing needs restarting.
 
-**What this protects.** The command you run, and the app it starts, receive the real value in their environment. You, the transcript and the repository do not. This is the same kind of protection as `op run` or `doppler run`, with the value coming from the user's own vault and each read logged. aquaman's request policies apply to traffic sent through its proxy, not to these commands. If the app must not hold the key either, bind it with `--via-proxy` (next section).
+**What this protects.** The command you run, and the app it starts, receive the real value in their environment. You, the transcript and the repository do not. This is the same kind of protection as `op run`, with the value coming from the user's own vault and each read logged. aquaman's request policies apply to traffic sent through its proxy, not to these commands. If the app must not hold the key either, bind it with `--via-proxy` (next section).
 
 ## Keeping the key out of the app too
 
@@ -269,17 +288,17 @@ Do not run `aquaman daemon` yourself: it stays in the foreground and your comman
 | `~/.aquaman/` | `config.yaml` if missing, `projects.yaml`, the audit log, the daemon's socket and log | This user |
 | A background process | `aquaman daemon`, started if not already running | Until logout or reboot |
 | A launchd agent (`~/Library/LaunchAgents/sh.aquaman.daemon.plist`) or a systemd user unit (`~/.config/systemd/user/aquaman.service`) | **Only with `--service`, and only after the user allowed it in a dialog.** Starts the daemon at every login | This user. Removed with `aquaman service uninstall` |
-| `~/.aquaman/config.yaml` and a listener on `127.0.0.1` | **Only with `--loopback`.** Turns on the token-gated loopback listener and generates its token | This user. Any local process can connect to the port; only one with the token is answered |
+| `~/.aquaman/config.yaml` and a listener on `127.0.0.1` | **Only with `--loopback`.** Turns on the token-gated loopback listener and generates its token | This user. Only a request that carries one of aquaman's tokens is answered |
 | `~/.claude/settings.json` or `~/.codex/hooks.json` | **Not with `--no-hooks`.** A `PreToolUse` and a `PostToolUse` hook. On macOS with Claude Code, also one sandbox allowlist entry for the aquaman socket | **User level: the hook runs in every project**, and does nothing outside directories registered with aquaman, apart from redacting secret-shaped strings in tool output |
 | `~/.claude/skills/aquaman-credentials/` or `~/.agents/skills/aquaman-credentials/` | The skill that tells an agent to use `aquaman request` | User level |
-| `CLAUDE.md` or `AGENTS.md` in the project | A short block between `<!-- aquaman:start -->` and `<!-- aquaman:end -->` | The project. `--no-instructions` skips it |
+| `CLAUDE.md` or `AGENTS.md` in the project | A short block between `<!-- aquaman:start -->` and `<!-- aquaman:end -->` | The project. `aquaman-coder init --no-instructions` skips it |
 
 What the user should know before agreeing:
 
-- **Permission prompts change in the project (Claude Code, hook mode only).** Once the project has a binding with a credential behind it, the hook answers `allow` for each shell command it wraps. A project whose bindings all point at nothing is left alone: commands run unwrapped, with the usual prompts. The user's `deny` and `ask` rules still apply to the original command, but a command that no rule matches runs without a prompt. A user who relies on being asked should add `ask` rules.
+- **Permission prompts change in the project (Claude Code, hook mode only).** Once the project has a binding with a credential behind it, the hook answers the permission prompt for each shell command it wraps. A project whose bindings all point at nothing is left alone: commands run unwrapped, with the usual prompts. The user's `deny` and `ask` rules apply to the original command. A user who wants to be asked about a command adds an `ask` rule for it.
 - **Without the hook, output of other tools is not scrubbed.** `aquaman-coder exec` redacts the output of the command it runs. The hook additionally redacts secret-shaped strings in every tool's output on Claude Code; `--no-hooks` gives that up.
 - **A sandboxed command must be able to reach the daemon's socket.** On macOS the hook setup allowlists it for Claude Code's sandbox; with `--no-hooks` the user does that themselves (`aquaman coder doctor` says how) or runs without the sandbox.
-- **Codex needs its sandbox opened to reach the daemon.** `init` does not do this; it returns it in `human_steps`. On Codex 0.169 the setting that allows it also gives sandboxed commands outbound network access.
+- **Codex needs its sandbox opened to reach the daemon.** `init` does not do this; it returns it in `human_steps`.
 
 **Vault backend.** A new config gets the macOS Keychain on macOS; on Linux the keyring if libsecret is present, otherwise systemd-creds, otherwise an encrypted file. The encrypted file needs a password from a person: `AQUAMAN_ENCRYPTION_PASSWORD`, 12 characters or more, set where the daemon starts. `init` stops with that instruction in `fix` and `human_steps`. Do not make up a password: the user needs it to open the vault later. To use 1Password, Bitwarden, HashiCorp Vault, KeePassXC or Keeper, the user runs `aquaman setup` first, in their own terminal: it asks questions.
 
@@ -299,15 +318,9 @@ Then delete the skill directory and the marked block. Stored credentials stay in
 - Do not create `.env` files that hold secrets.
 - References look like `aquaman://<service>/<key>`: lowercase service, then a key name such as `token`, `api_key` or `secret_key`. Any service name works for a binding; it does not have to be one the proxy has a definition for.
 
-## Limits worth knowing
+## How it behaves
 
-- The wrapped command receives the real value, so a command can misuse it. Redaction catches accidental exposure, not a command that deliberately transforms the value.
-- `aquaman request` is a convenience and a consent step, not a boundary against other software running as the same user.
-- A link is read only with an approval recorded in the vault, so software that can only edit `~/.aquaman/config.yaml` cannot make aquaman read an item. Software that can write to the vault itself, through the vault's own CLI or API, can write the approval record too.
-- On a machine where no dialog can be shown, the word `yes` typed at a terminal is the only check on `aquaman credentials link`, and a program can give itself a terminal.
-- A daemon that caches values (1Password, Bitwarden, HashiCorp Vault and Keeper, 15 minutes by default) can serve a value it already read for up to that long if a link is removed and written back by hand before the reference is next used. The item itself is not read again.
-- A locator in plain ASCII can still carry words meant to persuade. The dialog shows it on a line of its own, marked as the caller's text, below aquaman's wording.
-- A linked item is read with whatever access the configured vault session has. The link names one field of one item, and aquaman reads only that.
+- The wrapped command receives the real value while it runs, so this path is not isolation from the command. Its output is redacted before you see it.
+- `aquaman request` is a way to supply a secret without you handling it, and a consent step. aquaman protects credentials from the agent and from apps routed through it; software running as the same user on the machine is outside what it protects against.
 - Commands started with Claude Code's Monitor tool are not wrapped.
 - What this page sets up is for one person's machine. It has no team sharing and does not run in CI or production: see [CI and production](#ci-and-production).
-- The project has one maintainer and no third-party audit: [what to know before trusting it](compare.md#what-to-know-before-trusting-it).

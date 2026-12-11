@@ -1,0 +1,99 @@
+/**
+ * A request the proxy handled, as an entry in the audit log.
+ */
+
+import { createHash } from 'node:crypto';
+import type { AuditLogger } from './core/audit/logger.js';
+import type { RequestInfo } from './daemon.js';
+import type { CredentialAccess } from './core/types.js';
+
+export function auditOperation(method: string): 'read' | 'rotate' | 'use' {
+  if (method === 'BROKER') return 'read';
+  // A broker request stores or declares a credential; the rest are a person's decisions too.
+  if (method === 'BROKER_REQUEST' || method === 'SERVICE_CONSENT' || method === 'SERVICE_APPROVAL' || method === 'VAULT_UNLOCK' || method === 'VAULT_LOCK' || method === 'CACHE_DROP') return 'rotate';
+  return 'use';
+}
+
+const INTERNAL_METHODS = new Set(['BROKER', 'BROKER_ROUTE', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'SERVICE_APPROVAL', 'VAULT_UNLOCK', 'VAULT_LOCK', 'CACHE_DROP', 'REFUSED']);
+const AUDIT_PATH_MAX = 512;
+/** An error text can repeat the path and what an upstream answered; neither may set the size of an entry. */
+const AUDIT_ERROR_MAX = 1024;
+
+/**
+ * One request as an audit entry: who asked, what for, and how it ended. The
+ * path is recorded without its query, which is where values travel and which
+ * policy does not read either. An entry that something is about to be done on
+ * the strength of (a request about to be sent, a value about to be handed
+ * out) is flushed to the disk before the returned promise resolves.
+ */
+export function recordInAuditLog(
+  auditLogger: Pick<AuditLogger, 'logCredentialAccess'>,
+  info: RequestInfo,
+): ReturnType<AuditLogger['logCredentialAccess']> {
+  const query = info.path.indexOf('?');
+  const whole = query === -1 ? info.path : info.path.slice(0, query);
+  const path = whole.slice(0, AUDIT_PATH_MAX);
+  return auditLogger.logCredentialAccess('system', 'system', {
+    service: info.service,
+    operation: auditOperation(info.method),
+    success: !info.error,
+    error: info.error === undefined ? undefined : info.error.slice(0, AUDIT_ERROR_MAX),
+    caller: info.caller,
+    ...(INTERNAL_METHODS.has(info.method) ? {} : { method: info.method }),
+    path,
+    // A path longer than the entry holds is recorded as cut, with its length and digest, so a cut one cannot pass for a whole one.
+    ...(whole.length > AUDIT_PATH_MAX ? { pathCut: { length: whole.length, sha256: createHash('sha256').update(whole).digest('hex') } } : {}),
+    ...(info.also ? { also: info.also } : {}),
+    ...(info.statusCode === undefined ? {} : { status: info.statusCode }),
+    ...(info.phase ? { phase: info.phase, request: info.id } : {}),
+    // Flushed first: an entry something is about to be done on the strength of.
+    // A refusal hands nothing out, so nothing waits on its entry.
+  }, { durable: info.phase === 'intent' || (info.method === 'BROKER' && !info.error) });
+}
+
+/**
+ * One credential entry as `aquaman audit tail` prints it: who asked, the
+ * service, the operation, the request if it was one, and how it ended.
+ * `unanswered` marks an entry written before a request was sent for which no
+ * outcome followed.
+ */
+export function formatAccess(data: CredentialAccess, unanswered = false): string {
+  const also = data.also
+    ? ` [override: ${[...(data.also.methods ?? []), ...(data.also.paths ?? []), ...(data.also.unread ? ['not all recorded'] : [])].join(' ')}]`
+    : '';
+  const request = data.method && data.path ? ` ${data.method} ${data.path}${also}` : '';
+  const status = data.status === undefined ? '' : ` ${data.status}`;
+  const result = data.phase === 'intent'
+    ? (unanswered ? 'SENT, outcome not recorded' : 'SENT')
+    : data.success ? `OK${status}` : `FAIL${status}: ${data.error || 'unknown'}`;
+  return `${data.caller ? `${data.caller} ` : ''}${data.service} ${data.operation}${request} ${result}${data.note ? ` (${data.note})` : ''}`;
+}
+
+/** A request is given this long to end before its missing outcome is reported. */
+export const OUTCOME_GRACE_MS = 15 * 60 * 1000;
+
+/**
+ * The entries, among those given, that say a request was about to be sent and
+ * are followed by no outcome for it, old enough that the request is not still
+ * under way. That is a request whose outcome is unknown: the process stopped,
+ * or the log could not be written, between sending and recording.
+ */
+export function unansweredIntents(
+  entries: ReadonlyArray<{ id: string; timestamp: Date | string; type: string; data: unknown }>,
+  now: number = Date.now(),
+): Set<string> {
+  const answered = new Set<string>();
+  for (const entry of entries) {
+    const data = entry.data as CredentialAccess;
+    if (entry.type === 'credential_access' && data.phase === 'outcome' && data.request) answered.add(data.request);
+  }
+  const unanswered = new Set<string>();
+  for (const entry of entries) {
+    const data = entry.data as CredentialAccess;
+    if (entry.type !== 'credential_access' || data.phase !== 'intent' || !data.request) continue;
+    if (answered.has(data.request)) continue;
+    if (now - new Date(entry.timestamp).getTime() < OUTCOME_GRACE_MS) continue;
+    unanswered.add(entry.id);
+  }
+  return unanswered;
+}

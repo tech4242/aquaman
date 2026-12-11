@@ -30,6 +30,7 @@ import {
   decryptWithPassword,
 } from '../../packages/proxy/src/core/utils/hash.js';
 import { AuditLogger, createAuditLogger } from '../../packages/proxy/src/core/audit/logger.js';
+import { chainFilesOf, auditTextOf } from '../helpers/audit-log.js';
 import { ServiceRegistry, createServiceRegistry } from '../../packages/proxy/src/service-registry.js';
 import { OAuthTokenCache } from '../../packages/proxy/src/oauth-token-cache.js';
 import { createOpenShellDriverCore, DriverError, type DriverAccessEvent } from '../../packages/proxy/src/openshell/credential-driver.js';
@@ -267,17 +268,22 @@ describe('hash and password encryption', () => {
 
 // ---------------------------------------------------------------------------
 
-describe('AuditLogger: recovery and integrity', () => {
+describe('AuditLogger: chains and integrity', () => {
   const access = { service: 'github', operation: 'read' as const, success: true };
-  const logPath = () => path.join(dir, 'current.jsonl');
+  const logPath = () => chainFilesOf(dir)[0];
 
-  it('initializes itself on the first write', async () => {
-    const logger = new AuditLogger({ logDir: dir });
+  it('makes its chain file at the first write, and nothing before', async () => {
+    const logDir = path.join(dir, 'audit');
+    const logger = new AuditLogger({ logDir });
+    await logger.initialize();
+    expect(fs.existsSync(logDir)).toBe(false);
     const entry = await logger.logCredentialAccess('s1', 'agent', access);
     expect(entry).not.toBeNull();
-    expect(fs.existsSync(path.join(dir, 'archive'))).toBe(true);
+    expect(fs.readdirSync(logDir)).toEqual(['chains']);
     expect(logger.getStats()).toEqual({ entryCount: 1, lastHash: entry!.hash });
-    expect(fs.statSync(logPath()).mode & 0o777).toBe(0o600);
+    const [file] = chainFilesOf(logDir);
+    expect(path.basename(file, '.jsonl')).toBe(logger.getPosition().chain);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   });
 
   it('writes nothing at all when disabled', async () => {
@@ -290,73 +296,71 @@ describe('AuditLogger: recovery and integrity', () => {
     expect(fs.existsSync(logDir)).toBe(false);
     expect(await logger.getEntries()).toEqual([]);
     expect(await logger.verifyIntegrity()).toEqual({ valid: true, errors: [] });
-    await expect(logger.rotateLog()).rejects.toThrow('No log file to rotate');
+    expect(logger.endChain()).toBeNull();
+    expect(fs.existsSync(logDir)).toBe(false);
   });
 
-  it('starts a fresh chain over an empty log file', async () => {
-    fs.writeFileSync(logPath(), '\n');
+  it('an empty file with a chain\'s name is a chain with no entry: no error, and the next chain does not seal it', async () => {
+    fs.mkdirSync(path.join(dir, 'chains'));
+    fs.writeFileSync(path.join(dir, 'chains', '2026-01-01T00-00-00-000Z-00000000.jsonl'), '\n');
     const logger = new AuditLogger({ logDir: dir });
     await logger.initialize();
     expect(logger.getStats().entryCount).toBe(0);
-    await logger.logCredentialAccess('s1', 'agent', access);
+    const entry = await logger.logCredentialAccess('s1', 'agent', access);
+    expect(entry!.chain).toEqual({ id: logger.getPosition().chain });
     expect(await logger.verifyIntegrity()).toEqual({ valid: true, errors: [] });
   });
 
-  it('continues the chain from an existing log', async () => {
+  it('a second logger begins a chain of its own, which seals the last entry of the first', async () => {
     const first = new AuditLogger({ logDir: dir });
     const a = await first.logCredentialAccess('s1', 'agent', access);
     const second = new AuditLogger({ logDir: dir });
     const b = await second.logCredentialAccess('s2', 'agent', access);
-    expect(b!.previousHash).toBe(a!.hash);
-    expect(second.getStats().entryCount).toBe(2);
+    expect(b!.seq).toBe(1);
+    expect(b!.previousHash).toBe('0'.repeat(64));
+    expect(b!.chain!.seals).toEqual({ [first.getPosition().chain!]: { seq: 1, hash: a!.hash } });
+    expect(second.getStats().entryCount).toBe(1);
+    expect(chainFilesOf(dir)).toHaveLength(2);
     expect(await second.verifyIntegrity()).toEqual({ valid: true, errors: [] });
   });
 
-  it('warns when the last line of an existing log cannot be parsed, and the damage shows in verification', async () => {
+  it('a chain that ends in an unparsable whole line shows the damage in verification, and the next chain seals nothing of it', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const first = new AuditLogger({ logDir: dir });
     await first.logCredentialAccess('s1', 'agent', access);
+    const id = first.getPosition().chain!;
     fs.appendFileSync(logPath(), '{"truncated": \n');
     const second = new AuditLogger({ logDir: dir });
-    await second.initialize();
-    expect(errors).toHaveBeenCalledWith('Warning: Could not parse last audit entry, integrity may be compromised');
-    expect(second.getStats().entryCount).toBe(2);
+    const entry = await second.logCredentialAccess('s2', 'agent', access);
+    expect(entry!.chain!.seals).toBeUndefined();
+    expect(errors).not.toHaveBeenCalled();
     const result = await second.verifyIntegrity();
     expect(result.valid).toBe(false);
-    expect(result.errors).toEqual(['Entry 1: failed to parse JSON']);
+    expect(result.errors).toEqual([`Chain ${id} entry 1: failed to parse JSON`]);
   });
 
-  it('replays entries left in the write-ahead log by a crash, skips unreadable ones, and clears it', async () => {
+  it('what an earlier version left in its write-ahead file is not replayed, not read and not changed', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    // A valid first entry, taken from a log written the normal way.
+    // An entry as a logger writes one, left where the earlier version kept an entry it had not appended yet.
     const source = path.join(dir, 'source');
-    const writer = new AuditLogger({ logDir: source });
-    const entry = await writer.logCredentialAccess('s1', 'agent', access);
-    const line = fs.readFileSync(path.join(source, 'current.jsonl'), 'utf-8');
+    await new AuditLogger({ logDir: source }).logCredentialAccess('s1', 'agent', access);
+    const line = fs.readFileSync(chainFilesOf(source)[0], 'utf-8');
 
     const crashed = path.join(dir, 'crashed');
     fs.mkdirSync(crashed);
     fs.writeFileSync(path.join(crashed, 'current.wal'), `${line}{"half-written\n`);
     const logger = new AuditLogger({ logDir: crashed });
     await logger.initialize();
-
-    expect(fs.readFileSync(path.join(crashed, 'current.jsonl'), 'utf-8')).toBe(line);
-    expect(fs.readFileSync(path.join(crashed, 'current.wal'), 'utf-8')).toBe('');
-    expect(logger.getStats()).toEqual({ entryCount: 1, lastHash: entry!.hash });
-    expect(errors).toHaveBeenCalledWith('Warning: Could not recover WAL entry');
-    expect(errors).toHaveBeenCalledTimes(1);
-    // The chain goes on from the recovered entry.
+    expect(await logger.getEntries()).toEqual([]);
     const next = await logger.logCredentialAccess('s2', 'agent', access);
-    expect(next!.previousHash).toBe(entry!.hash);
-    expect(await logger.verifyIntegrity()).toEqual({ valid: true, errors: [] });
-  });
 
-  it('leaves the write-ahead log alone when it is switched off', async () => {
-    fs.writeFileSync(path.join(dir, 'current.wal'), 'left-over\n');
-    const logger = new AuditLogger({ logDir: dir, walEnabled: false });
-    await logger.logCredentialAccess('s1', 'agent', access);
-    expect(fs.readFileSync(path.join(dir, 'current.wal'), 'utf-8')).toBe('left-over\n');
-    expect(logger.getStats().entryCount).toBe(1);
+    expect(fs.readFileSync(path.join(crashed, 'current.wal'), 'utf-8')).toBe(`${line}{"half-written\n`);
+    expect(fs.existsSync(path.join(crashed, 'current.jsonl'))).toBe(false);
+    expect(logger.getStats()).toEqual({ entryCount: 1, lastHash: next!.hash });
+    expect(next!.seq).toBe(1);
+    expect(next!.chain).toEqual({ id: logger.getPosition().chain });
+    expect(errors).not.toHaveBeenCalled();
+    expect(await logger.verifyChain()).toMatchObject({ valid: true, entries: 1 });
   });
 
   it('detects a removed entry, an edited entry and a rewritten link', async () => {
@@ -364,6 +368,7 @@ describe('AuditLogger: recovery and integrity', () => {
     await logger.logCredentialAccess('s1', 'agent', access);
     await logger.logCredentialAccess('s2', 'agent', access);
     await logger.logCredentialAccess('s3', 'agent', access);
+    const id = logger.getPosition().chain!;
     const lines = fs.readFileSync(logPath(), 'utf-8').trim().split('\n');
 
     // Remove the middle entry: the third no longer points at its predecessor.
@@ -372,8 +377,8 @@ describe('AuditLogger: recovery and integrity', () => {
     expect(result.valid).toBe(false);
     // Two things show it: the sequence skips a number, and the link is to an entry that is gone.
     expect(result.errors).toHaveLength(2);
-    expect(result.errors[0]).toBe('Entry 1: sequence gap (expected 2, got 3)');
-    expect(result.errors[1]).toMatch(/^Entry 1: previousHash mismatch \(expected [0-9a-f]{64}, got [0-9a-f]{64}\)$/);
+    expect(result.errors[0]).toBe(`Chain ${id} entry 1: sequence gap (expected 2, got 3)`);
+    expect(result.errors[1]).toMatch(new RegExp(`^Chain ${id} entry 1: previousHash mismatch \\(expected [0-9a-f]{64}, got [0-9a-f]{64}\\)$`));
 
     // Edit an entry's content: its hash no longer matches.
     const edited = JSON.parse(lines[1]!);
@@ -382,7 +387,16 @@ describe('AuditLogger: recovery and integrity', () => {
     result = await logger.verifyIntegrity();
     expect(result.valid).toBe(false);
     expect(result.errors).toHaveLength(1);
-    expect(result.errors[0]).toMatch(/^Entry 1: hash mismatch/);
+    expect(result.errors[0]).toMatch(new RegExp(`^Chain ${id} entry 1: hash mismatch`));
+
+    // Point the third entry at another predecessor: its own hash covers the link.
+    const relinked = JSON.parse(lines[2]!);
+    relinked.previousHash = JSON.parse(lines[0]!).hash;
+    fs.writeFileSync(logPath(), `${lines[0]}\n${lines[1]}\n${JSON.stringify(relinked)}\n`);
+    result = await logger.verifyIntegrity();
+    expect(result.errors).toHaveLength(2);
+    expect(result.errors[0]).toMatch(new RegExp(`^Chain ${id} entry 2: previousHash mismatch`));
+    expect(result.errors[1]).toMatch(new RegExp(`^Chain ${id} entry 2: hash mismatch`));
   });
 
   it('getEntries filters by type and session and pages; tail returns the last entries', async () => {
@@ -395,7 +409,8 @@ describe('AuditLogger: recovery and integrity', () => {
     expect((await logger.getEntries({ sessionId: 's2' })).map((e) => e.type)).toEqual(['credential_access', 'tool_result']);
     expect((await logger.getEntries({ offset: 1, limit: 2 })).map((e) => e.type)).toEqual(['credential_access', 'credential_access']);
     expect((await logger.tail(1)).map((e) => e.type)).toEqual(['tool_result']);
-    expect(fs.readFileSync(logPath(), 'utf-8')).not.toContain('sk-should-not-be-logged');
+    expect(auditTextOf(dir)).toContain('"command":"ls"');
+    expect(auditTextOf(dir)).not.toContain('sk-should-not-be-logged');
   });
 });
 
@@ -594,14 +609,14 @@ describe('OAuthTokenCache: failure paths', () => {
   it('refuses a template value that moves the token URL to another host, before sending the client secret anywhere', async () => {
     const store = await storeWith({ client_id: 'id', client_secret: 'top-secret', tenant: 'evil.example.net/x?' });
     await expect(new OAuthTokenCache().getToken('svc', config('https://{tenant}.login.example.com/token'), store))
-      .rejects.toThrow('OAuth token URL hostname changed after template resolution for svc: expected "placeholder.login.example.com", got "evil.example.net"');
+      .rejects.toThrow(/^OAuth token URL hostname changed after template resolution for svc: expected "placeholder\.login\.example\.com"$/);
     expect(requests).toEqual([]);
   });
 
   it('refuses a template value that leaves the token URL unparseable', async () => {
     const store = await storeWith({ client_id: 'id', client_secret: 's', tenant: 'a b' });
     await expect(new OAuthTokenCache().getToken('svc', config('https://{tenant}.login.example.com/token'), store))
-      .rejects.toThrow('OAuth token URL is not a valid URL after template resolution for svc: https://a b.login.example.com/token');
+      .rejects.toThrow(/^OAuth token URL is not a valid URL after template resolution for svc$/);
   });
 
   it('reports a refused exchange with the status, and a reply without a token', async () => {

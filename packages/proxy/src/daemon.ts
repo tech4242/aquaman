@@ -9,16 +9,22 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
 import { type CredentialStore, generateId } from './core/index.js';
 import { ServiceRegistry, createServiceRegistry, type ServiceDefinition, type AuthMode } from './service-registry.js';
 import { OAuthTokenCache, createOAuthTokenCache } from './oauth-token-cache.js';
 import { matchPolicy, type PolicyConfig } from './request-policy.js';
-import { parseRequestTarget, policyPathInterpretations, policyMethods, policyPathOverrides } from './request-target.js';
-import { clampPromptTimeout, type CredentialPrompter, type PromptResult } from './credential-prompt.js';
+import { awsHeaderActions, awsBodyKind, formBodyActions, s3DeleteKeys } from './aws-policy.js';
+import { parseRequestTarget, policyPathInterpretations, policyMethods, policyPathOverrides, policyHeadersOf, requestOverrides, withBodyOverrides } from './request-target.js';
+import { bodyScannerFor, type BodyScanner, type BodyOverrides } from './body-overrides.js';
+import { clampPromptTimeout, type CredentialPrompter, type PromptResult, type LoginItemUnit } from './credential-prompt.js';
 import { handleServiceConsent, SERVICE_CONSENT_PATH, type PromptLimiter } from './service-consent.js';
+import type { DialogLimitsStore } from './dialog-limits.js';
+import { handleServiceApproval, SERVICE_APPROVE_PATH } from './service-approval.js';
+import type { ApprovableService } from './core/credentials/service-approvals.js';
 import { isReservedService, reservedServiceRefusal, type BrokerScope } from './broker-scope.js';
-import { routableKeys, routeRequiredKeys, routeKeyMismatch, basicTokenCandidates, basicValueCarries } from './route-auth.js';
+import { routableKeys, routeRequiredKeys, routeKeyMismatch, basicTokenCandidates, textCarries, tokenNeedles, bodyGuard } from './route-auth.js';
 import {
   AWS_DNS_SUFFIX,
   EMPTY_PAYLOAD_SHA256,
@@ -47,6 +53,7 @@ import type { CredentialLinker } from './core/credentials/linked-store.js';
 import { linkRequestPlan, linkUnreadableReply } from './link-request.js';
 import { isVaultLocked, VAULT_LOCKED_CODE, VAULT_UNLOCK_FIX } from './core/credentials/vault-lock.js';
 import { handleVaultUnlock, handleVaultLock, VAULT_UNLOCK_PATH, VAULT_LOCK_PATH } from './vault-session.js';
+import { type Caller, type Endpoint, CACHE_DROP_PATH, callerLabel, endpointFor, isOperator, mayCall } from './caller.js';
 
 /**
  * What a caller is told when the vault is locked: a state a person ends with
@@ -190,8 +197,42 @@ export interface CredentialProxyOptions {
      */
     links?: CredentialLinker;
   };
+  /**
+   * A person's approvals for handing a reference's value out. With it, a
+   * declared reference is resolved only once it is approved; `aquaman daemon`
+   * always passes it.
+   */
+  refApprovals?: {
+    has(service: string, key: string): Promise<boolean>;
+    approve(service: string, key: string): Promise<void>;
+    /** The narrower approval: a program may be routed to the reference. */
+    hasRoute(service: string, key: string): Promise<boolean>;
+    approveRoute(service: string, key: string): Promise<void>;
+  };
+  /**
+   * A person's approvals for services from services.yaml. With it, the proxy
+   * adds a credential for such a service, and routes a program to it, only
+   * once the definition it loaded is approved; every serving command passes it.
+   */
+  serviceApprovals?: {
+    has(def: ApprovableService): Promise<boolean>;
+    approve(def: ApprovableService): Promise<void>;
+  };
+  /**
+   * What a login item for this proxy runs: its own Node binary, CLI entry and
+   * config directory. Named in the login-item dialog and returned with an
+   * approval; `aquaman daemon` passes it.
+   */
+  loginItem?: LoginItemUnit;
+  /**
+   * Where the dialog limits are kept across a restart. With it, stopping and
+   * starting the proxy does not set the limits back; `aquaman daemon` passes it.
+   */
+  dialogLimits?: DialogLimitsStore;
   /** Bounds on AWS request bodies held in memory to be hashed. Defaults: `SIGV4_MAX_BUFFERED_BODIES`, `SIGV4_BODY_READ_TIMEOUT_MS`. */
   sigv4?: { maxBufferedBodies?: number; bodyReadTimeoutMs?: number };
+  /** Bounds on request bodies read ahead for a method they name. Defaults: `BODY_HOLD_MAX`, `BODY_HOLD_TOTAL`, `BODY_HOLD_TIMEOUT_MS`. */
+  bodyHold?: { max?: number; total?: number; timeoutMs?: number };
   /**
    * Called when a session handed over on `/_vault/unlock` opened the vault,
    * so whatever waited for the vault (the audit anchor) can go on.
@@ -200,6 +241,11 @@ export interface CredentialProxyOptions {
 }
 
 const AUDIT_UNAVAILABLE_FIX = 'Check that the audit directory (~/.aquaman/audit by default) is writable and the disk is not full. Run: aquaman doctor';
+const AUDIT_UNAVAILABLE_NOT_SENT = {
+  error: 'The audit log could not be written, so the request was not sent',
+  fix: AUDIT_UNAVAILABLE_FIX,
+  code: 'audit_unavailable',
+};
 const AUDIT_UNAVAILABLE_FORWARD = {
   error: 'The audit log could not be written, so the response was withheld',
   fix: AUDIT_UNAVAILABLE_FIX,
@@ -213,6 +259,32 @@ const REQUEST_NAME_MAX = 64;
 const REQUEST_WINDOW_MS = 10 * 60 * 1000;
 const REQUEST_MAX_PROMPTS_PER_WINDOW = 6;
 
+/** Every well-formed `%XX` decoded, byte for byte, and anything else left as it is: one bad escape elsewhere in a URL must not hide a token in it. */
+function percentDecoded(text: string): string {
+  return text.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/** Endpoints whose handler refuses an agent host itself, with its own code. Every one is tried in `caller-endpoints.test.ts`. */
+export const OWN_LOOPBACK_REFUSAL: ReadonlySet<Endpoint> = new Set<Endpoint>(['broker.route', 'broker.request', 'service.consent', 'services.approve', 'vault.unlock', 'vault.lock', 'cache.drop']);
+
+/** At most this many cache drops are carried out per window; the rest are refused without an audit entry. */
+export const CACHE_DROP_MAX = 3;
+export const CACHE_DROP_WINDOW_MS = 60_000;
+
+/** How long refusals that named no service are gathered into one audit entry. */
+export const REFUSED_WINDOW_MS = 60_000;
+
+/**
+ * How many refused requests of one token holder get an entry each per window.
+ * A refusal costs its sender nothing, and the log is rotated and pruned by
+ * size, so entries without number would let the holder of a local token push
+ * the record of what it did out of the log.
+ */
+export const REFUSAL_ENTRIES_MAX = 30;
+
+const REFUSED_REASONS = ['no_valid_token', 'host_not_loopback'] as const;
+type RefusedReason = (typeof REFUSED_REASONS)[number];
+
 export interface RequestInfo {
   id: string;
   service: string;
@@ -222,6 +294,16 @@ export interface RequestInfo {
   authenticated: boolean;
   statusCode?: number;
   error?: string;
+  /** Who asked: `operator`, `loopback`, `route` or `agent:<name>`. */
+  caller?: string;
+  /** What else the request may be to an upstream that honours an override header; see `CredentialAccess.also`. */
+  also?: { methods?: string[]; paths?: string[]; unread?: true };
+  /**
+   * A forwarded request is recorded twice: `intent` before it is sent, and
+   * `outcome` once it is known how it ended. Everything else is recorded once
+   * and has no phase.
+   */
+  phase?: 'intent' | 'outcome';
 }
 
 interface ServiceConfig {
@@ -231,7 +313,32 @@ interface ServiceConfig {
   credentialKey: string;
 }
 
+
+/** The most of one body that is read ahead of the policy decision, of all bodies together, and how long a client may take. */
+const BODY_HOLD_MAX = 8 * 1024 * 1024;
+const BODY_HOLD_TOTAL = 64 * 1024 * 1024;
+const BODY_HOLD_TIMEOUT_MS = 30_000;
+
+/**
+ * A request body that is read for a method it names (`body-overrides.ts`).
+ * `held` is what was read before the policy decision and is still to be
+ * sent; `whole` says that is the entire body, and `finished` that the reader
+ * has given its answer.
+ */
+interface BodyWatch {
+  scanner: BodyScanner;
+  held: Buffer[];
+  whole: boolean;
+  finished: boolean;
+  /** Whether policy refuses a request whose body named this. */
+  denied: (found: BodyOverrides) => boolean;
+  /** Put what the body named into the request's audit entry. */
+  note: (found: BodyOverrides) => void;
+}
+
 export class CredentialProxy {
+  /** The caller of the request being handled, so every record of it names who asked. */
+  private readonly callers = new AsyncLocalStorage<Caller>();
   private server: http.Server | null = null;
   private loopbackServer: http.Server | null = null;
   /**
@@ -250,6 +357,11 @@ export class CredentialProxy {
     this.options = options;
     this.serviceRegistry = options.serviceRegistry || createServiceRegistry();
     this.oauthCache = createOAuthTokenCache();
+    if (options.dialogLimits) {
+      const kept = options.dialogLimits.load(Date.now(), Math.max(REQUEST_WINDOW_MS, REQUEST_DECLINE_COOLDOWN_MS));
+      this.requestPromptTimes = kept.times;
+      for (const [key, at] of Object.entries(kept.declined)) this.requestDeclinedAt.set(key, at);
+    }
   }
 
   /** AWS request bodies being read into memory right now. */
@@ -307,8 +419,8 @@ export class CredentialProxy {
       throw new Error('Credential proxy already running');
     }
 
-    const handlerFor = (fromLoopback: boolean) => (req: IncomingMessage, res: ServerResponse) => {
-      this.handleRequest(req, res, fromLoopback).catch(error => {
+    const handlerFor = (listener: 'socket' | 'loopback') => (req: IncomingMessage, res: ServerResponse) => {
+      this.handleRequest(req, res, listener).catch(error => {
         console.error('Proxy error:', error);
         res.statusCode = 500;
         res.end('Internal proxy error');
@@ -318,7 +430,7 @@ export class CredentialProxy {
     const tooLong = socketPathTooLong(this.options.socketPath);
     if (tooLong) throw new SocketPathError(tooLong);
 
-    this.server = http.createServer(handlerFor(false));
+    this.server = http.createServer(handlerFor('socket'));
 
     // Clean up stale socket (atomic — no TOCTOU race)
     try { fs.unlinkSync(this.options.socketPath); } catch (e: any) {
@@ -344,6 +456,7 @@ export class CredentialProxy {
         // want a hard guarantee, not a best-effort one.
         try { fs.chmodSync(this.options.socketPath, 0o600); } catch { /* socket gone */ }
         this.running = true;
+        this.refusedClosed = false;
         console.log(`Credential proxy listening on ${this.options.socketPath}`);
         resolve();
       });
@@ -359,7 +472,7 @@ export class CredentialProxy {
     // don't leave a half-started proxy running.
     if (this.options.loopback) {
       const { port, host = '127.0.0.1' } = this.options.loopback;
-      this.loopbackServer = http.createServer(handlerFor(true));
+      this.loopbackServer = http.createServer(handlerFor('loopback'));
       try {
         await new Promise<void>((resolve, reject) => {
           this.loopbackServer!.on('error', reject);
@@ -439,11 +552,31 @@ export class CredentialProxy {
     return candidates;
   }
 
+  /** For a request whose body decides what it does: the policy check to make once the body is read. `true` is denied; a body that was not read (`null`) is denied. */
+  private readonly bodyPolicy = new WeakMap<IncomingMessage, (body: Buffer | null) => boolean>();
+  /** Refused requests whose remaining body was already read and dropped for its two seconds. */
+  private readonly readOut = new WeakSet<IncomingMessage>();
+  /** The reader of a body that may name another method, with what was read ahead of sending. */
+  private readonly bodyWatch = new WeakMap<IncomingMessage, BodyWatch>();
+  /** Bytes of request bodies read ahead and not yet sent, over all requests. */
+  private bodyBytesHeld = 0;
+
+  /** What to look for in a body so that neither local token goes upstream in one; made once per token. */
+  private needlesFor: { key: string; needles: Buffer[] } | null = null;
+  private localTokenNeedles(): Buffer[] {
+    const lb = this.options.loopback?.token;
+    const key = `${this.routeToken}\n${lb ?? ''}`;
+    if (this.needlesFor?.key !== key) {
+      this.needlesFor = { key, needles: [...tokenNeedles(this.routeToken), ...(lb ? tokenNeedles(lb) : [])] };
+    }
+    return this.needlesFor.needles;
+  }
+
   /** True for a header value that is, or wraps, one of this proxy's own tokens. Those never go upstream. */
   private carriesLocalToken(value: string): boolean {
     const lb = this.options.loopback?.token;
     const tokens = lb ? [this.routeToken, lb] : [this.routeToken];
-    return tokens.some((t) => value.includes(t)) || basicValueCarries(value, tokens);
+    return textCarries(value, tokens);
   }
 
   /**
@@ -467,29 +600,40 @@ export class CredentialProxy {
     return findUrlPathCredentialSlot(segments.slice(1), serviceDef.authPathTemplate)?.presented;
   }
 
-  private async handleRequest(req: IncomingMessage, res: ServerResponse, fromLoopback = false): Promise<void> {
+  private callerOf(req: IncomingMessage, listener: 'socket' | 'loopback', endpoint: Endpoint): Caller {
+    if (listener === 'socket') return { kind: 'operator' };
+    // The health check is answered without looking at tokens.
+    if (endpoint === 'health') return { kind: 'anonymous' };
+    if (this.isLoopbackTokenValid(req)) return { kind: 'loopback' };
+    if (this.isRouteTokenValid(req)) return { kind: 'route' };
+    return { kind: 'anonymous' };
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse, listener: 'socket' | 'loopback'): Promise<void> {
     const requestId = generateId();
     const url = req.url || '/';
+    const endpoint = endpointFor(url, req.method, { consent: SERVICE_CONSENT_PATH, approve: SERVICE_APPROVE_PATH, unlock: VAULT_UNLOCK_PATH, lock: VAULT_LOCK_PATH });
 
-    // Loopback listener is network-reachable (unlike the 0o600 UDS), so every
-    // request on it must present the loopback token. Health check is exempt so
-    // local tooling can probe liveness without the token.
     // A browser page can be made to send requests here under a name it
     // controls (DNS rebinding). Nothing legitimate addresses this listener by
     // any name other than the loopback ones.
-    if (fromLoopback && !isLoopbackHostHeader(req.headers.host)) {
+    if (listener === 'loopback' && !isLoopbackHostHeader(req.headers.host)) {
       res.setHeader('Content-Type', 'application/json');
       res.statusCode = 403;
+      this.noteRefused('host_not_loopback');
       res.end(JSON.stringify({ error: 'Loopback request rejected: unexpected Host header', fix: 'Address the proxy as 127.0.0.1 or localhost' }));
       return;
     }
-    // A routed program's token is good for forwarding to routed services and
-    // for nothing else; `viaRouteToken` narrows everything below.
-    let viaRouteToken = false;
-    if (fromLoopback && url !== '/_health' && url !== '/_health/' && !this.isLoopbackTokenValid(req)) {
-      viaRouteToken = this.isRouteTokenValid(req);
-    }
-    if (fromLoopback && url !== '/_health' && url !== '/_health/' && !viaRouteToken && !this.isLoopbackTokenValid(req)) {
+
+    // Who is calling is decided here, once, and everything below asks the
+    // caller, never the listener. The socket is owner-only, so what arrives on
+    // it is the operator. The loopback listener is reachable by every local
+    // process, so there a token decides: the loopback token is an agent host,
+    // the route token a routed program (good for forwarding to routed services
+    // and for nothing else), and no token is nobody.
+    const caller = this.callerOf(req, listener, endpoint);
+    if (caller.kind === 'anonymous' && endpoint !== 'health') {
+      this.noteRefused('no_valid_token');
       res.setHeader('Content-Type', 'application/json');
       res.statusCode = 401;
       res.end(JSON.stringify({
@@ -498,6 +642,31 @@ export class CredentialProxy {
       }));
       return;
     }
+    // A caller that only forwards gets one answer for everything else, whether
+    // or not the path names an endpoint, so it learns nothing about them.
+    const forwardOnly = caller.kind === 'route' || caller.kind === 'agent';
+    if (forwardOnly && endpoint !== 'health' && (!mayCall(caller, endpoint) || url.startsWith('/broker/') || url.startsWith('/_'))) {
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'This token only forwards requests to routed services', code: 'route_token_forward_only' }));
+      return;
+    }
+    // The table decides. The endpoints named in OWN_LOOPBACK_REFUSAL answer an
+    // agent host themselves, each with the code and fix its clients know; for
+    // every other endpoint and kind the table's no is given here, so an
+    // endpoint added without a check of its own is closed, not open.
+    if (!mayCall(caller, endpoint) && !(caller.kind === 'loopback' && OWN_LOOPBACK_REFUSAL.has(endpoint))) {
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'This caller may not use this endpoint', code: 'caller_not_allowed' }));
+      return;
+    }
+    await this.callers.run(caller, () => this.handleFor(req, res, caller, endpoint, requestId, url));
+  }
+
+  private async handleFor(req: IncomingMessage, res: ServerResponse, caller: Caller, endpoint: Endpoint, requestId: string, url: string): Promise<void> {
+    const operator = isOperator(caller);
+    const viaRouteToken = caller.kind === 'route';
 
     // Health check endpoint
     if (url === '/_health' || url === '/_health/') {
@@ -509,11 +678,11 @@ export class CredentialProxy {
         uptime: process.uptime(),
         services: this.options.allowedServices,
         // Only over the socket: lets `aquaman init` confirm the pid file names this process before signalling it.
-        ...(fromLoopback ? {} : { pid: process.pid }),
+        ...(operator ? { pid: process.pid } : {}),
         // Only over the socket, and only for a backend a person unlocks:
         // whether reads are refused until `aquaman unlock`. Answered from
         // memory, so a health check never starts the vault's CLI.
-        ...(fromLoopback || !this.options.store.vaultState ? {} : { vault: this.options.store.vaultState() }),
+        ...(!operator || !this.options.store.vaultState ? {} : { vault: this.options.store.vaultState() }),
       }));
       return;
     }
@@ -537,39 +706,33 @@ export class CredentialProxy {
     // The expires_at field is a hint for the consumer, not a server-side
     // expiration. Scoped since v0.15.0: off unless the proxy was built with a
     // BrokerScope, and limited to declared refs when on (broker-scope.ts).
-    if (viaRouteToken && (url.startsWith('/broker/') || url.startsWith('/_'))) {
-      res.setHeader('Content-Type', 'application/json');
-      res.statusCode = 404;
-      res.end(JSON.stringify({ error: 'This token only forwards requests to routed services', code: 'route_token_forward_only' }));
+    if (endpoint === 'broker.resolve') {
+      await this.handleBrokerResolve(req, res, requestId, caller);
       return;
     }
 
-    if ((url === '/broker/resolve' || url === '/broker/resolve/') && req.method === 'POST') {
-      await this.handleBrokerResolve(req, res, requestId, fromLoopback);
+    if (endpoint === 'broker.route') {
+      await this.handleBrokerRoute(req, res, caller);
       return;
     }
 
-    if ((url === '/broker/route' || url === '/broker/route/') && req.method === 'POST') {
-      await this.handleBrokerRoute(req, res, fromLoopback);
+    if (endpoint === 'broker.available') {
+      await this.handleBrokerAvailable(req, res, caller);
       return;
     }
 
-    if ((url === '/broker/available' || url === '/broker/available/') && req.method === 'POST') {
-      await this.handleBrokerAvailable(req, res, fromLoopback);
+    if (endpoint === 'broker.request') {
+      await this.handleBrokerRequest(req, res, requestId, caller);
       return;
     }
 
-    if ((url === '/broker/request' || url === '/broker/request/') && req.method === 'POST') {
-      await this.handleBrokerRequest(req, res, requestId, fromLoopback);
-      return;
-    }
-
-    if ((url === SERVICE_CONSENT_PATH || url === `${SERVICE_CONSENT_PATH}/`) && req.method === 'POST') {
+    if (endpoint === 'service.consent') {
       await handleServiceConsent(req, res, {
-        fromLoopback,
+        operator,
         // Off wherever credential requests are off: the same dialog machinery.
         prompter: this.options.broker ? this.options.credentialRequests?.prompter : undefined,
         limiter: this.promptLimiter,
+        unit: this.options.loginItem,
         audit: (error) => this.emitRequest({
           id: requestId, service: 'aquaman-service', method: 'SERVICE_CONSENT', path: SERVICE_CONSENT_PATH,
           timestamp: new Date(), authenticated: false, statusCode: 200, error,
@@ -578,11 +741,27 @@ export class CredentialProxy {
       return;
     }
 
+    if (endpoint === 'services.approve') {
+      await handleServiceApproval(req, res, {
+        operator,
+        prompter: this.options.broker ? this.options.credentialRequests?.prompter : undefined,
+        limiter: this.promptLimiter,
+        lookup: (name) => (ServiceRegistry.isBuiltinService(name) ? 'builtin' : this.serviceRegistry.get(name)),
+        approvals: this.options.serviceApprovals,
+        audit: (service, error) => this.emitRequest({
+          id: requestId, service, method: 'SERVICE_APPROVAL', path: SERVICE_APPROVE_PATH,
+          timestamp: new Date(), authenticated: false, statusCode: 200, error,
+        }),
+        lockedBody: vaultLockedBody,
+      });
+      return;
+    }
+
     const vaultPath = url.endsWith('/') ? url.slice(0, -1) : url;
-    if ((vaultPath === VAULT_UNLOCK_PATH || vaultPath === VAULT_LOCK_PATH) && req.method === 'POST') {
-      const unlock = vaultPath === VAULT_UNLOCK_PATH;
+    if (endpoint === 'vault.unlock' || endpoint === 'vault.lock') {
+      const unlock = endpoint === 'vault.unlock';
       await (unlock ? handleVaultUnlock : handleVaultLock)(req, res, {
-        fromLoopback,
+        operator,
         store: this.options.store,
         refusals: this.unlockRefusals,
         onUnlocked: () => this.options.onVaultUnlocked?.(),
@@ -591,6 +770,41 @@ export class CredentialProxy {
           timestamp: new Date(), authenticated: false, statusCode: error ? 403 : 200, error,
         }),
       });
+      return;
+    }
+
+    if (endpoint === 'cache.drop') {
+      // Nothing in the body is read. Only the TTL cache can be dropped; what a
+      // backend keeps in memory itself (systemd-creds, keepassxc, encrypted-file)
+      // is not, and the answer says which case this is.
+      req.resume();
+      if (!mayCall(caller, endpoint)) {
+        res.setHeader('Content-Type', 'application/json');
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'The cache is only dropped over the Unix socket', fix: 'Run on the machine itself: aquaman credentials refresh', code: 'cache_drop_socket_only' }));
+        return;
+      }
+      // Each drop sends the next use of every credential back to the vault,
+      // which on some vaults asks a person, and writes an entry: both are bounded.
+      const now = Date.now();
+      this.cacheDrops = this.cacheDrops.filter((t) => now - t < CACHE_DROP_WINDOW_MS);
+      if (this.cacheDrops.length >= CACHE_DROP_MAX) {
+        res.setHeader('Content-Type', 'application/json');
+        res.statusCode = 429;
+        res.end(JSON.stringify({ error: 'The cache was dropped several times in the last minute', fix: 'Wait a minute and run it again', code: 'cache_drop_rate_limited' }));
+        return;
+      }
+      this.cacheDrops.push(now);
+      const store = this.options.store as { flush?: () => void };
+      const cached = typeof store.flush === 'function';
+      if (cached) store.flush!();
+      this.emitRequest({
+        id: requestId, service: 'aquaman-vault', method: 'CACHE_DROP', path: CACHE_DROP_PATH,
+        timestamp: new Date(), authenticated: false, statusCode: 200,
+      });
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = 200;
+      res.end(JSON.stringify({ status: cached ? 'dropped' : 'no_cache' }));
       return;
     }
 
@@ -672,8 +886,85 @@ export class CredentialProxy {
       method: req.method || 'GET',
       path: credentialSlot ? `/${service}${remainingPath}` : url,
       timestamp: new Date(),
-      authenticated: false
+      authenticated: false,
+      caller: callerLabel(caller),
     };
+
+    // The path and the query go upstream as sent, so they must not carry what
+    // the headers are cleaned of: a token of this proxy in the URL would reach
+    // the upstream and its logs. This is the first thing looked at once there
+    // is a record to write, because every later refusal records the path. A
+    // url-path service's own slot is not part of it; the token there has been
+    // taken out and the key goes in its place.
+    {
+      const outbound = '/' + serviceSegments.filter((_, i) => i !== credentialSlot?.index).join('/') + target.search;
+      if (this.carriesLocalToken(outbound)) {
+        const code = authMode === 'sigv4' ? 'sigv4_local_token_in_url' : 'local_token_in_url';
+        requestInfo.path = `/${service}`;
+        requestInfo.error = code;
+        requestInfo.statusCode = 400;
+        this.emitRequest(requestInfo);
+        res.setHeader('Content-Type', 'application/json');
+        res.statusCode = 400;
+        res.end(JSON.stringify({
+          error: 'The request URL contains a local proxy token, which is never sent to an upstream',
+          fix: 'Send the token in the header the service authenticates with, not in the path or the query string',
+          code,
+        }));
+        return;
+      }
+    }
+
+    // What policy and the entry read the headers as: a name with `_` also under its name with `-`.
+    const policyHeaders = policyHeadersOf(req.headers);
+
+    // An override header goes upstream as sent, and an upstream that honours
+    // it carries out another method or path than the request line names. The
+    // entry says so, whether or not there is a policy to check it against.
+    {
+      const also = requestOverrides(req.method || 'GET', policyHeaders, target.search, (text) => this.carriesLocalToken(text));
+      if (also) requestInfo.also = also;
+    }
+
+    // A body can name another method too (a `_method` field), and some
+    // upstreams carry that out. Which ones is not something the proxy can
+    // know, so a body is read for it only for a service whose policy says its
+    // upstream does (`methodInBody`). It is then read ahead, up to a bound, so
+    // that policy and the entry written before sending know what it names;
+    // what is longer is read as it is sent, and the request is cut off before
+    // its last byte if policy refuses it. An AWS body is read where it is hashed.
+    const scanner = this.options.policyConfig?.[service]?.methodInBody === true ? bodyScannerFor(policyHeaders, req.headers) : null;
+    let watch: BodyWatch | undefined;
+    if (scanner) {
+      watch = {
+        scanner, held: [], whole: false, finished: false,
+        denied: () => false,
+        note: (found) => {
+          const also = withBodyOverrides(requestInfo.also, req.method || 'GET', found, (text) => this.carriesLocalToken(text));
+          if (also) requestInfo.also = also;
+        },
+      };
+      this.bodyWatch.set(req, watch);
+      if (authMode !== 'sigv4') {
+        try {
+          await this.holdBody(req, res, watch);
+        } catch (error) {
+          // The client went away in the middle of its body: nobody is left to answer.
+          requestInfo.error = `body_aborted: ${error instanceof Error ? error.message : String(error)}`;
+          requestInfo.statusCode = 400;
+          this.emitRequest(requestInfo);
+          if (!res.headersSent && !res.destroyed) { res.statusCode = 400; res.end(); }
+          return;
+        }
+        if (watch.whole) {
+          watch.finished = true;
+          watch.note(scanner.end());
+        } else {
+          // The entry written before sending cannot say what the rest names.
+          watch.note({ methods: scanner.soFar().methods, unread: true });
+        }
+      }
+    }
 
     // Policy check — before credential retrieval. The request must be allowed
     // under every reading an upstream might apply: each path interpretation
@@ -684,7 +975,7 @@ export class CredentialProxy {
       const policyConfig = this.options.policyConfig;
       // A path-override header the parser refuses cannot be evaluated, so a
       // service that has rules does not get the request.
-      const overrides = policyPathOverrides(req.headers);
+      const overrides = policyPathOverrides(policyHeaders);
       // An S3 copy reads a second object, named in a header. That object is
       // read, whatever the method of the request that names it, so it is
       // checked as a GET: a rule that stops reading a bucket also stops
@@ -696,15 +987,61 @@ export class CredentialProxy {
           })
         : { ok: true as const, paths: [] };
       const paths = [...policyPathInterpretations(canonicalSegments), ...(overrides.ok ? overrides.paths : [])];
-      const methods = policyMethods(req.method || 'GET', req.headers, target.search);
-      const refused = (method: string, p: string) => !matchPolicy(service, method, p, policyConfig).allowed;
-      const denied = ((!overrides.ok || !named.ok) && policyConfig[service] !== undefined) ||
-        methods.some((method) => paths.some((p) => refused(method, p))) ||
-        (named.ok && named.paths.some((p) => refused('GET', p)));
+      const methods = policyMethods(req.method || 'GET', policyHeaders, target.search);
+      // An AWS request is also the service it is signed for and, on the APIs
+      // that have one path for every action, the action it names.
+      const signedFor = authMode === 'sigv4' ? (parseSigV4Authorization(typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined)?.service ?? '') : null;
+      const headerActions = signedFor === null ? [] : awsHeaderActions(req.headers, target.search);
+      const awsOf = (action?: string) => signedFor === null ? undefined : { service: signedFor, ...(action === undefined ? {} : { action }) };
+      const refused = (method: string, p: string, action?: string) => !matchPolicy(service, method, p, policyConfig, awsOf(action)).allowed;
+      const refusedFor = (actions: string[]) => (actions.length ? actions : [undefined]).some((a) => methods.some((method) => paths.some((p) => refused(method, p, a))));
+      const hasRules = policyConfig[service] !== undefined;
+      // What a body names is refused like what a header names; a body that
+      // names a method in a way that cannot be read is refused for a service
+      // that has rules.
+      const bodyRefused = (found: BodyOverrides) => hasRules && (found.unread ||
+        (found.methods.length > 0 && (headerActions?.length ? headerActions : [undefined]).some((a) => found.methods.some((m) => paths.some((p) => refused(m, p, a))))));
+      if (watch) watch.denied = bodyRefused;
+      const bodyFound = watch ? (watch.finished ? watch.scanner.end() : watch.scanner.soFar()) : null;
+      // Where the body says what the request does (an `Action` in a form, the
+      // keys of an S3 multi-object delete), policy is decided once the body
+      // has been read, in forwardSigV4, and before anything is read from the vault.
+      const bodyKind = signedFor !== null && hasRules && headerActions !== null
+        ? awsBodyKind(req.method || 'GET', req.headers, target.search, signedFor)
+        : null;
+      if (bodyKind) {
+        this.bodyPolicy.set(req, (body) => {
+          if (body === null) return true;
+          if (bodyKind === 'form') {
+            const inBody = formBodyActions(body);
+            return inBody === null || refusedFor([...headerActions!, ...inBody]);
+          }
+          const keys = s3DeleteKeys(body);
+          if (keys === null || refusedFor(headerActions!)) return true;
+          return keys.some((key) => policyPathInterpretations([...canonicalSegments, ...key.split('/').filter((part) => part !== '')]).some((p) => refused('DELETE', p)));
+        });
+      }
+      const denied = ((!overrides.ok || !named.ok || headerActions === null) && hasRules) ||
+        (!bodyKind && headerActions !== null && refusedFor(headerActions)) ||
+        (named.ok && named.paths.some((p) => refused('GET', p))) ||
+        (bodyFound !== null && bodyRefused(bodyFound));
       if (denied) {
         requestInfo.error = `Policy denied: ${req.method || 'GET'} ${remainingPath}`;
         requestInfo.statusCode = 403;
         this.emitRequest(requestInfo);
+        // A body still on its way is read and dropped first, for two seconds
+        // at most: an answer written while the client is still sending is
+        // lost with the connection, and the client never learns why.
+        if (!req.complete && !req.destroyed) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 2000);
+            const done = () => { clearTimeout(timer); resolve(); };
+            req.once('end', done);
+            req.once('close', done);
+            req.resume();
+          });
+          this.readOut.add(req);
+        }
         res.setHeader('Content-Type', 'application/json');
         res.statusCode = 403;
         res.end(JSON.stringify({
@@ -735,8 +1072,35 @@ export class CredentialProxy {
       return;
     }
 
+    // A service from services.yaml sends its credential where that file
+    // says, and the file is any program's to write. Nothing is read from the
+    // vault for one until a person has approved the definition this proxy loaded.
+    const unapproved = await this.customServiceRefusal(service, serviceDef)
+      ?? (viaRouteToken ? await this.routeRefusal(service, serviceDef) : null);
+    if (unapproved) {
+      requestInfo.error = unapproved.record;
+      requestInfo.statusCode = unapproved.status;
+      this.emitRequest(requestInfo);
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = unapproved.status;
+      res.end(JSON.stringify(unapproved.body));
+      return;
+    }
+
     if (authMode === 'sigv4') {
-      await this.forwardSigV4(req, res, serviceDef, serviceSegments, target.search, url, requestInfo);
+      try {
+        await this.forwardSigV4(req, res, serviceDef, serviceSegments, target.search, url, requestInfo);
+      } catch (error) {
+        // Recorded like any other failed attempt, so an entry that says a
+        // request was about to be sent is followed by how it ended.
+        requestInfo.error = error instanceof Error ? error.message : String(error);
+        requestInfo.statusCode = 500;
+        this.emitRequest(requestInfo);
+        if (!res.headersSent) {
+          res.statusCode = 500;
+          res.end('Proxy error');
+        }
+      }
       return;
     }
 
@@ -884,6 +1248,9 @@ export class CredentialProxy {
     }
     // url-path mode: credential already injected into URL by handleRequest, no header needed
     else if (authMode === 'oauth' && serviceDef.oauthConfig) {
+      // The exchange sends the client secret to the token endpoint, so the
+      // entry is written before it and not only before the request itself.
+      if (!(await this.recordIntent(requestInfo, clientReq, clientRes))) return;
       const accessToken = await this.oauthCache.getToken(
         requestInfo.service, serviceDef.oauthConfig, this.options.store
       );
@@ -914,7 +1281,29 @@ export class CredentialProxy {
       path: upstreamUrl.pathname + upstreamUrl.search,
       method: clientReq.method,
       headers
-    }, clientReq, null, clientRes, serviceDef, requestInfo);
+    }, clientReq, this.heldWhole(clientReq), clientRes, serviceDef, requestInfo);
+  }
+
+  /**
+   * Write the entry that says a request is about to be sent. False when it
+   * could not be written: the client has been answered and nothing is sent.
+   * From here on the record is the request's outcome.
+   */
+  private async recordIntent(requestInfo: RequestInfo, clientReq: IncomingMessage, clientRes: ServerResponse): Promise<boolean> {
+    if (await this.recordRequest({ ...requestInfo, phase: 'intent' })) {
+      requestInfo.phase = 'outcome';
+      return true;
+    }
+    clientReq.resume();
+    // The entry may be in the file all the same (written, then not flushed).
+    // If the log takes another, it says the request did not go.
+    this.emitRequest({ ...requestInfo, phase: 'outcome', statusCode: 500, error: 'not_sent: the entry before sending could not be written' });
+    if (!clientRes.headersSent) {
+      clientRes.setHeader('Content-Type', 'application/json');
+      clientRes.statusCode = 500;
+      clientRes.end(JSON.stringify(AUDIT_UNAVAILABLE_NOT_SENT));
+    }
+    return false;
   }
 
   /**
@@ -922,7 +1311,7 @@ export class CredentialProxy {
    * is written. The body is the client's stream, or `body` when the proxy has
    * already read it.
    */
-  private sendUpstream(
+  private async sendUpstream(
     transport: typeof http | typeof https,
     options: https.RequestOptions,
     clientReq: IncomingMessage,
@@ -931,8 +1320,25 @@ export class CredentialProxy {
     serviceDef: ServiceDefinition,
     requestInfo: RequestInfo
   ): Promise<void> {
+    // Nothing leaves before it is on record that it is about to: an entry
+    // written only afterwards would be missing for exactly the requests a
+    // crash or a full disk interrupted.
+    if (requestInfo.phase !== 'outcome' && !(await this.recordIntent(requestInfo, clientReq, clientRes))) return;
     return new Promise((resolve) => {
+      // One request has one outcome: a timeout also ends the request with an
+      // error, and an error can follow an answer.
+      let ended = false;
+      const failed = (status: number, error: string): boolean => {
+        if (ended) return false;
+        ended = true;
+        requestInfo.error = error;
+        requestInfo.statusCode = status;
+        this.emitRequest(requestInfo);
+        return true;
+      };
       const proxyReq = transport.request(options, (proxyRes) => {
+        if (ended) { proxyRes.resume(); return; }
+        ended = true;
         requestInfo.statusCode = proxyRes.statusCode;
         // The upstream has answered, so the credential was used. The client
         // gets that answer only once the use is on record.
@@ -964,9 +1370,7 @@ export class CredentialProxy {
       });
 
       proxyReq.on('error', (error) => {
-        requestInfo.error = error.message;
-        requestInfo.statusCode = 502;
-        this.emitRequest(requestInfo);
+        if (!failed(502, error.message)) { resolve(); return; }
 
         if (!clientRes.headersSent) {
           clientRes.statusCode = 502;
@@ -979,10 +1383,9 @@ export class CredentialProxy {
       // a floor so a shorter global setting can't cut their polls short.
       const timeout = Math.max(this.options.requestTimeout ?? 30000, serviceDef.minRequestTimeout ?? 0);
       proxyReq.setTimeout(timeout, () => {
+        const first = failed(504, 'Gateway timeout');
         proxyReq.destroy();
-        requestInfo.error = 'Gateway timeout';
-        requestInfo.statusCode = 504;
-        this.emitRequest(requestInfo);
+        if (!first) { resolve(); return; }
 
         if (!clientRes.headersSent) {
           clientRes.statusCode = 504;
@@ -991,9 +1394,99 @@ export class CredentialProxy {
         resolve();
       });
 
-      // Forward request body
-      if (body) proxyReq.end(body);
-      else clientReq.pipe(proxyReq);
+      // Forward the request body. It goes upstream as the client wrote it, so
+      // it must not carry what the headers and the URL are cleaned of: one of
+      // this proxy's own tokens. A body read whole is searched before any of
+      // it leaves; one passed on in pieces is searched as it goes, and the
+      // request is cut off before the first byte of a token is sent.
+      const needles = this.localTokenNeedles();
+      const refuseBody = () => {
+        proxyReq.destroy();
+        clientReq.unpipe();
+        clientReq.resume();
+        if (!failed(400, 'local_token_in_body: the request body carried a local proxy token; the request was not completed')) { resolve(); return; }
+        if (!clientRes.headersSent) {
+          clientRes.setHeader('Content-Type', 'application/json');
+          clientRes.statusCode = 400;
+          clientRes.end(JSON.stringify({
+            error: 'The request body contains a local proxy token, which is never sent to an upstream',
+            fix: 'Send the token only in the header the service authenticates with',
+            code: 'local_token_in_body',
+          }));
+        }
+        resolve();
+      };
+      // A body is also read for a method it names. One that policy refuses
+      // is not completed: the last byte of a body is sent only once all of
+      // it has been read.
+      const watch = this.bodyWatch.get(clientReq);
+      const refusePolicy = () => {
+        proxyReq.destroy();
+        clientReq.resume();
+        if (!failed(403, `Policy denied: ${clientReq.method || 'GET'} ${requestInfo.path} as named in the request body; the request was not completed`)) { resolve(); return; }
+        if (!clientRes.headersSent) {
+          clientRes.setHeader('Content-Type', 'application/json');
+          clientRes.statusCode = 403;
+          clientRes.end(JSON.stringify({
+            error: `Request denied by policy: ${clientReq.method || 'GET'} ${requestInfo.path}`,
+            fix: `Check policy rules for "${requestInfo.service}" in ~/.aquaman/config.yaml`,
+          }));
+        }
+        resolve();
+      };
+      const settled = (found: BodyOverrides): boolean => {
+        watch!.note(found);
+        if (!watch!.denied(found)) return false;
+        refusePolicy();
+        return true;
+      };
+      if (body) {
+        if (watch && !watch.finished) {
+          watch.finished = true;
+          watch.scanner.push(body);
+          if (settled(watch.scanner.end())) return;
+        }
+        if (needles.some((n) => body.includes(n))) refuseBody();
+        else proxyReq.end(body);
+        return;
+      }
+      const guard = bodyGuard(needles);
+      let last: Buffer = Buffer.alloc(0);
+      const pass = (chunk: Buffer, read: boolean) => {
+        if (ended) return;
+        if (read && watch && !watch.finished) {
+          watch.scanner.push(chunk);
+          const found = watch.scanner.soFar();
+          if (watch.denied(found)) { watch.finished = true; settled(found); return; }
+        }
+        const out = guard.push(chunk);
+        if (out === null) { refuseBody(); return; }
+        const ready = last.length ? Buffer.concat([last, out]) : out;
+        if (ready.length === 0) return;
+        last = Buffer.from(ready.subarray(ready.length - 1));
+        const send = ready.subarray(0, ready.length - 1);
+        if (send.length && !proxyReq.write(send)) {
+          clientReq.pause();
+          proxyReq.once('drain', () => clientReq.resume());
+        }
+      };
+      if (watch) {
+        for (const chunk of watch.held) pass(chunk, false);
+        watch.held = [];
+      }
+      clientReq.on('data', (chunk: Buffer) => pass(chunk, true));
+      clientReq.on('end', () => {
+        if (ended) return;
+        if (watch && !watch.finished) {
+          watch.finished = true;
+          if (settled(watch.scanner.end())) return;
+        }
+        const rest = guard.end();
+        if (rest === null) return;
+        proxyReq.end(last.length ? Buffer.concat([last, rest]) : rest);
+      });
+      clientReq.on('error', () => proxyReq.destroy());
+      clientReq.resume();
     });
   }
 
@@ -1065,8 +1558,7 @@ export class CredentialProxy {
     const trailingSlash = awsTarget.segments.length > 0 && rawPath.endsWith('/');
     // The URL goes to AWS as sent, so it must not carry what the headers are
     // cleaned of.
-    let decodedUrl = rawUrl;
-    try { decodedUrl = decodeURIComponent(rawUrl); } catch { /* the raw form is checked */ }
+    const decodedUrl = percentDecoded(rawUrl);
     if ([rawUrl, decodedUrl].some((u) => this.carriesLocalToken(u) || u.includes(SIGV4_PLACEHOLDER_SECRET))) {
       refuse(400, { error: 'The request URL contains a local proxy token or the placeholder secret, which are never sent to AWS', fix: 'Remove it from the path and the query string', code: 'sigv4_local_token_in_url' });
       return;
@@ -1150,6 +1642,36 @@ export class CredentialProxy {
       if (body.length > 0 || header('content-length') !== undefined) headers['content-length'] = String(body.length);
     }
 
+    // A body that decides what the request does is put to policy now that it is read.
+    const bodyPolicy = this.bodyPolicy.get(req);
+    const watch = this.bodyWatch.get(req);
+    let namedInBody = false;
+    if (watch && !watch.finished) {
+      if (body) {
+        watch.finished = true;
+        watch.scanner.push(body);
+        const found = watch.scanner.end();
+        watch.note(found);
+        namedInBody = watch.denied(found);
+      } else {
+        watch.note({ methods: [], unread: true });
+      }
+    }
+    if (namedInBody || bodyPolicy?.(body)) {
+      refuse(403, {
+        error: `Request denied by policy: ${req.method || 'GET'} ${requestInfo.path}`,
+        fix: `Check policy rules for "${service}" in ~/.aquaman/config.yaml`,
+      });
+      // A body that was not read is dropped as it arrives, so the client gets the answer.
+      if (body === null) {
+        req.resume();
+        const closing = setTimeout(() => { if (!req.complete) req.destroy(); }, 2000);
+        closing.unref();
+        req.once('close', () => clearTimeout(closing));
+      }
+      return;
+    }
+
     let accessKeyId: string | null;
     let secretAccessKey: string | null;
     let sessionToken: string | null;
@@ -1225,6 +1747,75 @@ export class CredentialProxy {
     }, req, body, res, serviceDef, requestInfo);
   }
 
+  /** The body of a request when all of it was read ahead, or null. */
+  private heldWhole(req: IncomingMessage): Buffer | null {
+    const watch = this.bodyWatch.get(req);
+    if (!watch?.whole) return null;
+    const body = Buffer.concat(watch.held);
+    watch.held = [];
+    return body;
+  }
+
+  /**
+   * Read a request body ahead of the policy decision, through its reader,
+   * until it ends or a bound is met: the size of one body, of all bodies held
+   * at once, or the time a client takes. Past a bound the body is left
+   * paused and the rest is read as it is sent. Rejects when the client goes away.
+   */
+  private holdBody(req: IncomingMessage, res: ServerResponse, watch: BodyWatch): Promise<void> {
+    const limits = this.options.bodyHold ?? {};
+    const max = limits.max ?? BODY_HOLD_MAX;
+    const total = limits.total ?? BODY_HOLD_TOTAL;
+    const declared = Number(req.headers['content-length']);
+    if ((Number.isFinite(declared) && declared > max) || this.bodyBytesHeld >= total) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      let size = 0;
+      res.once('close', () => {
+        // The answer is written. What was read ahead is let go here, and a
+        // body that is still arriving after a refusal is read and dropped
+        // for a moment and then cut: left paused, it would stay in memory
+        // for as long as the client keeps the connection.
+        this.bodyBytesHeld -= size;
+        size = 0;
+        // Only once an answer was written: a client that went away while the
+        // request was still being worked on must not turn it into one with no body.
+        if (!res.writableEnded) return;
+        watch.held = [];
+        if (!req.complete && !req.destroyed) {
+          req.resume();
+          // A body that was already given its time before the answer gets no more.
+          const closing = setTimeout(() => { if (!req.complete) req.destroy(); }, this.readOut.has(req) ? 0 : 2000);
+          closing.unref();
+          req.once('end', () => clearTimeout(closing));
+          req.once('close', () => clearTimeout(closing));
+        }
+      });
+      const done = (whole: boolean) => {
+        clearTimeout(deadline);
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('error', fail);
+        if (!whole) req.pause();
+        watch.whole = whole;
+        resolve();
+      };
+      const fail = (err: Error) => { clearTimeout(deadline); reject(err); };
+      const deadline = setTimeout(() => done(false), limits.timeoutMs ?? BODY_HOLD_TIMEOUT_MS);
+      deadline.unref();
+      const onData = (chunk: Buffer) => {
+        watch.scanner.push(chunk);
+        watch.held.push(chunk);
+        size += chunk.length;
+        this.bodyBytesHeld += chunk.length;
+        if (size > max || this.bodyBytesHeld > total) done(false);
+      };
+      const onEnd = () => done(true);
+      req.on('data', onData);
+      req.on('end', onEnd);
+      req.on('error', fail);
+    });
+  }
+
   /** Read a request body into memory, or return null once it is known to exceed `cap` bytes. */
   private readBodyCapped(req: IncomingMessage, cap: number, timeoutMs: number): Promise<Buffer | null | 'timeout'> {
     const declared = Number(req.headers['content-length']);
@@ -1267,21 +1858,178 @@ export class CredentialProxy {
    */
   private async recordRequest(info: RequestInfo): Promise<boolean> {
     if (!this.options.onRequest) return true;
+    if (info.caller === undefined) {
+      const caller = this.callers.getStore();
+      if (caller) info.caller = callerLabel(caller);
+    }
+    if (this.refusalNotRecordedSingly(info)) return true;
     try {
       await this.options.onRequest(info);
       return true;
     } catch (err) {
       console.error(
-        `AUDIT FAILURE: could not record ${info.method} ${info.service} (${info.path}): ${err instanceof Error ? err.message : String(err)}. ` +
+        `AUDIT FAILURE: could not record ${info.method} ${info.service} (${info.path.split('?')[0].slice(0, 512)}): ${err instanceof Error ? err.message : String(err)}. ` +
         'Credential values are not handed out until the audit log can be written.',
       );
       return false;
     }
   }
 
+  private refusals = new Map<string, { count: number; timer: NodeJS.Timeout }>();
+
+  /**
+   * Whether this is a refusal past what its caller gets an entry each for in
+   * the window that is open. Those are counted, and the window's end writes
+   * their number as one entry. Only a holder of a local token is counted: the
+   * operator is software running as the user, which can write to the log's
+   * directory itself, and requests with no token have their own count.
+   */
+  private refusalNotRecordedSingly(info: RequestInfo): boolean {
+    if (info.error === undefined || info.phase !== undefined || info.method === 'REFUSED') return false;
+    const caller = info.caller;
+    if (caller === undefined || caller === 'operator' || caller === 'anonymous') return false;
+    if (this.refusedClosed) return false;
+    let open = this.refusals.get(caller);
+    if (!open) {
+      const timer = setTimeout(() => this.flushRefusals(caller), REFUSED_WINDOW_MS);
+      timer.unref();
+      open = { count: 0, timer };
+      this.refusals.set(caller, open);
+    }
+    open.count += 1;
+    return open.count > REFUSAL_ENTRIES_MAX;
+  }
+
+  private flushRefusals(caller?: string): void {
+    for (const [name, open] of [...this.refusals]) {
+      if (caller !== undefined && name !== caller) continue;
+      clearTimeout(open.timer);
+      this.refusals.delete(name);
+      const more = open.count - REFUSAL_ENTRIES_MAX;
+      if (more > 0) {
+        this.emitRequest({
+          id: generateId(), service: 'aquaman-proxy', method: 'REFUSED', path: '/', caller: name,
+          timestamp: new Date(), authenticated: true, statusCode: 429,
+          error: `refusals_not_listed: ${more} more refused request${more === 1 ? '' : 's'} from this caller within ${REFUSED_WINDOW_MS / 1000} s, after the first ${REFUSAL_ENTRIES_MAX}, each of which has its own entry`,
+        });
+      }
+    }
+  }
+
+  /**
+   * The refusal for a service from services.yaml whose definition, as this
+   * proxy loaded it, no person has approved; `null` for a builtin service, an
+   * approved one, and a proxy made without approvals. A record that cannot be
+   * read refuses too.
+   */
+  private async customServiceRefusal(service: string, def: ServiceDefinition): Promise<{ status: number; record: string; body: Record<string, unknown> } | null> {
+    const approvals = this.options.serviceApprovals;
+    if (!approvals || ServiceRegistry.isBuiltinService(service)) return null;
+    try {
+      if (await approvals.has(def)) return null;
+    } catch (err) {
+      if (isVaultLocked(err)) return { status: 503, record: `${VAULT_LOCKED_CODE}: service ${service}`, body: vaultLockedBody(err) };
+      return {
+        status: 500,
+        record: `approvals_unreadable: service ${service}`,
+        body: { error: 'The record of approved services could not be read from the vault', fix: 'Run: aquaman doctor', code: 'approval_unreadable' },
+      };
+    }
+    return {
+      status: 403,
+      record: `service_unapproved: ${service}`,
+      body: {
+        error: `"${service}" comes from services.yaml, and no person has approved sending its credentials to the address that file names`,
+        fix: `A person runs once, on this machine: aquaman services approve ${service}`,
+        code: 'service_unapproved',
+      },
+    };
+  }
+
+  /**
+   * Why a request with the route token is not forwarded for a service: no
+   * person approved a route to it. The one token covers every routed service,
+   * so a route line written for another service must not open that one.
+   * Null when a routed key of the service is approved, and for a proxy made
+   * without approvals.
+   */
+  private async routeRefusal(service: string, def: ServiceDefinition): Promise<{ status: number; record: string; body: Record<string, unknown> } | null> {
+    const approvals = this.options.refApprovals;
+    if (!approvals) return null;
+    const routed = this.options.broker?.routedRefs?.();
+    const keys = routableKeys(def).filter((key) => routed?.has(`aquaman://${service}/${key}`) === true);
+    try {
+      for (const key of keys) if (await approvals.hasRoute(service, key)) return null;
+    } catch (err) {
+      if (isVaultLocked(err)) return { status: 503, record: `${VAULT_LOCKED_CODE}: route ${service}`, body: vaultLockedBody(err) };
+      return {
+        status: 500,
+        record: `approvals_unreadable: route ${service}`,
+        body: { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor', code: 'approval_unreadable' },
+      };
+    }
+    return {
+      status: 403,
+      record: `route_unapproved: ${service}`,
+      body: {
+        error: `A project routes a program to "${service}", and no person has approved the route`,
+        fix: `A person runs once, on this machine: ${keys.map((key) => `aquaman request aquaman://${service}/${key}`).join(' or ')}`,
+        code: 'route_unapproved',
+      },
+    };
+  }
+
   /** Record a request whose outcome hands nothing out (a refusal, an error). */
   private emitRequest(info: RequestInfo): void {
     void this.recordRequest(info);
+  }
+
+  /** Refusals on the loopback listener that named no service, counted for the window that is open. */
+  private cacheDrops: number[] = [];
+  private refusedClosed = false;
+  private refused: { counts: Record<RefusedReason, number>; timer: NodeJS.Timeout } | null = null;
+
+  /**
+   * A request refused before a service is known (no valid token, a Host that
+   * is not a loopback name) is recorded, but any local process can send such
+   * requests as fast as it likes, so they are not given an entry each: the
+   * first of a window is written at once, the rest of that window as one
+   * entry with their number when it closes.
+   */
+  private noteRefused(reason: RefusedReason): void {
+    if (this.refusedClosed) return;
+    if (this.refused) {
+      // The first of each kind in a window is written at once, so one kind cannot hide behind another.
+      if (this.refused.counts[reason] < 0) {
+        this.refused.counts[reason] = 0;
+        this.recordRefused(reason, 0);
+      } else {
+        this.refused.counts[reason] += 1;
+      }
+      return;
+    }
+    this.recordRefused(reason, 0);
+    const timer = setTimeout(() => this.flushRefused(), REFUSED_WINDOW_MS);
+    timer.unref();
+    this.refused = { counts: { no_valid_token: -1, host_not_loopback: -1, [reason]: 0 } as Record<RefusedReason, number>, timer };
+  }
+
+  private flushRefused(): void {
+    const open = this.refused;
+    if (!open) return;
+    clearTimeout(open.timer);
+    this.refused = null;
+    for (const reason of REFUSED_REASONS) if (open.counts[reason] > 0) this.recordRefused(reason, open.counts[reason]);
+  }
+
+  private recordRefused(reason: RefusedReason, more: number): void {
+    this.emitRequest({
+      id: generateId(), service: 'aquaman-proxy', method: 'REFUSED', path: '/', caller: 'anonymous',
+      timestamp: new Date(), authenticated: false, statusCode: reason === 'host_not_loopback' ? 403 : 401,
+      error: more === 0
+        ? `${reason}: a request on the loopback listener was refused before any service was read`
+        : `${reason}: ${more} more request${more === 1 ? '' : 's'} on the loopback listener refused the same way within ${REFUSED_WINDOW_MS / 1000} s`,
+    });
   }
 
   /**
@@ -1318,7 +2066,20 @@ export class CredentialProxy {
     times: () => this.requestPromptTimes,
     setTimes: (times) => { this.requestPromptTimes = times; },
     declinedAt: this.requestDeclinedAt,
+    saved: () => this.saveDialogLimits(),
   };
+
+  /** Writes the dialog counters where the next start of the proxy reads them. */
+  private saveDialogLimits(): void {
+    const store = this.options.dialogLimits;
+    if (!store) return;
+    const now = Date.now();
+    const declined: Record<string, number> = {};
+    for (const [key, at] of this.requestDeclinedAt) {
+      if (now - at < REQUEST_DECLINE_COOLDOWN_MS) declined[key] = at;
+    }
+    store.save({ times: this.requestPromptTimes.filter((t) => now - t < REQUEST_WINDOW_MS), declined });
+  }
 
   /**
    * POST /broker/request  { service, key, project? }
@@ -1358,6 +2119,26 @@ export class CredentialProxy {
     return routableKeys(def).some((key) => routed?.has(`aquaman://${service}/${key}`) === true);
   }
 
+  /** Requests whose reference is being looked up in the vault before a dialog. */
+  private requestChecking = 0;
+
+  /**
+   * Why no dialog can be shown for this reference right now, or null: the
+   * person said no to it a few minutes ago, another request is being looked
+   * at or shown, or the window's number of dialogs is used up.
+   */
+  private requestRefusedNow(ref: string): { status: 'declined' | 'pending'; reason: string } | null {
+    const now = Date.now();
+    const declinedAt = this.requestDeclinedAt.get(ref);
+    if (declinedAt !== undefined && now - declinedAt < REQUEST_DECLINE_COOLDOWN_MS) {
+      return { status: 'declined', reason: 'declined a few minutes ago; not asking again yet' };
+    }
+    this.requestPromptTimes = this.requestPromptTimes.filter((t) => now - t < REQUEST_WINDOW_MS);
+    if (this.requestPromptOpen || this.requestChecking > 0) return { status: 'pending', reason: 'another credential request is waiting for an answer' };
+    if (this.requestPromptTimes.length >= REQUEST_MAX_PROMPTS_PER_WINDOW) return { status: 'pending', reason: 'too many credential requests in a short time' };
+    return null;
+  }
+
   /**
    * `POST /broker/route`: where a program should send its requests for one
    * service so that the proxy, not the program, holds the credential. Returns
@@ -1372,7 +2153,7 @@ export class CredentialProxy {
    * basic auth for, only when the reference names a key the proxy would
    * inject, and only when every key of that injection is stored.
    */
-  private async handleBrokerRoute(req: IncomingMessage, res: ServerResponse, fromLoopback: boolean): Promise<void> {
+  private async handleBrokerRoute(req: IncomingMessage, res: ServerResponse, caller: Caller): Promise<void> {
     res.setHeader('Content-Type', 'application/json');
     const reply = (statusCode: number, body: Record<string, unknown>) => {
       res.statusCode = statusCode;
@@ -1419,7 +2200,7 @@ export class CredentialProxy {
       refuse(reserved.code, reserved.reason, reserved.fix);
       return;
     }
-    if (fromLoopback) {
+    if (!isOperator(caller)) {
       refuse('route_socket_only', 'Routes are handed out over the Unix socket only', 'Ask over the proxy socket');
       return;
     }
@@ -1433,6 +2214,22 @@ export class CredentialProxy {
     if (!scope.routedRefs?.().has(`aquaman://${service}/${key}`)) {
       refuse('route_not_recorded', `No project routes a program to aquaman://${service}/${key}`, `Bind it with: aquaman coder bind <NAME>=aquaman://${service}/${key} --via-proxy <URL_ENV>`);
       return;
+    }
+    // A route line is any program's to write. Without a person's approval of
+    // it nothing is looked up and no token is given.
+    if (this.options.refApprovals) {
+      let approved: boolean;
+      try {
+        approved = await this.options.refApprovals.hasRoute(service, key);
+      } catch (err) {
+        if (isVaultLocked(err)) reply(503, vaultLockedBody(err));
+        else reply(500, { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor', code: 'approval_unreadable' });
+        return;
+      }
+      if (!approved) {
+        refuse('route_unapproved', `aquaman://${service}/${key} is routed by a project, and no person has approved the route`, `A person runs once, on this machine: aquaman request aquaman://${service}/${key}`);
+        return;
+      }
     }
     const address = this.getLoopbackAddress();
     if (!address) {
@@ -1464,6 +2261,22 @@ export class CredentialProxy {
         `Rename the service or the key in services.yaml, or use the built-in "${borrowedItem.builtin}" service`);
       return;
     }
+    // No route to a services.yaml service a person has not approved: the
+    // token would open forwarding that is refused, and the vault read below
+    // would say whether its credential exists.
+    const unapprovedService = await this.customServiceRefusal(service, serviceDef);
+    if (unapprovedService) {
+      // 404 like this endpoint's other refusals: `exec` leaves the one
+      // variable unset and still runs the project's other commands.
+      const status = unapprovedService.status === 403 ? 404 : unapprovedService.status;
+      res.statusCode = status;
+      res.end(JSON.stringify(unapprovedService.body));
+      this.emitRequest({
+        id: crypto.randomUUID(), service, method: 'BROKER', path: '/broker/route', timestamp: new Date(),
+        authenticated: false, statusCode: status, error: unapprovedService.record,
+      });
+      return;
+    }
     // Every key the proxy injects for the service, the routed one first: a
     // basic request sent with half a pair, or an AWS request with no key to
     // sign with, would only fail at the upstream.
@@ -1492,8 +2305,8 @@ export class CredentialProxy {
     // An AWS client also needs a secret access key to start, and some
     // services need their own endpoint variable; `env` names those. The
     // secret it carries is a fixed placeholder, never a stored value.
-    reply(200, { url: routeUrl, token: this.routeToken, ...(serviceDef.authMode === 'sigv4' ? { env: sigV4RouteEnv(routeUrl) } : {}) });
-    this.emitRequest({
+    // The entry first, like every hand-out: the token opens forwarding for the service.
+    const recorded = await this.recordRequest({
       id: crypto.randomUUID(),
       service,
       method: 'BROKER_ROUTE',
@@ -1502,9 +2315,14 @@ export class CredentialProxy {
       authenticated: true,
       statusCode: 200,
     });
+    if (!recorded) {
+      reply(500, { error: `The audit log could not be written, so no route was given for ${service}`, fix: AUDIT_UNAVAILABLE_FIX, code: 'audit_unavailable' });
+      return;
+    }
+    reply(200, { url: routeUrl, token: this.routeToken, ...(serviceDef.authMode === 'sigv4' ? { env: sigV4RouteEnv(routeUrl) } : {}) });
   }
 
-  private async handleBrokerAvailable(req: IncomingMessage, res: ServerResponse, fromLoopback: boolean): Promise<void> {
+  private async handleBrokerAvailable(req: IncomingMessage, res: ServerResponse, caller: Caller): Promise<void> {
     res.setHeader('Content-Type', 'application/json');
     const reply = (statusCode: number, body: Record<string, unknown>) => {
       res.statusCode = statusCode;
@@ -1538,6 +2356,8 @@ export class CredentialProxy {
       return;
     }
     const available: boolean[] = [];
+    // Declared references that wait for a person's approval, by name: they passed the scope.
+    const unapproved: string[] = [];
     // Set only by a reference that passed the scope and then met a locked
     // vault, so the answer still says nothing about references out of scope.
     let locked: unknown;
@@ -1549,11 +2369,19 @@ export class CredentialProxy {
         typeof service === 'string' && SAFE_SERVICE_NAME.test(service) &&
         typeof key === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(key) &&
         !isReservedService(service) &&
-        (scope.check(service, key, fromLoopback ? 'loopback' : 'uds').allowed ||
+        (scope.check(service, key, isOperator(caller) ? 'uds' : 'loopback').allowed ||
           // A routed reference is usable by its project without being resolvable.
-          (!fromLoopback && scope.routedRefs?.().has(`aquaman://${service}/${key}`) === true))
+          (isOperator(caller) && scope.routedRefs?.().has(`aquaman://${service}/${key}`) === true))
       ) {
         try {
+          const handedOut = scope.check(service, key, isOperator(caller) ? 'uds' : 'loopback').allowed;
+          const routedHere = isOperator(caller) && scope.routedRefs?.().has(`aquaman://${service}/${key}`) === true;
+          const approvals = this.options.refApprovals;
+          if (approvals && !(routedHere ? await approvals.hasRoute(service, key) : !handedOut || await approvals.has(service, key))) {
+            unapproved.push(`aquaman://${service}/${key}`);
+            available.push(false);
+            continue;
+          }
           ok = (await this.options.store.get(service, key)) !== null;
         } catch (err) {
           if (isVaultLocked(err)) locked = err;
@@ -1564,14 +2392,16 @@ export class CredentialProxy {
     }
     // `locked` tells "nothing resolves because the vault is locked" apart
     // from "nothing is stored", which have different fixes.
-    reply(200, locked === undefined ? { available } : { available, locked: true, code: VAULT_LOCKED_CODE, fix: vaultLockedBody(locked).fix });
+    // `unapproved` is always there, so that its absence means a proxy that does not check approvals.
+    const waiting = unapproved.length === 0 ? { unapproved } : { unapproved, approve: `A person runs once, on this machine: ${unapproved.map((r) => `aquaman request ${r}`).join(' && ')}` };
+    reply(200, locked === undefined ? { available, ...waiting } : { available, ...waiting, locked: true, code: VAULT_LOCKED_CODE, fix: vaultLockedBody(locked).fix });
   }
 
   private async handleBrokerRequest(
     req: IncomingMessage,
     res: ServerResponse,
     requestId: string,
-    fromLoopback: boolean
+    caller: Caller
   ): Promise<void> {
     res.setHeader('Content-Type', 'application/json');
     const reply = (statusCode: number, body: Record<string, unknown>) => {
@@ -1625,10 +2455,13 @@ export class CredentialProxy {
     const ref = `aquaman://${service}/${key}`;
     // Asked for on behalf of a binding made through the proxy: the value is
     // stored, and the reference is not declared for handing out.
-    const routed = body.routed === true;
+    // A reference a project routes and nothing declares is asked about as a
+    // route, whatever the request says: agreeing must not make the value available.
+    const routed = body.routed === true ||
+      (this.options.broker?.routedRefs?.().has(`aquaman://${service}/${key}`) === true && !this.options.broker.check(service, key, 'uds').allowed);
     let manual = routed
       ? `aquaman credentials add ${service} ${key}`
-      : `aquaman credentials add ${service} ${key} && aquaman broker allow ${ref}`;
+      : `In a terminal of your own: aquaman credentials add ${service} ${key} && aquaman request ${ref}`;
 
     const audit = (error?: string) => this.emitRequest({
       id: requestId,
@@ -1651,7 +2484,7 @@ export class CredentialProxy {
       });
       return;
     }
-    if (fromLoopback) {
+    if (!isOperator(caller)) {
       reply(404, {
         error: 'Credential requests are only accepted on the Unix socket',
         fix: `Run on the machine itself: aquaman request ${ref}`,
@@ -1697,9 +2530,49 @@ export class CredentialProxy {
     const linkFrom = link?.pending ? link.locator : undefined;
     if (link?.pending) manual = link.manual;
 
+    const declared = routed
+      ? scope.routedRefs?.().has(ref) === true
+      : scope.check(service, key, 'uds').allowed;
+    // A reference that is handed out needs a person's approval for its name,
+    // and so does a route to one, as the narrower kind. A link-only request
+    // has the link's own approval.
+    const approvals = linkOnly ? undefined : this.options.refApprovals;
+    let approved = true;
+    if (approvals) {
+      try {
+        approved = routed ? await approvals.hasRoute(service, key) : await approvals.has(service, key);
+      } catch (err) {
+        if (isVaultLocked(err)) reply(503, vaultLockedBody(err));
+        else reply(500, { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor' });
+        return;
+      }
+    }
+
+    // Whether the value is stored is a question for the vault's tool, which
+    // on some vaults prompts a person. A caller must not be able to make the
+    // daemon ask it at will, so it is asked in two cases only. For a
+    // reference a person already approved (there are only as many as were
+    // approved), through the cache, which remembers a missing one for a few
+    // seconds. And for any other reference only when a dialog could be shown
+    // for it right now: not after a recent no, not while another request is
+    // being looked at or shown, not past the number of dialogs in the window.
+    const ready = declared && approved;
+    if (!ready && linkFrom === undefined) {
+      const refusedNow = this.requestRefusedNow(ref);
+      if (refusedNow) {
+        audit(`${refusedNow.status}: ${service}/${key}`);
+        reply(200, { ...refusedNow, ref, ...(refusedNow.status === 'pending' ? { fix: manual } : {}) });
+        return;
+      }
+    }
     let exists: boolean;
+    // Counted only where the lookup stands in for a dialog: a lookup for a
+    // reference that is ready must not keep a person's request waiting.
+    if (!ready) this.requestChecking++;
     try {
-      exists = linkFrom === undefined && await this.options.store.exists(service, key);
+      exists = linkFrom === undefined && (ready
+        ? (await this.options.store.get(service, key)) !== null
+        : await this.options.store.exists(service, key));
     } catch (err) {
       if (isVaultLocked(err)) {
         reply(503, vaultLockedBody(err));
@@ -1710,11 +2583,10 @@ export class CredentialProxy {
         fix: 'Check that the configured backend is accessible. Run: aquaman doctor',
       });
       return;
+    } finally {
+      if (!ready) this.requestChecking--;
     }
-    const declared = routed
-      ? scope.routedRefs?.().has(ref) === true
-      : scope.check(service, key, 'uds').allowed;
-    if (exists && declared) {
+    if (exists && declared && approved) {
       reply(200, { status: 'ready', ref });
       return;
     }
@@ -1726,33 +2598,30 @@ export class CredentialProxy {
     }
 
     const now = Date.now();
-    const declinedAt = this.requestDeclinedAt.get(ref);
-    if (declinedAt !== undefined && now - declinedAt < REQUEST_DECLINE_COOLDOWN_MS) {
-      audit(`declined: ${service}/${key}`);
-      reply(200, { status: 'declined', ref, reason: 'declined a few minutes ago; not asking again yet' });
-      return;
-    }
-    this.requestPromptTimes = this.requestPromptTimes.filter((t) => now - t < REQUEST_WINDOW_MS);
-    if (this.requestPromptOpen || this.requestPromptTimes.length >= REQUEST_MAX_PROMPTS_PER_WINDOW) {
-      audit(`pending: ${service}/${key}`);
-      reply(200, {
-        status: 'pending',
-        ref,
-        reason: this.requestPromptOpen ? 'another credential request is waiting for an answer' : 'too many credential requests in a short time',
-        fix: manual,
-      });
+    // Asked again here, with no wait between this look and the dialog opening.
+    const refusedNow = this.requestRefusedNow(ref);
+    if (refusedNow) {
+      audit(`${refusedNow.status}: ${service}/${key}`);
+      reply(200, { ...refusedNow, ref, ...(refusedNow.status === 'pending' ? { fix: manual } : {}) });
       return;
     }
 
     this.requestPromptOpen = true;
     this.requestPromptTimes.push(now);
+    this.saveDialogLimits();
     let result: PromptResult;
     try {
       // The dialog's wording has to match what a caller can obtain once the
       // person agrees. A routed request leaves the value out of reach only
       // while the reference is not declared some other way; one that is
       // already declared is handed out, and the dialog must say so.
-      const handedOut = scope.check(service, key, 'uds').allowed;
+      // An approval of the name from earlier counts too: with it, a
+      // declaration written afterwards by any program is enough for the value
+      // to be handed out. If the record cannot be read the stronger wording is shown.
+      const approvedBefore = this.options.refApprovals
+        ? await this.options.refApprovals.has(service, key).catch(() => true)
+        : false;
+      const handedOut = scope.check(service, key, 'uds').allowed || approvedBefore;
       const keptFromCallers = routed && !handedOut;
       result = linkFrom !== undefined
         ? await requests.prompter.askApproval({ service, key, project, timeoutSeconds, routed: keptFromCallers, from: linkFrom, linkOnly: linkOnly && !handedOut })
@@ -1767,6 +2636,7 @@ export class CredentialProxy {
 
     if (result.outcome === 'declined') {
       this.requestDeclinedAt.set(ref, Date.now());
+      this.saveDialogLimits();
       // No `fix` here: a command that completes what the person just refused
       // is not something to hand back to the caller.
       audit(`declined: ${service}/${key}`);
@@ -1782,7 +2652,7 @@ export class CredentialProxy {
         // Told apart from "nobody answered": on a machine that cannot show a
         // dialog, a command at a terminal has its own way to ask the person.
         ...(result.outcome === 'unavailable' ? { code: 'prompt_unavailable' } : {}),
-        fix: manual,
+        fix: result.outcome === 'unavailable' && result.fix ? result.fix : manual,
       });
       return;
     }
@@ -1803,6 +2673,8 @@ export class CredentialProxy {
       if (result.outcome === 'entered' && !(await this.options.store.exists(service, key))) {
         await this.options.store.set(service, key, result.value);
       }
+      // The approval first: a declared reference without one is refused, the other way round it would be handed out.
+      if (approvals && !approved) await (routed ? approvals.approveRoute(service, key) : approvals.approve(service, key));
       if (!declared && !routed && !linkOnly) await requests.declare(service, key);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1820,7 +2692,7 @@ export class CredentialProxy {
     req: IncomingMessage,
     res: ServerResponse,
     requestId: string,
-    fromLoopback: boolean
+    caller: Caller
   ): Promise<void> {
     res.setHeader('Content-Type', 'application/json');
 
@@ -1894,7 +2766,7 @@ export class CredentialProxy {
     // those) handle a refusal per ref, like a missing credential.
     const scope = this.options.broker;
     const decision = reservedServiceRefusal(service, key) ?? (scope
-      ? scope.check(service, key, fromLoopback ? 'loopback' : 'uds')
+      ? scope.check(service, key, isOperator(caller) ? 'uds' : 'loopback')
       : {
           allowed: false as const,
           code: 'broker_disabled' as const,
@@ -1915,6 +2787,38 @@ export class CredentialProxy {
         error: `${decision.code}: ${service}/${key}`,
       });
       return;
+    }
+
+    // Declared is not enough: the files that declare can be written by any
+    // program running as the user. A person has to have agreed to this name.
+    const approvals = this.options.refApprovals;
+    if (approvals) {
+      let approved: boolean;
+      try {
+        approved = await approvals.has(service, key);
+      } catch (err) {
+        const locked = isVaultLocked(err);
+        res.statusCode = locked ? 503 : 500;
+        res.end(JSON.stringify(locked ? vaultLockedBody(err) : { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor' }));
+        this.emitRequest({
+          id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
+          authenticated: false, statusCode: res.statusCode, error: `${locked ? VAULT_LOCKED_CODE : 'approvals_unreadable'}: ${service}/${key}`,
+        });
+        return;
+      }
+      if (!approved) {
+        res.statusCode = 404;
+        res.end(JSON.stringify({
+          error: `aquaman://${service}/${key} is declared, and no person has approved handing it out`,
+          fix: `A person runs once, on this machine: aquaman request aquaman://${service}/${key}`,
+          code: 'broker_ref_unapproved',
+        }));
+        this.emitRequest({
+          id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
+          authenticated: false, statusCode: 404, error: `broker_ref_unapproved: ${service}/${key}`,
+        });
+        return;
+      }
     }
 
     // Fetch from vault
@@ -2001,6 +2905,11 @@ export class CredentialProxy {
 
   async stop(): Promise<void> {
     const socketPath = this.options.socketPath;
+
+    // No window is opened while the listeners close: its count would never be written.
+    this.flushRefusals();
+    this.refusedClosed = true;
+    this.flushRefused();
 
     // Close the loopback listener first (if any), then the UDS server.
     if (this.loopbackServer) {

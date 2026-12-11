@@ -3,7 +3,7 @@
  * Protection of Audit Information, Non-Repudiation).
  *
  * Proves: every audit entry is hash-chained, and an entry altered in place
- * invalidates the chain and is detectable via AuditLogger.verifyIntegrity().
+ * invalidates its chain and is detectable via AuditLogger.verifyIntegrity().
  * What else is and is not detected: au-9-au-10-tampering.test.ts.
  */
 
@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { AuditLogger } from 'aquaman-core';
+import { auditEntriesOf, chainFilesOf } from '../../helpers/audit-log.js';
 
 describe('NIST AU-2 / AU-9 / AU-10 — Tamper-evident audit log', () => {
   let logDir: string;
@@ -19,7 +20,7 @@ describe('NIST AU-2 / AU-9 / AU-10 — Tamper-evident audit log', () => {
 
   beforeEach(async () => {
     logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-audit-test-'));
-    logger = new AuditLogger({ logDir, walEnabled: false });
+    logger = new AuditLogger({ logDir });
     await logger.initialize();
   });
 
@@ -35,12 +36,15 @@ describe('NIST AU-2 / AU-9 / AU-10 — Tamper-evident audit log', () => {
       operation: 'use',
       success: true,
     });
-    const log = fs.readFileSync(path.join(logDir, 'current.jsonl'), 'utf-8');
-    const lines = log.trim().split('\n').filter(Boolean);
-    expect(lines.length).toBe(1);
-    const entry = JSON.parse(lines[0]);
+    const entries = auditEntriesOf(logDir);
+    expect(entries.length).toBe(1);
+    const entry = entries[0];
     expect(entry.type).toBe('credential_access');
     expect(entry.data.service).toBe('anthropic');
+    // The entry is on disk when the call returns, numbered and linked.
+    expect(entry.seq).toBe(1);
+    expect(entry.previousHash).toBe('0'.repeat(64));
+    expect(entry.hash).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('AU-10: verifyIntegrity returns valid:true for an untampered chain', async () => {
@@ -65,7 +69,7 @@ describe('NIST AU-2 / AU-9 / AU-10 — Tamper-evident audit log', () => {
       });
     }
 
-    const logPath = path.join(logDir, 'current.jsonl');
+    const [logPath] = chainFilesOf(logDir);
     const raw = fs.readFileSync(logPath, 'utf-8');
     const lines = raw.trim().split('\n');
 
@@ -75,7 +79,7 @@ describe('NIST AU-2 / AU-9 / AU-10 — Tamper-evident audit log', () => {
     lines[1] = JSON.stringify(entry);
     fs.writeFileSync(logPath, lines.join('\n') + '\n');
 
-    const fresh = new AuditLogger({ logDir, walEnabled: false });
+    const fresh = new AuditLogger({ logDir });
     await fresh.initialize();
     const { valid, errors } = await fresh.verifyIntegrity();
     expect(valid).toBe(false);

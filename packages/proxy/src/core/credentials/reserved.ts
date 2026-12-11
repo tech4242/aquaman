@@ -10,6 +10,12 @@ export const RESERVED_SERVICE = 'aquaman_internal';
 /** Under the reserved service: which links to existing vault items a person approved. */
 export const LINK_APPROVALS_KEY = 'link_approvals';
 
+/** Under the reserved service: which references a person agreed to have handed out. */
+export const REF_APPROVALS_KEY = 'ref_approvals';
+
+/** Under the reserved service: which services from services.yaml a person agreed to have credentials sent for. */
+export const SERVICE_APPROVALS_KEY = 'service_approvals';
+
 export function isReservedService(service: unknown): boolean {
   return typeof service === 'string' && /^aquaman[._-]?internal$/i.test(service);
 }

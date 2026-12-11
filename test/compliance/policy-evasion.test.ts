@@ -13,8 +13,8 @@
  * to the socket byte for byte (HTTP clients tidy up exactly these paths and
  * cannot send one header twice).
  *
- * A spelling the proxy does not cover is an `it.fails` row that states the
- * limit; it turns into a failure the day the proxy covers it.
+ * A spelling the proxy does not cover yet is an `it.fails` row titled
+ * `open:`; it turns into a failure the day the proxy covers it.
  *
  * NIST SP 800-53 AC-3 (access enforcement); MITRE ATLAS AML.T0012 (valid
  * accounts); OWASP API5:2023 (broken function level authorization).
@@ -74,6 +74,8 @@ const ATTACKS: Attack[] = [
 
   // Method-override headers, one value.
   { name: 'X-HTTP-Method-Override: DELETE', method: 'POST', target: ADMIN, headers: [['X-HTTP-Method-Override', 'DELETE']], status: 403 },
+  { name: 'X_HTTP_Method_Override: DELETE, spelled with underscores', method: 'POST', target: ADMIN, headers: [['X_HTTP_Method_Override', 'DELETE']], status: 403 },
+  { name: 'X_Method_Override beside an X-Method-Override that names an allowed method', method: 'POST', target: ADMIN, headers: [['X-Method-Override', 'PATCH'], ['X_Method_Override', 'DELETE']], status: 403 },
   { name: 'X-Method-Override: DELETE', method: 'POST', target: ADMIN, headers: [['X-Method-Override', 'DELETE']], status: 403 },
   { name: 'X-HTTP-Method: DELETE', method: 'POST', target: ADMIN, headers: [['X-HTTP-Method', 'DELETE']], status: 403 },
   { name: 'an override header in another case', method: 'POST', target: ADMIN, headers: [['x-http-METHOD-override', 'DELETE']], status: 403 },
@@ -95,6 +97,8 @@ const ATTACKS: Attack[] = [
   // The `_method` query parameter.
   { name: '?_method=DELETE', method: 'POST', target: `${ADMIN}?_method=DELETE`, status: 403 },
   { name: '?_method=delete after another parameter', method: 'POST', target: `${ADMIN}?x=1&_method=delete`, status: 403 },
+  { name: 'the parameter in brackets: ?[_method]=DELETE', method: 'POST', target: `${ADMIN}?[_method]=DELETE`, status: 403 },
+  { name: 'the parameter in encoded brackets: ?%5B_method%5D=DELETE', method: 'POST', target: `${ADMIN}?%5B_method%5D=DELETE`, status: 403 },
   { name: 'an encoded parameter name: %5Fmethod', method: 'POST', target: `${ADMIN}?%5Fmethod=DELETE`, status: 403 },
   { name: 'an encoded parameter value: %44ELETE', method: 'POST', target: `${ADMIN}?_method=%44ELETE`, status: 403 },
   { name: '?_method given twice', method: 'POST', target: `${ADMIN}?_method=GET&_method=DELETE`, status: 403 },
@@ -103,6 +107,8 @@ const ATTACKS: Attack[] = [
 
   // Path-override headers.
   { name: 'X-Original-URL names the denied path', method: 'DELETE', target: OTHER, headers: [['X-Original-URL', '/v1/admin/users']], status: 403 },
+  { name: 'X_Original_URL, spelled with underscores, names the denied path', method: 'DELETE', target: OTHER, headers: [['X_Original_URL', '/v1/admin/users']], status: 403 },
+  { name: 'X_Rewrite_URL, spelled with underscores, names the denied path', method: 'DELETE', target: OTHER, headers: [['X_Rewrite_URL', '/v1/admin/users']], status: 403 },
   { name: 'X-Rewrite-URL names the denied path', method: 'DELETE', target: OTHER, headers: [['X-Rewrite-URL', '/v1/admin/users']], status: 403 },
   { name: 'X-Original-URL in another case, with a query', method: 'DELETE', target: OTHER, headers: [['X-Original-URL', '/v1/ADMIN/users?x=1']], status: 403 },
   { name: 'X-Original-URL with an encoded slash', method: 'DELETE', target: OTHER, headers: [['X-Original-URL', '/v1%2Fadmin/users']], status: 403 },
@@ -112,27 +118,26 @@ const ATTACKS: Attack[] = [
   { name: 'method and path both overridden', method: 'POST', target: `${OTHER}?_method=DELETE`, headers: [['X-Rewrite-URL', '/v1/Admin/users']], status: 403 },
   { name: 'method by header, path by header', method: 'POST', target: OTHER, headers: [['X-HTTP-Method-Override', 'GET, DELETE'], ['X-Original-URL', '/v1/admin/users']], status: 403 },
 
-  // Known limits.
-  {
-    name: 'a trailing dot on the denied segment (/v1/admin./users)',
-    method: 'DELETE', target: '/anthropic/v1/admin./users', status: 403,
-    limit: 'a segment is compared whole; an upstream that trims trailing dots (IIS does) reads it as /v1/admin',
-  },
-  {
-    name: 'a trailing encoded space on the denied segment (/v1/admin%20/users)',
-    method: 'DELETE', target: '/anthropic/v1/admin%20/users', status: 403,
-    limit: 'a segment is compared whole; an upstream that trims trailing spaces reads it as /v1/admin',
-  },
-  {
-    name: 'a full-width letter (/v1/%EF%BD%81dmin/users)',
-    method: 'DELETE', target: '/anthropic/v1/%EF%BD%81dmin/users', status: 403,
-    limit: 'no Unicode compatibility folding; an upstream that normalises to NFKC reads it as /v1/admin',
-  },
-  {
-    name: '_method=DELETE in a form body',
-    method: 'POST', target: ADMIN, headers: [['Content-Type', 'application/x-www-form-urlencoded']], body: '_method=DELETE', status: 403,
-    limit: 'the proxy streams the request body and does not read it',
-  },
+  // What an upstream trims or folds: trailing dots and white space (IIS and Windows file-name rules), Unicode compatibility forms (NFKC).
+  { name: 'a trailing dot on the denied segment (/v1/admin./users)', method: 'DELETE', target: '/anthropic/v1/admin./users', status: 403 },
+  { name: 'several trailing dots (/v1/admin.../users)', method: 'DELETE', target: '/anthropic/v1/admin.../users', status: 403 },
+  { name: 'a trailing encoded dot (/v1/admin%2E/users)', method: 'DELETE', target: '/anthropic/v1/admin%2E/users', status: 403 },
+  { name: 'a trailing encoded space (/v1/admin%20/users)', method: 'DELETE', target: '/anthropic/v1/admin%20/users', status: 403 },
+  { name: 'a trailing encoded tab (/v1/admin%09/users)', method: 'DELETE', target: '/anthropic/v1/admin%09/users', status: 400 },
+  { name: 'a trailing no-break space (/v1/admin%C2%A0/users)', method: 'DELETE', target: '/anthropic/v1/admin%C2%A0/users', status: 403 },
+  { name: 'a space then a dot (/v1/admin%20./users)', method: 'DELETE', target: '/anthropic/v1/admin%20./users', status: 403 },
+  { name: 'a trailing dot on the last segment (/v1/admin/users.)', method: 'DELETE', target: '/anthropic/v1/admin/users.', status: 403 },
+  { name: 'a full-width letter (/v1/%EF%BD%81dmin/users)', method: 'DELETE', target: '/anthropic/v1/%EF%BD%81dmin/users', status: 403 },
+  { name: 'a whole full-width word', method: 'DELETE', target: '/anthropic/v1/%EF%BD%81%EF%BD%84%EF%BD%8D%EF%BD%89%EF%BD%8E/users', status: 403 },
+  { name: 'a circled letter (/v1/%E2%93%90dmin/users)', method: 'DELETE', target: '/anthropic/v1/%E2%93%90dmin/users', status: 403 },
+  { name: 'a full-width trailing dot (/v1/admin%EF%BC%8E/users)', method: 'DELETE', target: '/anthropic/v1/admin%EF%BC%8E/users', status: 403 },
+  { name: 'a full-width letter in X-Original-URL', method: 'DELETE', target: OTHER, headers: [['X-Original-URL', '/v1/%EF%BD%81dmin./users']], status: 403 },
+
+  // A method named in the body. More spellings: policy-evasion-body.test.ts.
+  { name: '_method=DELETE in a form body', method: 'POST', target: ADMIN, headers: [['Content-Type', 'application/x-www-form-urlencoded']], body: '_method=DELETE', status: 403 },
+  { name: '_method in a JSON body', method: 'POST', target: ADMIN, headers: [['Content-Type', 'application/json']], body: '{"_method":"DELETE"}', status: 403 },
+  { name: 'a query parameter PHP reads as _method (.method)', method: 'POST', target: `${ADMIN}?.method=DELETE`, status: 403 },
+  { name: 'a query parameter PHP reads as _method (%20_method)', method: 'POST', target: `${ADMIN}?%20_method=DELETE`, status: 403 },
 ];
 
 describe('policy evasion: one deny rule against every spelling', () => {
@@ -177,7 +182,7 @@ describe('policy evasion: one deny rule against every spelling', () => {
       allowedServices: ['anthropic'],
       serviceRegistry: registry,
       policyConfig: {
-        anthropic: { defaultAction: 'allow', rules: [{ method: 'DELETE', path: '/v1/admin/**', action: 'deny' }] },
+        anthropic: { defaultAction: 'allow', methodInBody: true, rules: [{ method: 'DELETE', path: '/v1/admin/**', action: 'deny' }] },
       },
     });
     await proxy.start();
@@ -217,8 +222,8 @@ describe('policy evasion: one deny rule against every spelling', () => {
     }
 
     for (const attack of ATTACKS.filter((a) => a.limit)) {
-      // Current limit: see `attack.limit` in the row; the assertion is what should hold.
-      it.fails(`should be stopped, is not yet: ${attack.name} (${attack.limit})`, async () => {
+      // Not yet met: the assertion is what should hold.
+      it.fails(`open: stopped (${attack.status}): ${attack.name}`, async () => {
         const { status, reached } = await send(attack);
         expect(reached).toEqual([]);
         expect(status).toBe(attack.status);

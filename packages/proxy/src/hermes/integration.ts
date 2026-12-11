@@ -31,6 +31,7 @@ import {
   type HermesStoredValue,
 } from './config-writer.js';
 import type { HermesConfig } from '../core/index.js';
+import { helperEnv } from '../core/credentials/vault-cli.js';
 
 export interface HermesInfo {
   installed: boolean;
@@ -75,7 +76,7 @@ function runHermes(
   binaryPath: string,
   args: string[],
   timeoutMs = 30_000,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = helperEnv(process.env, 'hermes'),
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     let stdout = '';
@@ -106,7 +107,7 @@ function runHermes(
  */
 export async function detectHermes(binaryPath = 'hermes'): Promise<HermesInfo> {
   return new Promise((resolve) => {
-    const proc = spawn(binaryPath, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(binaryPath, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], env: helperEnv(process.env, 'hermes') });
     let stdout = '';
 
     proc.stdout?.on('data', (d) => { stdout += d.toString(); });
@@ -178,7 +179,7 @@ export class HermesIntegration {
    * environment the command runs in: the answer is what the profile holds.
    */
   async storedSettings(keys: string[], profile?: string): Promise<Record<string, HermesStoredValue>> {
-    const env = { ...process.env };
+    const env = helperEnv(process.env, 'hermes');
     for (const k of keys) delete env[k];
     const answers = await Promise.all(
       keys.map((k) => runHermes(this.binary(), hermesConfigGetArgs(k, profile), 30_000, env)),

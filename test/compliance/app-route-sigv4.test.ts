@@ -523,6 +523,9 @@ describe('routing a program through the proxy to AWS (sigv4)', () => {
       expect(JSON.parse(res.body)).toMatchObject({ code: 'sigv4_local_token_in_url', fix: expect.any(String) });
       expect(aws.requests.length).toBe(0);
       expect(store.gets).toBe(before);
+      // Neither local token is written to the log with the refusal.
+      expect(JSON.stringify(log)).not.toContain(token);
+      expect(JSON.stringify(log)).not.toContain(LOOPBACK_TOKEN);
     });
 
     it('the stored session token is sent and signed when there is one, and the client\'s never is', async () => {
@@ -545,7 +548,7 @@ describe('routing a program through the proxy to AWS (sigv4)', () => {
 
     // The proxy looks for its tokens as they are and inside a Basic value. It
     // does not search header values for the token under other encodings.
-    it.fails('limit: the route token base64-encoded in a header without the Basic scheme is forwarded', async () => {
+    it('the route token base64-encoded in a header without the Basic scheme is not forwarded', async () => {
       const token = await routeToken();
       await send(address(), { path: '/aws/my-bucket/key', headers: { Authorization: sigv4(token), 'X-Blob': Buffer.from(`u:${token}`).toString('base64') } });
       expect(aws.requests.length).toBe(1);
@@ -553,11 +556,12 @@ describe('routing a program through the proxy to AWS (sigv4)', () => {
     });
 
     // The body is hashed, not read for content.
-    it.fails('limit: a local token written into the request body is forwarded with the body', async () => {
+    it('a local token written into the request body is not sent: the request is refused', async () => {
       const token = await routeToken();
-      await send(address(), { method: 'PUT', path: '/aws/my-bucket/key', headers: { Authorization: sigv4(token) }, body: `token=${token}` });
-      expect(aws.requests.length).toBe(1);
-      expect(aws.last()!.body.toString()).not.toContain(token);
+      const before = aws.requests.length;
+      const res = await send(address(), { method: 'PUT', path: '/aws/my-bucket/key', headers: { Authorization: sigv4(token) }, body: `token=${token}` });
+      expect(res.status).toBe(400);
+      expect(aws.requests.length).toBe(before);
     });
 
     it('the request log and the audit callback never hold a token or a stored value', async () => {
@@ -817,7 +821,7 @@ describe('routing a program through the proxy to AWS (sigv4)', () => {
     });
 
     it('a rule sees the path AWS receives, so one rule covers every way of choosing the host', async () => {
-      await start({ policy: { aws: { defaultAction: 'deny', rules: [{ method: 'POST', path: '/model/*/invoke', action: 'allow' }] } } });
+      await start({ policy: { aws: { defaultAction: 'deny', rules: [{ method: 'POST', path: '/model/*/invoke', action: 'allow', awsService: 'bedrock' }] } } });
       const token = await routeToken();
       const allowed = await send(address(), { method: 'POST', path: '/aws/_host/bedrock-runtime/model/m/invoke', headers: { Authorization: sigv4(token, 'us-east-1', 'bedrock') }, body: '{}' });
       expect(allowed.status).toBe(200);
@@ -826,39 +830,83 @@ describe('routing a program through the proxy to AWS (sigv4)', () => {
       expect(aws.requests.length).toBe(1);
     });
 
-    it('a request the policy allows is signed and forwarded, with one audit entry', async () => {
+    it('a request the policy allows is signed and forwarded, recorded before it is sent and again with its outcome', async () => {
       const token = await routeToken();
       log.length = 0;
       const res = await send(address(), { method: 'DELETE', path: '/aws/other-bucket/key', headers: { Authorization: sigv4(token) } });
       expect(res.status).toBe(200);
-      expect(log).toHaveLength(1);
-      expect(log[0]).toMatchObject({ service: 'aws', method: 'DELETE', statusCode: 200, authenticated: true });
-      expect(log[0].error).toBeUndefined();
+      expect(log).toHaveLength(2);
+      expect(log[0]).toMatchObject({ service: 'aws', method: 'DELETE', phase: 'intent', authenticated: true, caller: 'route' });
+      expect(log[0].statusCode).toBeUndefined();
+      expect(log[1]).toMatchObject({ service: 'aws', method: 'DELETE', phase: 'outcome', statusCode: 200, authenticated: true, caller: 'route' });
+      expect(log[1].id).toBe(log[0].id);
+      expect(log[1].error).toBeUndefined();
     });
 
-    // Policy matches the method and the path. Many AWS APIs put the action in
-    // the X-Amz-Target header or in the body, on one path for every action.
-    it.fails('limit: an action named in X-Amz-Target is not seen by policy, so a rule that allows DynamoDB reads allows DeleteTable', async () => {
+    // Many AWS APIs put the action in the X-Amz-Target header or in the body,
+    // on one path for every action, and every service answers on `/`. A rule
+    // therefore names the service, and the actions where the API has them.
+    const READS = { aws: { defaultAction: 'deny' as const, rules: [
+      { method: 'POST', path: '/', action: 'allow' as const, awsService: 'dynamodb', awsActions: ['GetItem', 'Query'] },
+      { method: 'POST', path: '/', action: 'allow' as const, awsService: 'sts', awsActions: ['GetCallerIdentity'] },
+      { method: 'GET', path: '/', action: 'allow' as const, awsService: 'iam', awsActions: ['ListUsers'] },
+    ] } };
+    const dynamo = (target: string | string[]) => ({ 'Content-Type': 'application/x-amz-json-1.0', 'X-Amz-Target': target });
+    const form = { 'Content-Type': 'application/x-www-form-urlencoded' };
+    type Row = [string, number, string, { method?: string; path?: string; headers?: Record<string, string | string[]>; body?: string }];
+    it.each([
+      ['an allowed action in X-Amz-Target', 200, 'dynamodb', { headers: dynamo('DynamoDB_20120810.GetItem'), body: '{}' }],
+      ['another action of the same service in X-Amz-Target', 403, 'dynamodb', { headers: dynamo('DynamoDB_20120810.DeleteTable'), body: '{}' }],
+      ['an allowed action in another letter case (allow rules are exact)', 403, 'dynamodb', { headers: dynamo('DynamoDB_20120810.getitem'), body: '{}' }],
+      ['no action at all on a path where actions are allowed by name', 403, 'dynamodb', { body: '{}' }],
+      ['X-Amz-Target sent twice, allowed first', 403, 'dynamodb', { headers: dynamo(['DynamoDB_20120810.GetItem', 'DynamoDB_20120810.DeleteTable']), body: '{}' }],
+      ['X-Amz-Target with characters no action has', 403, 'dynamodb', { headers: dynamo('DynamoDB_20120810.GetItem DeleteTable'), body: '{}' }],
+      ['the same path signed for a service no rule names', 403, 'kms', { headers: dynamo('TrentService.Decrypt'), body: '{}' }],
+      ['an allowed action sent to another service', 403, 'sts', { headers: dynamo('DynamoDB_20120810.GetItem'), body: '{}' }],
+      ['an allowed action in a form body', 200, 'sts', { headers: form, body: 'Action=GetCallerIdentity&Version=2011-06-15' }],
+      ['another action in a form body', 403, 'sts', { headers: form, body: 'Action=AssumeRole&Version=2011-06-15&RoleArn=x' }],
+      ['two actions in a form body, allowed first', 403, 'sts', { headers: form, body: 'Action=GetCallerIdentity&Action=AssumeRole' }],
+      ['an allowed action in the query and another in the form body', 403, 'sts', { path: '/aws/?Action=GetCallerIdentity', headers: form, body: 'Action=AssumeRole' }],
+      ['an action with an encoded letter in a form body', 403, 'sts', { headers: form, body: 'Action=Assume%52ole' }],
+      ['a form body with no action', 403, 'sts', { headers: form, body: 'Version=2011-06-15' }],
+      ['an allowed action in the query', 200, 'iam', { method: 'GET', path: '/aws/_global/?Action=ListUsers&Version=2010-05-08' }],
+      ['another action in the query', 403, 'iam', { method: 'GET', path: '/aws/_global/?Action=DeleteUser&UserName=x' }],
+    ] as Row[])('%s: %i', async (_name, status, signedFor, request) => {
+      await start({ policy: READS });
+      const token = await routeToken();
+      const before = aws.requests.length;
+      const res = await send(address(), {
+        method: request.method ?? 'POST', path: request.path ?? '/aws/',
+        headers: { Authorization: sigv4(token, 'us-east-1', signedFor), ...request.headers },
+        body: request.body,
+      });
+      expect(res.status).toBe(status);
+      expect(aws.requests.length).toBe(before + (status === 200 ? 1 : 0));
+    });
+
+    it('an allow rule that names no service allows no AWS request', async () => {
       await start({ policy: { aws: { defaultAction: 'deny', rules: [{ method: 'POST', path: '/', action: 'allow' }] } } });
       const token = await routeToken();
-      const res = await send(address(), {
-        method: 'POST', path: '/aws/',
-        headers: { Authorization: sigv4(token, 'us-east-1', 'dynamodb'), 'Content-Type': 'application/x-amz-json-1.0', 'X-Amz-Target': 'DynamoDB_20120810.DeleteTable' },
-        body: JSON.stringify({ TableName: 'orders' }),
-      });
+      const res = await send(address(), { method: 'POST', path: '/aws/', headers: { Authorization: sigv4(token, 'us-east-1', 'sts'), ...form }, body: 'Action=GetCallerIdentity&Version=2011-06-15' });
       expect(res.status).toBe(403);
     });
 
-    // The service is in the credential scope and the host, not in the path.
-    it.fails('limit: a path rule cannot tell one AWS service from another, so a rule that allows POST / for DynamoDB allows it for every service', async () => {
-      await start({ policy: { aws: { defaultAction: 'deny', rules: [{ method: 'POST', path: '/', action: 'allow' }] } } });
+    it('a deny rule that names no service denies every service', async () => {
+      await start({ policy: { aws: { defaultAction: 'allow', rules: [{ method: 'DELETE', path: '/**', action: 'deny' }] } } });
       const token = await routeToken();
-      const res = await send(address(), {
-        method: 'POST', path: '/aws/',
-        headers: { Authorization: sigv4(token, 'us-east-1', 'sts'), 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'Action=GetCallerIdentity&Version=2011-06-15',
-      });
-      expect(res.status).toBe(403);
+      for (const signedFor of ['s3', 'lambda']) {
+        const denied = await send(address(), { method: 'DELETE', path: '/aws/thing/one', headers: { Authorization: sigv4(token, 'us-east-1', signedFor) } });
+        expect(denied.status).toBe(403);
+      }
+    });
+
+    it('a deny rule for an action holds in any letter case, and leaves the other actions alone', async () => {
+      await start({ policy: { aws: { defaultAction: 'allow', rules: [{ method: '*', path: '/**', action: 'deny', awsService: 'dynamodb', awsActions: ['DeleteTable'] }] } } });
+      const token = await routeToken();
+      const send1 = (target: string) => send(address(), { method: 'POST', path: '/aws/', headers: { Authorization: sigv4(token, 'us-east-1', 'dynamodb'), ...dynamo(target) }, body: '{}' });
+      expect((await send1('DynamoDB_20120810.DeleteTable')).status).toBe(403);
+      expect((await send1('DynamoDB_20120810.deletetable')).status).toBe(403);
+      expect((await send1('DynamoDB_20120810.GetItem')).status).toBe(200);
     });
   });
 

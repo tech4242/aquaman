@@ -37,6 +37,12 @@ export interface AuditEntry {
   sessionId: string;
   agentId: string;
   data: ToolCall | ToolResult | CredentialAccess;
+  /**
+   * On the first entry of a chain: the chain's id, and for every chain on
+   * disk that nothing had sealed at its last entry, that entry's sequence
+   * and hash.
+   */
+  chain?: { id: string; seals?: Record<string, { seq: number; hash: string; from?: number }> };
   previousHash: string;
   hash: string;
 }
@@ -48,6 +54,30 @@ export interface CredentialAccess {
   error?: string;
   /** Free text for an entry that records something other than a request, such as an anchor reset. */
   note?: string;
+  /** Who asked: `operator`, `loopback`, `route` or `agent:<name>`. */
+  caller?: string;
+  /** For a forwarded request: its HTTP method and its path, without the query. */
+  method?: string;
+  path?: string;
+  /** Set when `path` is the first part of a longer one: the whole path's length and SHA-256. */
+  pathCut?: { length: number; sha256: string };
+  /**
+   * What else the request may be to an upstream that honours an override: the
+   * methods named by a method-override header or a `_method` query parameter,
+   * and the paths named by `X-Original-URL` or `X-Rewrite-URL`. `unread` marks
+   * an override that is not in the entry (one that could not be parsed, one
+   * that carried a local token, or more than the entry holds).
+   */
+  also?: { methods?: string[]; paths?: string[]; unread?: true };
+  /** The status the caller was answered with, or the upstream's for a forwarded request. */
+  status?: number;
+  /**
+   * A forwarded request is recorded twice: `intent` before it is sent and
+   * `outcome` once it is known how it ended. An intent with no outcome is a
+   * request whose outcome is unknown. Both carry the same `request`.
+   */
+  phase?: 'intent' | 'outcome';
+  request?: string;
 }
 
 export interface ServiceConfig {
@@ -166,7 +196,7 @@ export interface BrokerConfig {
   allowedRefs?: string[];
 }
 
-/** NVIDIA OpenShell integration (v0.17.0+). */
+/** OpenShell integration (v0.17.0+). */
 export interface OpenShellConfig {
   driver: {
     /** Serve the external credential driver from `aquaman daemon`. Default false; `aquaman openshell setup` turns it on. */

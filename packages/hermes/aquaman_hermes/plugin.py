@@ -101,6 +101,11 @@ def _checked_origin(url: Any) -> Optional[str]:
     # differently by different URL parsers. None belongs in a loopback origin.
     if re.search(r"[\\\s\x00-\x1f\x7f]", parsed.netloc):
         return None
+    # The name `localhost` is not sent to a resolver: a hosts file or a
+    # resolver can point it at another machine. The request goes to the
+    # loopback address itself.
+    if host == "localhost":
+        host = "127.0.0.1"
     shown = f"[{host}]" if ":" in host else host
     return f"{parsed.scheme}://{shown}:{port}" if port else f"{parsed.scheme}://{shown}"
 
@@ -181,12 +186,15 @@ def _status_text() -> str:
     lines.append(f"  Loopback proxy: {origin}")
     lines.append(f"  Wired vars:     {', '.join(wired)}")
     if reachable:
-        version = info.get("version", "?")
+        # Whatever answers on the port wrote these, and the model reads this text.
+        version = str(info.get("version", "?"))
+        version = version if re.fullmatch(r"[0-9A-Za-z.+-]{1,32}", version) else "?"
         services = info.get("services", [])
+        services = [s for s in services if isinstance(s, str) and re.fullmatch(r"[a-z0-9._-]{1,64}", s)][:64] if isinstance(services, list) else []
         lines.append(f"  Proxy:          ✓ responding (aquaman-proxy v{version})")
         if services:
             lines.append(f"  Services:       {', '.join(services)}")
-        lines.append("  Keys are injected by the proxy — they never enter this process.")
+        lines.append("  LLM provider keys are injected by the proxy — they never enter this process.")
     else:
         lines.append(f"  Proxy:          ✗ {info.get('reason', 'unreachable')}")
         lines.append("    Fix: start the daemon with `aquaman daemon`, then check `aquaman hermes doctor`")
@@ -385,9 +393,9 @@ def build_secret_source():
                 },
                 "env": {
                     "description": (
-                        "ENV_VAR -> aquaman://service/key bindings. Each ref must "
-                        "also be declared to the proxy (`aquaman broker allow "
-                        "<ref>`, aquaman >= 0.15). LLM provider keys are refused: "
+                        "ENV_VAR -> aquaman://service/key bindings. A person approves "
+                        "each ref once (`aquaman request <ref>`; before aquaman 1.0 "
+                        "`aquaman broker allow <ref>`). LLM provider keys are refused: "
                         "they stay process-isolated on the loopback proxy path."
                     ),
                     "default": {},
@@ -428,8 +436,9 @@ def build_secret_source():
             hints = {
                 ErrorKind.NOT_CONFIGURED: (
                     "Run `aquaman hermes setup`, bind vars under "
-                    "secrets.aquaman.env in Hermes' config.yaml, and declare "
-                    "each ref with `aquaman broker allow <ref>`."
+                    "secrets.aquaman.env in Hermes' config.yaml, and approve "
+                    "each ref with `aquaman request <ref>` (before aquaman "
+                    "1.0: `aquaman broker allow <ref>`)."
                 ),
                 ErrorKind.NETWORK: (
                     "Start the proxy with `aquaman daemon`, then verify with "
@@ -471,7 +480,8 @@ def build_secret_source():
                 result = self._fetch(cfg, env)
             except Exception as exc:  # contract: never raise
                 result = FetchResult(
-                    error=f"aquaman source internal error: {exc}",
+                    # The kind of error only: its text can quote what was being sent.
+                    error=f"aquaman source internal error: {type(exc).__name__}",
                     error_kind=ErrorKind.INTERNAL,
                 )
             # Startup-log hygiene: whatever we surface, the token stays out.
@@ -496,6 +506,16 @@ def build_secret_source():
                 return FetchResult(
                     error=f"{token_env} is not set — run: aquaman hermes setup "
                           "(sets the loopback token for this Hermes profile)",
+                    error_kind=ErrorKind.NOT_CONFIGURED,
+                )
+            # A token with a control character or a space in it (a .env saved
+            # with Windows line ends) cannot be a header, and the error the
+            # HTTP library raises for it quotes the value in a form the
+            # scrubbing below does not match. It is refused here, unsent.
+            if re.search(r"[\x00-\x20\x7f]", token):
+                return FetchResult(
+                    error=f"{token_env} holds a space or a control character, so it is not "
+                          "the loopback token and nothing was sent. Fix it with: aquaman hermes setup",
                     error_kind=ErrorKind.NOT_CONFIGURED,
                 )
 
@@ -523,7 +543,9 @@ def build_secret_source():
             for var, ref in sorted(env_map.items()):
                 var = str(var)
                 if not is_valid_env_name(var):
-                    warnings.append(f"invalid env var name {var!r} — skipped")
+                    # Not echoed whole: a value pasted where a name belongs would be logged at startup.
+                    shown = var if re.fullmatch(r"[A-Za-z0-9_]{1,64}", var) else "(not shown)"
+                    warnings.append(f"invalid env var name {shown} — skipped")
                     continue
                 if var in _PROXY_ISOLATED_VARS:
                     warnings.append(
@@ -536,7 +558,9 @@ def build_secret_source():
                 match = _AQUAMAN_REF_RE.match(str(ref))
                 if not match:
                     warnings.append(
-                        f"{var}: invalid ref {ref!r} (expected aquaman://service/key) — skipped"
+                        # The value is not echoed: a key pasted here in place of a
+                        # reference would be written to Hermes' startup log.
+                        f"{var}: not an aquaman://service/key reference — skipped"
                     )
                     continue
 

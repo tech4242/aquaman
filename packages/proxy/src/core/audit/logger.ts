@@ -1,39 +1,32 @@
 /**
- * Hash-chained audit logger.
+ * Hash-chained audit log, one chain per writing process.
  *
- * Each entry carries a sequence number and the hash of the entry before it,
- * and its own SHA-256 hash covers both. The sequence starts at 1 and never
- * restarts; when the log rotates, the first entry of the new file links to
- * the last entry of the archived one. `verifyChain()` therefore detects an
- * entry altered, inserted, reordered or deleted inside the retained files, a
- * gap in the sequence, and a missing newest archive.
+ * A process that writes entries keeps a file of its own under `chains/` in
+ * the audit directory and is the only writer of it, so nothing is shared
+ * between writers: no lock, no write-ahead file, no reading of what another
+ * process wrote. Each entry carries a sequence number, from 1 in its chain,
+ * and the hash of the entry before it, and its own SHA-256 hash covers both.
+ * A file that is full ends its chain; the next entry begins another.
  *
- * The hash is unkeyed, so the chain alone does not show that the end of the
- * log was removed or that the whole log was rebuilt. That is what the anchor
- * kept in the credential store is for (`audit-anchor.ts`).
+ * The first entry of a chain names the chain and seals what was on disk
+ * when it began: for every chain that no other chain had sealed at its last
+ * entry, the sequence and hash of that entry. So the newest chains vouch for
+ * the older ones, and the anchor in the credential store (`audit-anchor.ts`)
+ * needs to hold the last entry only of chains nothing has sealed yet.
  *
- * Several processes may have one log open: a daemon and an OpenClaw-hosted
- * proxy on one config directory both write it, and `aquaman audit verify`
- * reads it while they do. Two rules keep the chain whole:
+ * The hash is unkeyed, so a chain alone does not show that its end was
+ * removed or that it was rebuilt. That is what seals and the anchor are for.
  *
- * - A reader never changes anything. `verifyChain()`, `hashAt()`, `tail()`
- *   and a logger opened with `readOnly` create no file or directory and
- *   leave the write-ahead file alone.
- * - Every write happens under a lock file in the audit directory, held for
- *   the length of one append. Under the lock the writer looks at whether the
- *   log changed since its own last write and, if it did, reads what was
- *   added and goes on from there. Recovery from the write-ahead file,
- *   rotation and pruning happen under the same lock.
- *
- * A writer follows only entries that link to the last one it knows. A log
- * that was cut short or replaced is not followed: the writer goes on from
- * its own last entry, so the change shows as a break in the chain.
+ * A reader never changes anything, and reads every chain. The log an earlier
+ * version wrote (`current.jsonl` and `archive/`) is read as one more chain,
+ * `legacy`, and never written again.
  *
  * Note: Credential redaction is handled by OpenClaw's built-in redaction.
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { computeChainedHash, generateId } from '../utils/hash.js';
 import { expandPath } from '../utils/config.js';
 import type {
@@ -68,62 +61,186 @@ export function redactSensitiveParams(obj: Record<string, unknown>): Record<stri
   return result;
 }
 
+// The audit directory is one that other software running as the user can
+// write to. Every name in it is opened as a plain file and nothing else: a
+// link is not followed, and a pipe or a device under the name fails the open
+// and is never waited on, which would hold the whole process.
+const PLAIN_ONLY = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+
+function openPlain(file: string, flags: number): number {
+  const fd = fs.openSync(file, flags | PLAIN_ONLY, 0o600);
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error(`${file} is not a plain file`);
+  } catch (err) {
+    fs.closeSync(fd);
+    throw err;
+  }
+  return fd;
+}
+
+/** One write call may take only part of the text (a nearly full disk). */
+function writeAll(fd: number, text: string): void {
+  const bytes = Buffer.from(text, 'utf-8');
+  for (let done = 0; done < bytes.length;) done += fs.writeSync(fd, bytes, done);
+}
+
+interface FilePart {
+  text: string;
+  ino: number;
+  /** The size of the file when it was read. */
+  size: number;
+  /** When the file last changed, as the file system has it. */
+  ctimeMs: number;
+}
+
+function readFrom(file: string, offset: number): FilePart | null {
+  let fd: number;
+  try {
+    fd = openPlain(file, fs.constants.O_RDONLY);
+  } catch {
+    return null;
+  }
+  try {
+    const { ino, size, ctimeMs } = fs.fstatSync(fd);
+    const buffer = Buffer.alloc(Math.max(0, size - offset));
+    const got = fs.readSync(fd, buffer, 0, buffer.length, offset);
+    return { text: buffer.toString('utf-8', 0, got), ino, size, ctimeMs };
+  } catch {
+    return null; // a directory under that name, or a file that cannot be read
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function entryEndingAt(file: string, size: number): AuditEntry | null {
+  if (size <= 0) return null;
+  let fd: number;
+  try {
+    fd = openPlain(file, fs.constants.O_RDONLY);
+  } catch {
+    return null;
+  }
+  try {
+    if (fs.fstatSync(fd).size < size) return null;
+    // Most entries are a few hundred bytes and none is more than a few
+    // kilobytes (its path and the paths it also names are cut), so a little
+    // is read, and more only when the line turns out longer.
+    for (let want = 1024; ; want *= 4) {
+      const from = Math.max(0, size - want);
+      const buffer = Buffer.alloc(size - from);
+      if (fs.readSync(fd, buffer, 0, buffer.length, from) !== buffer.length) return null;
+      if (buffer[buffer.length - 1] !== 0x0a) return null;
+      const before = buffer.lastIndexOf(0x0a, buffer.length - 2);
+      if (before === -1 && from > 0) {
+        if (want >= 256 * 1024) return null;
+        continue;
+      }
+      return JSON.parse(buffer.toString('utf-8', before + 1, buffer.length - 1)) as AuditEntry | null;
+    }
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The first line of `file` that is not empty, reading no more of the file than that line; undefined when there is none. */
+function firstLineOf(file: string): string | undefined {
+  let fd: number;
+  try {
+    fd = openPlain(file, fs.constants.O_RDONLY);
+  } catch {
+    return undefined;
+  }
+  try {
+    const { size } = fs.fstatSync(fd);
+    for (let want = 4096; ; want *= 8) {
+      const buffer = Buffer.alloc(Math.min(size, want));
+      const got = fs.readSync(fd, buffer, 0, buffer.length, 0);
+      const lines = buffer.toString('utf-8', 0, got).split('\n');
+      // The last piece may be a line cut by the read.
+      if (got < size) lines.pop();
+      const first = lines.map((line) => line.trim()).find((line) => line !== '');
+      if (first !== undefined || got >= size) return first;
+    }
+  } catch {
+    return undefined;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+
+/** The log an earlier version wrote, as a chain. It is older than every other. */
+export const LEGACY_CHAIN = 'legacy';
+const CHAINS_DIR = 'chains';
+/** A chain's file: the time its chain began, eight random hex digits. */
+const CHAIN_FILE = /^((\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-[0-9a-f]{8})\.jsonl$/;
+/** An archive of the legacy log. */
+const ARCHIVE_NAME = /^audit-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(?:_\d+)*\.jsonl$/;
+const DEFAULT_MAX_LOG_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+const DEFAULT_MAX_ARCHIVES = 10;
+
+/** The last entry of a chain as another chain or the anchor records it. `from`: for the legacy chain, the sequence it began at. */
+export interface ChainHead {
+  seq: number;
+  hash: string;
+  from?: number;
+}
+
 export interface AuditLoggerOptions {
   logDir: string;
   enabled?: boolean;
-  walEnabled?: boolean;
-  /**
-   * Maximum size of `current.jsonl` before it auto-rotates into `archive/`.
-   * Default: 10 MB. Set to 0 to disable auto-rotation.
-   */
+  /** The size at which a chain's file is full and the next entry begins another chain. Default: 10 MB. 0: never. */
   maxLogSizeBytes?: number;
   /**
-   * Maximum number of archived log files to retain. Older archives are
-   * deleted after each rotation. Default: 10. Set to 0 to retain all. The
-   * newest archive is always kept.
+   * How much log is kept: `maxLogSizeBytes` times this plus one, over all
+   * chains. Past that the oldest chains are deleted whole. Default: 10.
+   * 0: everything is kept.
    *
    * Note: the audit log records request metadata (service, method, path
-   * with query stripped, outcome) and the SHA-256 hash chain — not
+   * with query stripped, outcome) and the SHA-256 hash chain, not
    * credential values. Operators should still protect `~/.aquaman/audit/`
    * under their normal local-data retention policy.
    */
   maxArchives?: number;
-  /**
-   * Open the log for reading only: `initialize()` creates nothing and does
-   * not touch the write-ahead file, and every write is refused. For commands
-   * that inspect a log another process may be writing.
-   */
+  /** Open the log for reading only: nothing is created and every write is refused. */
   readOnly?: boolean;
-  /** How long a write waits for the lock before it fails. Default: 2000 ms. */
-  lockWaitMs?: number;
   /**
-   * Age after which a lock is taken over whoever holds it. A writer holds
-   * the lock for one append, so a lock this old belongs to a process that
-   * stopped or hangs. Default: 5000 ms.
+   * Whether this logger deletes old chains itself when nothing gates the
+   * deletion (`gatePruning`). False for a command that writes one entry: a
+   * log that has an anchor is pruned only by the process that keeps it.
    */
-  lockStaleMs?: number;
+  selfPrune?: boolean;
+  /** How a durable entry is flushed to the disk. Defaults to `fs.fsyncSync`; a test passes its own to see or fail the flush. */
+  flush?: (fd: number) => void;
 }
 
-const DEFAULT_MAX_LOG_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
-const DEFAULT_MAX_ARCHIVES = 10;
-const DEFAULT_LOCK_WAIT_MS = 2000;
-const DEFAULT_LOCK_STALE_MS = 5000;
+/** One chain as it was read. */
+export interface ChainReport {
+  id: string;
+  entries: number;
+  /** Sequence of its first entry: 1, or later for a legacy log whose beginning was pruned. Null when it has no entry. */
+  firstSeq: number | null;
+  lastSeq: number;
+  lastHash: string;
+  /** What its first entry seals. */
+  seals: Record<string, ChainHead>;
+  /** Its file ends in part of a line: the writer stopped in the middle of an entry, which is not counted. */
+  cut: boolean;
+  bytes: number;
+  errors: string[];
+}
 
-/** Result of walking the chain through the current file and the archives it links to. */
+/** Result of reading every chain. */
 export interface ChainVerification {
   valid: boolean;
   errors: string[];
-  /** Entries in `current.jsonl`. */
+  /** Entries in all chains. */
   entries: number;
-  /** Sequence of the newest entry in the retained files; 0 when there is none. */
-  lastSeq: number;
-  /** Hash of that entry; the genesis hash when there is none. */
-  lastHash: string;
-  /**
-   * The earliest sequence the retained files were verified from. Above 1 when
-   * older archives have been pruned. `null` when there are no entries.
-   */
-  verifiedFrom: number | null;
+  chains: ChainReport[];
+  /** Chains that a seal names and that are not on disk, all of them older than every chain that is. */
+  missing: string[];
 }
 
 interface ChainLine {
@@ -133,76 +250,53 @@ interface ChainLine {
   seq: number;
 }
 
-interface ChainFile {
+interface ChainData extends ChainReport {
   lines: ChainLine[];
-  errors: string[];
+  files: string[];
 }
 
-const splitLines = (content: string): string[] => content.trim().split('\n').filter(line => line.length > 0);
-
-function readLines(file: string): string[] {
-  let content: string;
-  try {
-    content = fs.readFileSync(file, 'utf-8');
-  } catch {
-    return [];
-  }
-  return splitLines(content);
-}
-
-interface FilePart {
-  text: string;
-  ino: number;
-  /** The size of the file when it was read. */
-  size: number;
-}
+const stampOf = (time: number): string => new Date(time).toISOString().replace(/[:.]/g, '-');
 
 /**
- * What `file` holds from `offset` to its end, with the inode and size of the
- * file that was read. `null` when there is no such file to read.
+ * The time a chain id names, or null for a text that is no chain id. Digits
+ * that are no time (a 31st of February, a 25th hour) are no id: such a name
+ * could not be put in order with the ids made from the clock.
  */
-function readFrom(file: string, offset: number): FilePart | null {
-  let fd: number;
-  try {
-    fd = fs.openSync(file, 'r');
-  } catch {
-    return null;
-  }
-  try {
-    const { ino, size } = fs.fstatSync(fd);
-    const buffer = Buffer.alloc(Math.max(0, size - offset));
-    const got = fs.readSync(fd, buffer, 0, buffer.length, offset);
-    return { text: buffer.toString('utf-8', 0, got), ino, size };
-  } catch {
-    return null; // a directory under that name, or a file that cannot be read
-  } finally {
-    fs.closeSync(fd);
-  }
+function chainTime(id: string): number | null {
+  const m = CHAIN_FILE.exec(`${id}.jsonl`);
+  if (!m) return null;
+  const time = Date.UTC(+m[2], +m[3] - 1, +m[4], +m[5], +m[6], +m[7], +m[8]);
+  return stampOf(time) === id.slice(0, id.lastIndexOf('-')) ? time : null;
 }
 
-/** Whether an entry's hash is the hash of its own content and the previous hash it names. */
-function hashMatches(entry: AuditEntry): boolean {
-  return entry.hash === computeChainedHash(JSON.stringify({ ...entry, hash: undefined }), entry.previousHash);
+/** Whether chain `a` is older than chain `b`. Ids begin with the time; the legacy chain is older than all. */
+export function chainOlder(a: string, b: string): boolean {
+  if (a === LEGACY_CHAIN || b === LEGACY_CHAIN) return a === LEGACY_CHAIN && b !== LEGACY_CHAIN;
+  return a < b;
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+function sealsOf(entry: AuditEntry | null | undefined): Record<string, ChainHead> {
+  const seals: Record<string, ChainHead> = {};
+  const given = entry?.chain?.seals;
+  if (given === null || typeof given !== 'object') return seals;
+  for (const [id, head] of Object.entries(given as Record<string, unknown>)) {
+    const h = head as ChainHead | null;
+    if (h && Number.isSafeInteger(h.seq) && h.seq >= 1 && typeof h.hash === 'string') {
+      seals[id] = { seq: h.seq, hash: h.hash, ...(Number.isSafeInteger(h.from) ? { from: h.from } : {}) };
+    }
+  }
+  return seals;
+}
 
-/**
- * Read one log file and check it on its own terms: every entry's hash, every
- * link to the entry before it, and sequence numbers that go up by exactly 1.
- *
- * An entry without `seq` counts by position: the n-th line of a file has
- * sequence n. That holds only until the first entry that has one; from there
- * on every entry must carry its own.
- */
-function readChainFile(file: string, label: string): ChainFile {
+/** Check lines that follow one another in one file: sequence, link and hash of each. */
+function checkLines(texts: string[], label: string): { lines: ChainLine[]; errors: string[] } {
   const lines: ChainLine[] = [];
   const errors: string[] = [];
   let previousHash: string | null = null;
   let previousSeq = 0;
   let numbered = false;
 
-  for (const [i, text] of readLines(file).entries()) {
+  for (const [i, text] of texts.entries()) {
     const expectedSeq = previousSeq + 1;
     let entry: AuditEntry;
     try {
@@ -221,7 +315,6 @@ function readChainFile(file: string, label: string): ChainFile {
     } else if (!Number.isSafeInteger(entry.seq) || entry.seq < 1) {
       errors.push(`${label}${i}: invalid sequence number ${JSON.stringify(entry.seq)}`);
     } else {
-      // The first line of a file may start anywhere; what it links to is checked against the archive.
       if (i > 0 && entry.seq !== expectedSeq) {
         errors.push(`${label}${i}: sequence gap (expected ${expectedSeq}, got ${entry.seq})`);
       }
@@ -244,377 +337,223 @@ function readChainFile(file: string, label: string): ChainFile {
   return { lines, errors };
 }
 
+const plainFile = (file: string): boolean => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === true;
+
+/** The chain files in the audit directory, oldest first. Only plain files with a chain's name. */
+function chainFiles(logDir: string): Array<{ id: string; file: string }> {
+  const dir = path.join(logDir, CHAINS_DIR);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .map((name) => ({ id: CHAIN_FILE.exec(name)?.[1] ?? '', file: path.join(dir, name) }))
+    .filter((chain) => chainTime(chain.id) !== null && plainFile(chain.file))
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/** The files of the legacy log, oldest first: its archives, then its current file. */
+function legacyFiles(logDir: string): string[] {
+  const archiveDir = path.join(logDir, 'archive');
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(archiveDir);
+  } catch { /* no archives */ }
+  const files = names.filter((name) => ARCHIVE_NAME.test(name)).sort().map((name) => path.join(archiveDir, name));
+  files.push(path.join(logDir, 'current.jsonl'));
+  return files.filter(plainFile);
+}
+
+function readChain(id: string, file: string): ChainData {
+  const part = readFrom(file, 0);
+  const text = part?.text ?? '';
+  const whole = text.slice(0, text.lastIndexOf('\n') + 1);
+  const { lines, errors } = checkLines(whole.split('\n').filter((line) => line.trim() !== ''), `Chain ${id} entry `);
+  if (part === null) errors.push(`Chain ${id}: its file cannot be read`);
+  const first = lines[0];
+  if (first?.entry) {
+    if (first.seq !== 1) errors.push(`Chain ${id} begins at sequence ${first.seq}, not at 1`);
+    if (first.entry.previousHash !== GENESIS_HASH) errors.push(`Chain ${id} entry 0: previousHash mismatch (expected ${GENESIS_HASH}, got ${first.entry.previousHash})`);
+    if (first.entry.chain?.id !== id) errors.push(`Chain ${id}: its first entry names chain ${JSON.stringify(first.entry.chain?.id ?? null)}`);
+  }
+  const last = lines[lines.length - 1];
+  return {
+    id, lines, errors, files: [file],
+    entries: lines.length,
+    firstSeq: first ? first.seq : null,
+    lastSeq: last ? last.seq : 0,
+    lastHash: last?.entry?.hash ?? GENESIS_HASH,
+    seals: sealsOf(first?.entry),
+    cut: text.length > whole.length,
+    bytes: part?.size ?? 0,
+  };
+}
+
+function readLegacy(logDir: string): ChainData | null {
+  const files = legacyFiles(logDir);
+  const lines: ChainLine[] = [];
+  const errors: string[] = [];
+  let bytes = 0;
+  let before: { line: ChainLine; name: string } | null = null;
+  let cut = false;
+  for (const file of files) {
+    const part = readFrom(file, 0);
+    bytes += part?.size ?? 0;
+    const isCurrent = path.basename(file) === 'current.jsonl';
+    const name = isCurrent ? 'The log' : `Archive ${path.basename(file)}`;
+    // A last line without a line break is what a writer stopped mid-entry left; it is not counted, as in a chain.
+    const text = part?.text ?? '';
+    const whole = isCurrent ? text.slice(0, text.lastIndexOf('\n') + 1) : text;
+    if (whole.length < text.length) cut = true;
+    const read = checkLines(whole.trim().split('\n').filter((line) => line.length > 0), isCurrent ? 'Entry ' : `${name} entry `);
+    errors.push(...read.errors);
+    if (read.lines.length === 0) continue;
+    const first = read.lines[0];
+    if (before) {
+      if (first.seq === 1) {
+        // Before entries carried a number a full file began the chain again.
+        // The log is what follows from here; the files before it were checked each for itself.
+        lines.length = 0;
+      } else if (before.line.seq !== first.seq - 1) {
+        errors.push(`${name} starts at sequence ${first.seq}, but ${before.name} ends at sequence ${before.line.seq}`);
+      } else if (before.line.entry && first.entry && before.line.entry.hash !== first.entry.previousHash) {
+        errors.push(`${name} does not link to ${before.name}: previousHash mismatch at sequence ${first.seq} (expected ${before.line.entry.hash}, got ${first.entry.previousHash})`);
+      }
+    }
+    // Sequences are those of the whole log, not of the file.
+    lines.push(...read.lines);
+    before = { line: read.lines[read.lines.length - 1], name };
+  }
+  if (files.length === 0) return null;
+  const first = lines[0];
+  if (first?.entry && first.seq === 1 && first.entry.previousHash !== GENESIS_HASH) {
+    errors.push(`Entry 0: previousHash mismatch (expected ${GENESIS_HASH}, got ${first.entry.previousHash})`);
+  }
+  const last = lines[lines.length - 1];
+  return {
+    id: LEGACY_CHAIN, lines, errors, files,
+    entries: lines.length,
+    firstSeq: first ? first.seq : null,
+    lastSeq: last ? last.seq : 0,
+    lastHash: last?.entry?.hash ?? GENESIS_HASH,
+    seals: {},
+    cut,
+    bytes,
+  };
+}
+
+/** Every chain in the audit directory, oldest first, read whole. */
+function readChains(logDir: string): ChainData[] {
+  const legacy = readLegacy(logDir);
+  return [...(legacy ? [legacy] : []), ...chainFiles(logDir).map(({ id, file }) => readChain(id, file))];
+}
+
+/** The chains checked each for itself and against the seals that name them. */
+function verifyChains(chains: ChainData[]): ChainVerification {
+  const errors = chains.flatMap((chain) => chain.errors);
+  const byId = new Map(chains.map((chain) => [chain.id, chain]));
+  const missing = new Set<string>();
+  for (const chain of chains) {
+    for (const [id, head] of Object.entries(chain.seals)) {
+      const sealed = byId.get(id);
+      if (!sealed) {
+        // Pruning deletes the oldest chains first, so a chain that is gone while an older one is still there was not pruned.
+        if (chains.some((other) => chainOlder(other.id, id))) errors.push(`Chain ${chain.id} seals chain ${id}, which is missing while older chains are still there`);
+        else missing.add(id);
+        continue;
+      }
+      const line = sealed.lines.find((l) => l.seq === head.seq);
+      if (!line?.entry || line.entry.hash !== head.hash) {
+        errors.push(`Chain ${id} is not what chain ${chain.id} sealed: at sequence ${head.seq} it ${line?.entry ? `has hash ${line.entry.hash}, not ${head.hash}` : 'has no entry'}`);
+      }
+      if (head.from !== undefined && sealed.firstSeq !== null && sealed.firstSeq > head.from) {
+        errors.push(`Chain ${id} begins at sequence ${sealed.firstSeq}; it began at ${head.from} when chain ${chain.id} sealed it`);
+      }
+    }
+  }
+  return {
+    valid: errors.length === 0,
+    errors,
+    entries: chains.reduce((n, chain) => n + chain.entries, 0),
+    chains: chains.map(({ lines: _lines, files: _files, ...report }) => report),
+    missing: [...missing],
+  };
+}
+
+/**
+ * How far each chain is vouched for, starting from `roots` (chain id to the
+ * sequence something outside the log holds for it): a chain that is vouched
+ * for at all vouches, through its first entry, for what that entry seals.
+ */
+export function chainCoverage(chains: ChainReport[], roots: Record<string, number>): Map<string, number> {
+  const byId = new Map(chains.map((chain) => [chain.id, chain]));
+  const covered = new Map<string, number>();
+  const todo = Object.entries(roots).filter(([, seq]) => seq >= 1);
+  while (todo.length > 0) {
+    const [id, seq] = todo.pop()!;
+    const had = covered.get(id);
+    if (had !== undefined && had >= seq) continue;
+    covered.set(id, seq);
+    if (had === undefined) for (const [sealed, head] of Object.entries(byId.get(id)?.seals ?? {})) todo.push([sealed, head.seq]);
+  }
+  return covered;
+}
+
+/** The last whole entry of a file, read from its end where that is enough. */
+function lastEntryOf(file: string): AuditEntry | null {
+  const size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+  if (size === 0) return null;
+  const quick = entryEndingAt(file, size);
+  if (quick) return quick;
+  const text = readFrom(file, 0)?.text ?? '';
+  const lines = text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter((line) => line.trim() !== '');
+  try {
+    return lines.length > 0 ? (JSON.parse(lines[lines.length - 1]) as AuditEntry) : null;
+  } catch {
+    return null;
+  }
+}
+
 export class AuditLogger {
   private logDir: string;
-  private currentLogPath: string;
-  private walPath: string;
-  private lockPath: string;
   private enabled: boolean;
-  private walEnabled: boolean;
   private readOnly: boolean;
   private maxLogSizeBytes: number;
   private maxArchives: number;
-  private lockWaitMs: number;
-  private lockStaleMs: number;
+  private selfPrune: boolean;
+  private flush: (fd: number) => void;
+
+  // The chain this logger writes: its open file, and where it stands.
+  private fd: number | null = null;
+  private chainId: string | null = null;
+  private lastSeq = 0;
   private lastHash: string = GENESIS_HASH;
-  private lastSeq: number = 0;
-  private entryCount: number = 0;
-  private initialized: boolean = false;
+  private size = 0;
+  private entryCount = 0;
+  private started: string[] = [];
+  /** What the first entries of this logger's chains sealed: chain and sequence, as this logger wrote it. */
+  private sealed = new Map<string, number>();
+  /** The directory entry of the open file has been flushed. */
+  private dirFlushed = false;
+
   private entryListener: (() => void) | null = null;
+  private pruneGate: ((chains: string[]) => void) | null = null;
   private pruneListener: (() => void) | null = null;
-  /**
-   * The lowest sequence that is supposed to be on disk: where the log began
-   * when this logger first read it, raised only by this logger's own pruning.
-   */
-  private retainedFrom: number = 1;
-  private retainedFromKnown: boolean = false;
-  /** The file that holds the newest entry this logger knows, and where that entry ends in it. */
-  private endOfKnown: { ino: number; size: number } | null = null;
-  /** What the current file looked like when this logger last read or wrote it. */
-  private seen: string = '';
-  private divergenceReported: boolean = false;
 
   constructor(options: AuditLoggerOptions) {
     this.logDir = expandPath(options.logDir);
-    this.currentLogPath = path.join(this.logDir, 'current.jsonl');
-    this.walPath = path.join(this.logDir, 'current.wal');
-    this.lockPath = path.join(this.logDir, 'write.lock');
     this.enabled = options.enabled ?? true;
-    this.walEnabled = options.walEnabled ?? true;
     this.readOnly = options.readOnly ?? false;
     this.maxLogSizeBytes = options.maxLogSizeBytes ?? DEFAULT_MAX_LOG_SIZE_BYTES;
     this.maxArchives = options.maxArchives ?? DEFAULT_MAX_ARCHIVES;
-    this.lockWaitMs = options.lockWaitMs ?? DEFAULT_LOCK_WAIT_MS;
-    this.lockStaleMs = options.lockStaleMs ?? DEFAULT_LOCK_STALE_MS;
+    this.selfPrune = options.selfPrune ?? true;
+    this.flush = options.flush ?? fs.fsyncSync;
   }
 
-  async initialize(): Promise<void> {
-    if (this.initialized) return;
-
-    if (!this.enabled) {
-      this.initialized = true;
-      return;
-    }
-
-    if (!this.readOnly) {
-      const archiveDir = path.join(this.logDir, 'archive');
-      const integrityDir = path.join(this.logDir, 'integrity');
-
-      fs.mkdirSync(this.logDir, { recursive: true, mode: 0o700 });
-      fs.mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
-      fs.mkdirSync(integrityDir, { recursive: true, mode: 0o700 });
-    }
-
-    this.recoverState();
-
-    // An entry in the write-ahead file belongs either to a writer that is in
-    // the middle of an append or to one that stopped there. Only the lock
-    // tells the two apart, so only a writer that holds it puts the entry
-    // into the log. With the lock busy, the first write does it.
-    if (!this.readOnly && this.walPending()) {
-      try {
-        await this.locked(() => this.catchUp());
-      } catch {
-        // the first write tries again, and fails if it cannot
-      }
-    }
-
-    this.initialized = true;
-  }
-
-  /** Archived log files, oldest first. The name carries the rotation time, so name order is rotation order. */
-  private archiveFiles(): string[] {
-    const archiveDir = path.join(this.logDir, 'archive');
-    let names: string[];
-    try {
-      names = fs.readdirSync(archiveDir);
-    } catch {
-      return [];
-    }
-    return names
-      .filter((name) => name.startsWith('audit-') && name.endsWith('.jsonl'))
-      .sort()
-      .map((name) => path.join(archiveDir, name));
-  }
-
-  /**
-   * Pick up where the log ends. With entries in `current.jsonl` that is its
-   * last line. With none, it is the last line of the newest archive, so a
-   * rotated log goes on with the next sequence number and the same chain.
-   */
-  private recoverState(): void {
-    const archives = this.archiveFiles();
-    const current = readFrom(this.currentLogPath, 0);
-    const lines = splitLines(current?.text ?? '');
-    this.entryCount = lines.length;
-    // Taken from the bytes that were read, not from a later look at the file:
-    // an entry another process appends in between must count as not seen.
-    this.seen = current ? `${current.ino}:${current.size}` : this.absentMark(archives);
-    this.endOfKnown = current ? { ino: current.ino, size: current.size } : null;
-
-    let source = lines;
-    for (let i = archives.length - 1; i >= 0 && source.length === 0; i--) {
-      const archive = readFrom(archives[i], 0);
-      source = splitLines(archive?.text ?? '');
-      if (archive && source.length > 0) this.endOfKnown = { ino: archive.ino, size: archive.size };
-    }
-
-    if (!this.retainedFromKnown) {
-      this.retainedFromKnown = true;
-      this.retainedFrom = this.firstSeqOnDisk() ?? 1;
-    }
-    if (source.length === 0) return;
-
-    // An entry written without a sequence number counts by its position in the file.
-    this.lastSeq = source.length;
-    try {
-      const lastEntry = JSON.parse(source[source.length - 1]) as AuditEntry;
-      this.lastHash = lastEntry.hash;
-      if (Number.isSafeInteger(lastEntry.seq)) this.lastSeq = lastEntry.seq as number;
-    } catch {
-      // If we can't parse the last line, start fresh with integrity warning
-      console.error('Warning: Could not parse last audit entry, integrity may be compromised');
-    }
-  }
-
-  /** The sequence of the oldest entry in the retained files, or `null` when there is none to read. */
-  private firstSeqOnDisk(): number | null {
-    for (const file of [...this.archiveFiles(), this.currentLogPath]) {
-      const first = readLines(file)[0];
-      if (first === undefined) continue;
-      try {
-        const { seq } = JSON.parse(first) as AuditEntry;
-        // An entry written without a sequence number is the first of its log.
-        return Number.isSafeInteger(seq) ? (seq as number) : 1;
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }
-
-  /** What stands for the current file while there is none: the newest archive, which a rotation by anyone replaces. */
-  private absentMark(archives: string[]): string {
-    return `-:${path.basename(archives[archives.length - 1] ?? '')}`;
-  }
-
-  private currentMark(): string {
-    const stat = fs.statSync(this.currentLogPath, { throwIfNoEntry: false });
-    return stat ? `${stat.ino}:${stat.size}` : this.absentMark(this.archiveFiles());
-  }
-
-  /** Remember the current file as it is after this logger's own append to it. */
-  private noteOwnWrite(): fs.Stats {
-    const stat = fs.statSync(this.currentLogPath);
-    this.endOfKnown = { ino: stat.ino, size: stat.size };
-    this.seen = `${stat.ino}:${stat.size}`;
-    return stat;
-  }
-
-  // ── Writing under the lock ──────────────────────────────────────────────
-
-  /**
-   * Run `work` while holding the lock file. `work` is synchronous, so the
-   * lock is held for one append and never across a wait.
-   *
-   * The lock is a file created with `O_EXCL` that names its holder. A lock
-   * whose holder is not running, or that is older than `lockStaleMs`, is
-   * removed and taken. A lock that stays held past `lockWaitMs` fails the
-   * write; nothing has been written at that point.
-   *
-   * Taking over is not atomic: two processes that find the same abandoned
-   * lock in the same instant can both take it. That needs a writer that
-   * stopped inside an append and two others waiting on it.
-   */
-  private async locked<T>(work: () => T): Promise<T> {
-    const deadline = Date.now() + this.lockWaitMs;
-    for (let wait = 1; ; wait = Math.min(wait * 2, 25)) {
-      const made = this.tryLock();
-      if (made !== null) {
-        try {
-          return work();
-        } finally {
-          // Removed only while it is still this writer's: a process that was
-          // stopped for longer than the stale age has had its lock taken. The
-          // file is recognised by inode and time, not read back: opening it
-          // costs more than everything else the lock does.
-          const now = fs.statSync(this.lockPath, { throwIfNoEntry: false });
-          if (now?.ino === made.ino && now.mtimeMs === made.mtimeMs) fs.rmSync(this.lockPath, { force: true });
-        }
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `The audit log is locked by another process (${this.lockText() ?? 'its lock file could not be read'}) and did not become free within ${this.lockWaitMs} ms. ` +
-          `If that process is not running aquaman, remove ${this.lockPath}`,
-        );
-      }
-      await sleep(wait);
-    }
-  }
-
-  private lockText(): string | null {
-    try {
-      return fs.readFileSync(this.lockPath, 'utf-8');
-    } catch {
-      return null;
-    }
-  }
-
-  /** Create the lock file, removing an abandoned one first, and say which file it is. `null` while another writer holds it. */
-  private tryLock(): fs.Stats | null {
-    const token = JSON.stringify({ pid: process.pid, at: new Date().toISOString(), id: generateId() });
-    for (let attempt = 1; ; attempt++) {
-      try {
-        fs.writeFileSync(this.lockPath, token, { flag: 'wx', mode: 0o600 });
-        return fs.statSync(this.lockPath);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      }
-      const abandoned = this.abandonedLock();
-      // Read again before removing, so a lock another writer took in the
-      // meantime is left alone. One removal per try: a lock that is back at
-      // once belongs to someone, and the caller waits for it.
-      if (attempt > 1 || abandoned === null || this.lockText() !== abandoned) return null;
-      fs.rmSync(this.lockPath, { force: true });
-    }
-  }
-
-  /** The text of the lock file when nobody holds it any more, else `null`. */
-  private abandonedLock(): string | null {
-    let text: string;
-    let age: number;
-    try {
-      text = fs.readFileSync(this.lockPath, 'utf-8');
-      age = Date.now() - fs.statSync(this.lockPath).mtimeMs;
-    } catch {
-      return null; // released between the attempt and this look, or not a file
-    }
-    if (Math.abs(age) > this.lockStaleMs) return text;
-    let pid: unknown;
-    try {
-      pid = (JSON.parse(text) as { pid?: unknown }).pid;
-    } catch {
-      return null; // being written right now, or not a lock of ours: its age decides
-    }
-    // This process never waits while it holds the lock, so its own pid on a
-    // lock it is not holding is left from an earlier process with that pid.
-    if (pid === process.pid) return text;
-    if (!Number.isSafeInteger(pid) || (pid as number) < 1) return null;
-    try {
-      process.kill(pid as number, 0);
-      return null;
-    } catch (err) {
-      return (err as NodeJS.ErrnoException).code === 'ESRCH' ? text : null;
-    }
-  }
-
-  private walPending(): boolean {
-    return this.walEnabled && (fs.statSync(this.walPath, { throwIfNoEntry: false })?.size ?? 0) > 0;
-  }
-
-  /**
-   * Under the lock, before anything is written: follow what other writers
-   * added, then finish an append that a stopped writer left in the
-   * write-ahead file.
-   */
-  private catchUp(): void {
-    if (this.currentMark() !== this.seen) this.followDisk();
-    if (this.walPending()) this.recoverFromWal();
-  }
-
-  /**
-   * The log changed since this logger last read or wrote it. Read what was
-   * added after the entry this logger knows as the newest and, when every
-   * added entry links back to it, go on from the last of them.
-   *
-   * Only the added part is read: the rest of the file this logger's newest
-   * entry is in, and the files after it when the log was rotated meanwhile.
-   */
-  private followDisk(): void {
-    if (this.lastSeq === 0 || this.endOfKnown === null) {
-      // Nothing of this logger's to continue from, so whatever is there is the log.
-      this.recoverState();
-      return;
-    }
-    const tail = this.endOfKnown;
-    const files = [...this.archiveFiles(), this.currentLogPath];
-    let start = files.length - 1;
-    while (start >= 0 && fs.statSync(files[start], { throwIfNoEntry: false })?.ino !== tail.ino) start--;
-
-    let seq = this.lastSeq;
-    let hash = this.lastHash;
-    let end = tail;
-    let inCurrent = 0;
-    let linked = start >= 0;
-    for (let i = start; linked && i < files.length; i++) {
-      const offset = i === start ? tail.size : 0;
-      const part = readFrom(files[i], offset);
-      if (part === null) continue; // no current file after a rotation
-      const added = part.size < offset ? null : splitLines(part.text);
-      for (const text of added ?? []) {
-        let entry: AuditEntry | null;
-        try {
-          entry = JSON.parse(text) as AuditEntry | null;
-        } catch {
-          entry = null;
-        }
-        if (!entry || entry.seq !== seq + 1 || entry.previousHash !== hash || !hashMatches(entry)) {
-          linked = false;
-          break;
-        }
-        seq = entry.seq;
-        hash = entry.hash;
-      }
-      // A file shorter than the place this logger's entry ended at was cut.
-      if (added === null) linked = false;
-      else if (files[i] === this.currentLogPath) inCurrent = (i === start ? this.entryCount : 0) + added.length;
-      end = { ino: part.ino, size: part.size };
-    }
-
-    this.seen = this.currentMark();
-    if (!linked) {
-      if (!this.divergenceReported) {
-        this.divergenceReported = true;
-        console.error(
-          `AUDIT FAILURE: the audit log on disk does not continue from the last entry this process wrote (sequence ${this.lastSeq}): ` +
-          'something other than an aquaman writer changed it. This process goes on from its own last entry, so the change shows as a break in the chain. ' +
-          'Run: aquaman audit verify',
-        );
-      }
-      return;
-    }
-    this.lastSeq = seq;
-    this.lastHash = hash;
-    this.endOfKnown = end;
-    this.entryCount = inCurrent;
-  }
-
-  /**
-   * Put the entries of the write-ahead file into the log. Called only under
-   * the lock, where a non-empty file means a writer stopped between its two
-   * appends, or after the second and before it emptied the file.
-   */
-  private recoverFromWal(): void {
-    for (const line of readLines(this.walPath)) {
-      try {
-        const entry = JSON.parse(line) as AuditEntry;
-        // A stop after the main log was written and before the WAL was
-        // cleared leaves the entry in both. Writing it twice would break the chain.
-        if (entry.hash === this.lastHash) continue;
-        // Write to main log
-        fs.appendFileSync(this.currentLogPath, JSON.stringify(entry) + '\n', { mode: 0o600 });
-        this.lastHash = entry.hash;
-        this.lastSeq = Number.isSafeInteger(entry.seq) ? (entry.seq as number) : this.lastSeq + 1;
-        this.entryCount++;
-        this.noteOwnWrite();
-      } catch {
-        console.error('Warning: Could not recover WAL entry');
-      }
-    }
-
-    // Clear WAL after recovery
-    fs.writeFileSync(this.walPath, '', { mode: 0o600 });
-  }
+  /** Nothing is read or created until the first entry is written. Kept so callers need not know that. */
+  async initialize(): Promise<void> {}
 
   async logToolCall(
     sessionId: string,
@@ -663,289 +602,347 @@ export class AuditLogger {
   async logCredentialAccess(
     sessionId: string,
     agentId: string,
-    access: CredentialAccess
+    access: CredentialAccess,
+    /** `durable`: the entry is flushed to the disk before this returns, for an entry that gates what happens next. */
+    options: { durable?: boolean } = {}
   ): Promise<AuditEntry | null> {
     if (!this.enabled) return null;
-    return this.writeEntry('credential_access', sessionId, agentId, access);
+    return this.writeEntry('credential_access', sessionId, agentId, access, options.durable === true);
   }
 
   private async writeEntry(
     type: AuditEntry['type'],
     sessionId: string,
     agentId: string,
-    data: AuditEntry['data']
+    data: AuditEntry['data'],
+    durable = false
   ): Promise<AuditEntry> {
     if (this.readOnly) {
       throw new Error('This audit log was opened for reading only; nothing is written through this logger');
     }
-    if (!this.initialized) {
-      await this.initialize();
+    // Everything from here to the end of the write is synchronous: two
+    // entries of one process cannot take the same sequence.
+    if (this.fd !== null && this.fileGone()) {
+      console.error(`aquaman: the audit file of this process (chain ${this.chainId}) is no longer in the audit directory; it goes on in a new chain. Run: aquaman audit verify`);
+      this.closeFile();
+    }
+    let start: AuditEntry['chain'] | undefined;
+    const before = { chainId: this.chainId, lastSeq: this.lastSeq, lastHash: this.lastHash, size: this.size };
+    if (this.fd === null) start = this.startChain();
+    const fd = this.fd!;
+
+    const seq = this.lastSeq + 1;
+    const entry: AuditEntry = {
+      id: generateId(),
+      seq,
+      timestamp: new Date(),
+      type,
+      sessionId,
+      agentId,
+      data,
+      ...(start ? { chain: start } : {}),
+      previousHash: this.lastHash,
+      hash: '' // computed below
+    };
+    // The hash covers every field of the entry, the sequence number and
+    // what a first entry seals included, and the previous hash.
+    entry.hash = computeChainedHash(JSON.stringify({ ...entry, hash: undefined }), this.lastHash);
+    const line = JSON.stringify(entry) + '\n';
+
+    try {
+      writeAll(fd, line);
+    } catch (err) {
+      // Part of a line may be in the file. It is taken back, and the chain
+      // ends here either way: the next entry begins another, so nothing is
+      // ever written after a line that was not finished.
+      try { fs.ftruncateSync(fd, this.size); } catch { /* a reader does not count an unfinished last line */ }
+      this.closeFile();
+      if (start) {
+        // A chain whose first entry was not written is no chain: its empty
+        // file goes, and this logger stands where it stood before.
+        try { fs.unlinkSync(path.join(this.logDir, CHAINS_DIR, `${start.id}.jsonl`)); } catch { /* an empty file is not read as a chain's entries */ }
+        this.started.pop();
+        Object.assign(this, before);
+      }
+      throw err;
+    }
+    this.lastHash = entry.hash;
+    this.lastSeq = seq;
+    this.size += Buffer.byteLength(line);
+    this.entryCount++;
+    if (start) for (const [id, head] of Object.entries(start.seals ?? {})) this.sealed.set(id, Math.max(head.seq, this.sealed.get(id) ?? 0));
+
+    // A durable entry is flushed before anything is done on the strength of
+    // it, so a crash right after cannot leave the action taken and the entry
+    // lost with the page cache. A file made just now exists only in its
+    // directory's cache until that is flushed too. If the flush fails the
+    // caller does not act; the line is in the file all the same.
+    if (durable) {
+      this.flush(fd);
+      if (!this.dirFlushed) {
+        this.flushDirectory();
+        this.dirFlushed = true;
+      }
     }
 
-    let pruned = false;
-    const written = await this.locked(() => {
-      this.catchUp();
-
-      const seq = this.lastSeq + 1;
-      const entry: AuditEntry = {
-        id: generateId(),
-        seq,
-        timestamp: new Date(),
-        type,
-        sessionId,
-        agentId,
-        data,
-        previousHash: this.lastHash,
-        hash: '' // Will be computed below
-      };
-
-      // The hash covers every field of the entry, the sequence number
-      // included, and the previous hash for chain integrity.
-      const entryData = JSON.stringify({
-        ...entry,
-        hash: undefined
-      });
-      entry.hash = computeChainedHash(entryData, this.lastHash);
-
-      const line = JSON.stringify(entry) + '\n';
-
-      // Write to WAL first (for crash recovery)
-      if (this.walEnabled) {
-        fs.appendFileSync(this.walPath, line, { mode: 0o600 });
-      }
-
-      // Write to main log
-      fs.appendFileSync(this.currentLogPath, line, { mode: 0o600 });
-
-      // Clear WAL entry after successful write
-      if (this.walEnabled) {
-        fs.writeFileSync(this.walPath, '', { mode: 0o600 });
-      }
-
-      this.lastHash = entry.hash;
-      this.lastSeq = seq;
-      this.entryCount++;
-
-      try {
-        const { size } = this.noteOwnWrite();
-        // Auto-rotate if the current log has crossed the size threshold.
-        if (this.maxLogSizeBytes > 0 && size >= this.maxLogSizeBytes) {
-          this.rotateUnlocked();
-          pruned = this.pruneArchives();
-        }
-      } catch {
-        // the file was removed between the write and the look at it: nothing to rotate
-      }
-
-      return entry;
-    });
-
-    // Whoever anchors the log learns that it grew, and that it now begins
-    // later. The entry is on disk already, so nothing a listener does can
-    // undo or fail the write.
     try {
       this.entryListener?.();
-      if (pruned) this.pruneListener?.();
-    } catch {
-      // the listener's own problem
-    }
+    } catch { /* a listener's trouble is not the write's */ }
 
-    return written;
+    if (this.maxLogSizeBytes > 0 && this.size >= this.maxLogSizeBytes) this.closeFile();
+    if (start) this.retain();
+    return entry;
+  }
+
+  private fileGone(): boolean {
+    // Gone, or no longer the file under the chain's name (moved away, or
+    // another put in its place): a reader would not find what is written.
+    try {
+      const open = fs.fstatSync(this.fd!);
+      if (open.nlink === 0) return true;
+      const named = fs.lstatSync(path.join(this.logDir, CHAINS_DIR, `${this.chainId}.jsonl`), { throwIfNoEntry: false });
+      return named === undefined || named.ino !== open.ino || named.dev !== open.dev;
+    } catch {
+      return true;
+    }
+  }
+
+  /** The chain's file is closed; the chain stays this logger's position until the next entry begins another. */
+  private closeFile(): void {
+    if (this.fd === null) return;
+    // What an anchor or a seal says of this chain's end should be on the disk.
+    try { fs.fsyncSync(this.fd); } catch { /* the file may be gone */ }
+    try { fs.closeSync(this.fd); } catch { /* already closed */ }
+    this.fd = null;
+  }
+
+  private flushDirectory(): void {
+    try {
+      const dir = fs.openSync(path.join(this.logDir, CHAINS_DIR), fs.constants.O_RDONLY);
+      try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+    } catch { /* not every file system lets a directory be flushed */ }
+  }
+
+  /** Begin a chain: a file of its own that did not exist, and what its first entry will say. */
+  private startChain(): NonNullable<AuditEntry['chain']> {
+    const dir = path.join(this.logDir, CHAINS_DIR);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const seals = this.unsealedHeads();
+    // After the newest chain on disk also when the clock went back: ids are
+    // how chains are ordered. After this writer's own last chain too, which
+    // may no longer be on disk (its file removed in the same millisecond).
+    const onDisk = chainFiles(this.logDir).pop()?.id;
+    const own = this.started[this.started.length - 1];
+    const newest = onDisk === undefined || (own !== undefined && chainOlder(onDisk, own)) ? own ?? onDisk : onDisk;
+    let stamp = stampOf(Date.now());
+    if (newest !== undefined && stamp <= newest.slice(0, stamp.length)) stamp = stampOf(chainTime(newest)! + 1);
+    const id = `${stamp}-${randomBytes(4).toString('hex')}`;
+    // A file no reader would list must not be written: after the last time an id can name there is none.
+    if (chainTime(id) === null) {
+      throw new Error(`No audit chain can be ordered after ${path.join(dir, `${newest}.jsonl`)}, which is dated at the end of the time a chain can be named for. Fix: remove that file, then run: aquaman audit verify`);
+    }
+    this.fd = fs.openSync(
+      path.join(dir, `${id}.jsonl`),
+      fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      0o600
+    );
+    this.chainId = id;
+    this.dirFlushed = false;
+    this.started.push(id);
+    this.lastSeq = 0;
+    this.lastHash = GENESIS_HASH;
+    this.size = 0;
+    return { id, ...(Object.keys(seals).length > 0 ? { seals } : {}) };
   }
 
   /**
-   * Delete archive files beyond `maxArchives`, oldest first. The newest
-   * archive is never deleted, whatever the setting: the current file's first
-   * entry links to it, and verification needs it to follow that link.
-   *
-   * Returns whether the log now begins at a later entry than before. This is
-   * the only place `retainedFrom` goes up.
+   * The last entry of every chain on disk that no chain has sealed there
+   * yet. Reads the first line and the end of each file, not the files.
    */
-  private pruneArchives(): boolean {
-    if (!Number.isFinite(this.maxArchives) || this.maxArchives <= 0) return false;
-    const keep = Math.max(1, Math.floor(this.maxArchives));
-    const archives = this.archiveFiles();
-    for (const file of archives.slice(0, Math.max(0, archives.length - keep))) {
+  private unsealedHeads(): Record<string, ChainHead> {
+    const files = chainFiles(this.logDir);
+    const sealed = new Map<string, ChainHead[]>();
+    const heads = new Map<string, ChainHead>();
+    for (const { id, file } of files) {
+      let first: AuditEntry | null = null;
       try {
-        fs.unlinkSync(file);
-      } catch {
-        // best effort
-      }
+        const line = firstLineOf(file);
+        first = line === undefined ? null : (JSON.parse(line) as AuditEntry);
+      } catch { /* not an entry: it seals nothing */ }
+      for (const [other, head] of Object.entries(sealsOf(first))) sealed.set(other, [...(sealed.get(other) ?? []), head]);
+      const last = lastEntryOf(file);
+      if (last && Number.isSafeInteger(last.seq) && typeof last.hash === 'string') heads.set(id, { seq: last.seq!, hash: last.hash });
     }
-    if (archives.length <= keep) return false;
-    const from = this.firstSeqOnDisk();
-    if (from === null || from <= this.retainedFrom) return false;
-    this.retainedFrom = from;
-    return true;
+    // The legacy log does not change any more, so it is read once: by the first chain, which seals it.
+    if (!sealed.has(LEGACY_CHAIN)) {
+      const legacy = readLegacy(this.logDir);
+      if (legacy && legacy.firstSeq !== null) heads.set(LEGACY_CHAIN, { seq: legacy.lastSeq, hash: legacy.lastHash, from: legacy.firstSeq });
+    }
+    const out: Record<string, ChainHead> = {};
+    for (const [id, head] of heads) {
+      if (!(sealed.get(id) ?? []).some((s) => s.seq === head.seq && s.hash === head.hash)) out[id] = head;
+    }
+    return out;
   }
 
+  /** The last entry of a chain on disk, read from the end of its file; sequence 0 for a chain with no entry, null for one that is not there. */
+  headOf(chain: string): ChainHead | null {
+    if (chain === LEGACY_CHAIN) {
+      const legacy = readLegacy(this.logDir);
+      return legacy ? { seq: legacy.lastSeq, hash: legacy.lastHash, ...(legacy.firstSeq === null ? {} : { from: legacy.firstSeq }) } : null;
+    }
+    const file = path.join(this.logDir, CHAINS_DIR, `${chain}.jsonl`);
+    if (chainTime(chain) === null || !plainFile(file)) return null;
+    const last = lastEntryOf(file);
+    return last && Number.isSafeInteger(last.seq) && typeof last.hash === 'string' ? { seq: last.seq!, hash: last.hash } : { seq: 0, hash: GENESIS_HASH };
+  }
+
+  /**
+   * How far the chains this logger began vouch for other chains: what their
+   * first entries sealed, as this logger wrote them. Kept in memory and not
+   * read back from the files, which other software can write.
+   */
+  sealedByOwn(): Map<string, number> {
+    return new Map(this.sealed);
+  }
+
+  /** Flush the open chain file, so that what an anchor is about to say of it is on the disk. */
+  flushChain(): void {
+    if (this.fd !== null) this.flush(this.fd);
+  }
+
+  /** Every chain on disk with its size, oldest first. */
+  listChains(): Array<{ id: string; bytes: number }> {
+    const size = (file: string) => fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+    const legacy = legacyFiles(this.logDir);
+    return [
+      ...(legacy.length > 0 ? [{ id: LEGACY_CHAIN, bytes: legacy.reduce((n, file) => n + size(file), 0) }] : []),
+      ...chainFiles(this.logDir).map(({ id, file }) => ({ id, bytes: size(file) })),
+    ];
+  }
+
+  /**
+   * The chains to delete so that what is kept fits: the oldest first, and
+   * only chains older than the one this logger writes, so what is gone is
+   * always everything before some chain and never a chain in between.
+   */
+  pruneCandidates(): string[] {
+    // Written so that a setting that is not a number keeps everything, as 0 does.
+    if (!(this.maxLogSizeBytes > 0) || !(this.maxArchives > 0) || this.chainId === null) return [];
+    const budget = this.maxLogSizeBytes * (this.maxArchives + 1);
+    const chains = this.listChains();
+    let total = chains.reduce((n, chain) => n + chain.bytes, 0);
+    const out: string[] = [];
+    for (const chain of chains) {
+      if (total <= budget || !chainOlder(chain.id, this.chainId)) break;
+      out.push(chain.id);
+      total -= chain.bytes;
+    }
+    return out;
+  }
+
+  private retain(): void {
+    try {
+      const chains = this.pruneCandidates();
+      if (chains.length === 0) return;
+      // Whoever anchors the log is asked first: the anchor has to say the
+      // log begins later before the chains that hold its beginning go.
+      if (this.pruneGate) this.pruneGate(chains);
+      else if (this.selfPrune) this.removeChains(chains);
+    } catch { /* keeping too much is not a failed write */ }
+  }
+
+  /** Delete these chains, each only if it is older than the one this logger writes. */
+  removeChains(ids: string[]): void {
+    if (this.readOnly) throw new Error('This audit log was opened for reading only; nothing is deleted through this logger');
+    let removed = false;
+    for (const id of ids) {
+      if (this.chainId === null || !chainOlder(id, this.chainId)) continue;
+      const files = id === LEGACY_CHAIN
+        ? [...legacyFiles(this.logDir), ...['current.wal', 'write.lock', 'write.waiting'].map((name) => path.join(this.logDir, name)).filter(plainFile)]
+        : chainTime(id) !== null ? [path.join(this.logDir, CHAINS_DIR, `${id}.jsonl`)].filter(plainFile) : [];
+      for (const file of files) {
+        try {
+          fs.unlinkSync(file);
+          removed = true;
+        } catch { /* gone already, or not ours to remove */ }
+      }
+    }
+    if (removed) {
+      try {
+        this.pruneListener?.();
+      } catch { /* a listener's trouble is not the pruning's */ }
+    }
+  }
+
+  /** End the chain this logger writes: its next entry begins another. Returns the chain that ended, or null. */
+  endChain(): string | null {
+    const had = this.fd !== null ? this.chainId : null;
+    this.closeFile();
+    return had;
+  }
+
+  /** Close the file this logger holds open. */
+  close(): void {
+    this.closeFile();
+  }
+
+  /**
+   * Read every chain and check it: each for itself, and against the seals
+   * that name it. A process may be writing meanwhile, and a seal read after
+   * the chain it names can be ahead of what was read of that chain, so a
+   * reading with errors is taken again while the files keep changing.
+   */
+  async verifyChain(): Promise<ChainVerification> {
+    let result = verifyChains(readChains(this.logDir));
+    for (let again = 0; again < 3 && !result.valid; again++) {
+      const before = this.filesMark();
+      const next = verifyChains(readChains(this.logDir));
+      if (next.valid || this.filesMark() === before) return next;
+      result = next;
+    }
+    return result;
+  }
+
+  /** Kept for callers of the earlier name. */
   async verifyIntegrity(): Promise<{ valid: boolean; errors: string[] }> {
     const { valid, errors } = await this.verifyChain();
     return { valid, errors };
   }
 
-  /**
-   * Check the chain from the newest entry back through the archives.
-   *
-   * The newest file is `current.jsonl`, or the newest archive when the
-   * current file has no entries. A file whose first entry has sequence 1 must
-   * start from the genesis hash, and the walk ends there. Any other file must
-   * be preceded by an archive that ends with the sequence before it and the
-   * hash it names. Only an archive may have nothing before it, because
-   * pruning removes archives from the old end; `verifiedFrom` then says
-   * where the retained log begins. Whether the log is supposed to begin
-   * there is the anchor's question (`from` in `audit-anchor.ts`), not the
-   * chain's.
-   *
-   * Nothing is written. A writer may append or rotate while the files are
-   * read, and files read at different moments do not fit together, so a
-   * result with errors counts only when nothing changed during the read, or
-   * on the third try.
-   */
-  async verifyChain(): Promise<ChainVerification> {
-    for (let attempt = 1; ; attempt++) {
-      const before = this.filesMark();
-      const result = this.walkChain();
-      if (result.valid || attempt === 3 || this.filesMark() === before) return result;
-    }
-  }
-
   private filesMark(): string {
-    return `${this.currentMark()}|${this.archiveFiles().join('|')}`;
+    return this.listChains().map((chain) => `${chain.id}:${chain.bytes}`).join(',');
   }
 
-  private walkChain(): ChainVerification {
-    const errors: string[] = [];
-    const current = readChainFile(this.currentLogPath, 'Entry ');
-    errors.push(...current.errors);
-
-    const archives = this.archiveFiles();
-    let older = archives.length - 1;
-    const nextOlder = (): { file: ChainFile; name: string } | null => {
-      while (older >= 0) {
-        const name = path.basename(archives[older]);
-        const file = readChainFile(archives[older], `Archive ${name} entry `);
-        older--;
-        if (file.lines.length > 0) return { file, name };
-      }
-      return null;
-    };
-
-    let file: ChainFile = current;
-    let where = 'The log';
-    let entryLabel = 'Entry ';
-    let isCurrent = true;
-    if (file.lines.length === 0) {
-      const newest = nextOlder();
-      if (!newest) {
-        return { valid: errors.length === 0, errors, entries: 0, lastSeq: 0, lastHash: GENESIS_HASH, verifiedFrom: null };
-      }
-      file = newest.file;
-      where = `Archive ${newest.name}`;
-      entryLabel = `${where} entry `;
-      isCurrent = false;
-      errors.push(...file.errors);
-    }
-
-    const last = file.lines[file.lines.length - 1];
-    const lastSeq = last.seq;
-    const lastHash = last.entry?.hash ?? GENESIS_HASH;
-    let verifiedFrom = file.lines[0].seq;
-
-    for (;;) {
-      const first = file.lines[0];
-      verifiedFrom = first.seq;
-      // A first line that is not an entry is already reported, and there is no link to follow from it.
-      if (!first.entry) break;
-      if (first.seq === 1) {
-        if (first.entry.previousHash !== GENESIS_HASH) {
-          errors.push(`${entryLabel}0: previousHash mismatch (expected ${GENESIS_HASH}, got ${first.entry.previousHash})`);
-        }
-        break;
-      }
-      const before = nextOlder();
-      if (!before) {
-        if (isCurrent) {
-          errors.push(`The log starts at sequence ${first.seq}, and the archive that holds sequence ${first.seq - 1} is missing`);
-        }
-        break;
-      }
-      errors.push(...before.file.errors);
-      const end = before.file.lines[before.file.lines.length - 1];
-      if (end.seq !== first.seq - 1) {
-        errors.push(`${where} starts at sequence ${first.seq}, but archive ${before.name} ends at sequence ${end.seq}`);
-        break;
-      }
-      if (end.entry && end.entry.hash !== first.entry.previousHash) {
-        errors.push(`${where} does not link to archive ${before.name}: previousHash mismatch at sequence ${first.seq} (expected ${end.entry.hash}, got ${first.entry.previousHash})`);
-        break;
-      }
-      file = before.file;
-      where = `Archive ${before.name}`;
-      entryLabel = `${where} entry `;
-      isCurrent = false;
-    }
-
-    return { valid: errors.length === 0, errors, entries: current.lines.length, lastSeq, lastHash, verifiedFrom };
+  /** The hash of the entry with this sequence in this chain, or null when the chain on disk does not hold it. */
+  async hashAt(chain: string, seq: number): Promise<string | null> {
+    const data = readChains(this.logDir).find((c) => c.id === chain);
+    return data?.lines.find((l) => l.seq === seq)?.entry?.hash ?? null;
   }
 
-  /**
-   * The hash of the entry with this sequence number in the retained files, or
-   * `null` when no retained file holds it. Read from disk, newest file first.
-   */
-  async hashAt(seq: number): Promise<string | null> {
-    for (const file of [this.currentLogPath, ...this.archiveFiles().reverse()]) {
-      const { lines } = readChainFile(file, '');
-      const line = lines.find((l) => l.seq === seq);
-      if (line) return line.entry?.hash ?? null;
-    }
-    return null;
-  }
-
+  /** Entries of every chain, in the order of their times; entries of one chain keep their order. */
   async getEntries(options?: {
     limit?: number;
     offset?: number;
     type?: AuditEntry['type'];
     sessionId?: string;
   }): Promise<AuditEntry[]> {
-    // Read in one step. Between a check that the file exists and the read, a
-    // writer in another process can rotate it away; a log that is not there
-    // at this moment has no entries to list.
-    let content: string;
-    try {
-      content = fs.readFileSync(this.currentLogPath, 'utf-8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw err;
-    }
-    // Only whole lines. A writer in another process may be in the middle of an
-    // append, and the part of a line it has written so far is not an entry yet.
-    const whole = content.slice(0, content.lastIndexOf('\n') + 1);
-    const lines = whole.split('\n').filter(line => line.trim().length > 0);
-
-    // Listing shows what can be read; a line that is not an entry is for
-    // `verifyChain()` to report, not a reason to show nothing.
-    let entries: AuditEntry[] = [];
-    for (const line of lines) {
-      try {
-        entries.push(JSON.parse(line) as AuditEntry);
-      } catch {
-        // skipped
+    const timed: Array<{ entry: AuditEntry; at: number; chain: number; n: number }> = [];
+    for (const [chain, data] of readChains(this.logDir).entries()) {
+      let at = 0;
+      for (const [n, line] of data.lines.entries()) {
+        if (!line.entry) continue;
+        // Never before the entry it follows in its own chain, whatever the clock did.
+        at = Math.max(at, new Date(line.entry.timestamp).getTime() || 0);
+        timed.push({ entry: line.entry, at, chain, n });
       }
     }
-
-    // Apply filters
-    if (options?.type) {
-      entries = entries.filter(e => e.type === options.type);
-    }
-    if (options?.sessionId) {
-      entries = entries.filter(e => e.sessionId === options.sessionId);
-    }
-
-    // Apply pagination
+    timed.sort((a, b) => a.at - b.at || a.chain - b.chain || a.n - b.n);
+    let entries = timed.map((t) => t.entry);
+    if (options?.type) entries = entries.filter((e) => e.type === options.type);
+    if (options?.sessionId) entries = entries.filter((e) => e.sessionId === options.sessionId);
     const offset = options?.offset ?? 0;
     const limit = options?.limit ?? entries.length;
-
     return entries.slice(offset, offset + limit);
   }
 
@@ -954,84 +951,38 @@ export class AuditLogger {
     return entries.slice(-count);
   }
 
+  /** Entries this logger wrote, and the hash of the last. */
   getStats(): { entryCount: number; lastHash: string } {
-    return {
-      entryCount: this.entryCount,
-      lastHash: this.lastHash
-    };
+    return { entryCount: this.entryCount, lastHash: this.lastHash };
   }
 
-  /**
-   * Where the log ends: the sequence and hash of the newest entry this logger
-   * has written or found. Sequence 0 and the genesis hash when there is none.
-   */
-  getPosition(): { lastSeq: number; lastHash: string } {
-    return { lastSeq: this.lastSeq, lastHash: this.lastHash };
+  /** Where this logger stands: the chain it writes and that chain's last entry. `chain` is null before its first entry. */
+  getPosition(): { chain: string | null; lastSeq: number; lastHash: string } {
+    return { chain: this.chainId, lastSeq: this.lastSeq, lastHash: this.lastHash };
   }
 
-  /**
-   * The lowest sequence that is supposed to be on disk: 1 for a log this
-   * logger found whole, the first sequence present for one that already began
-   * later, and the first sequence of the oldest archive kept after this
-   * logger pruned. It never goes down.
-   */
-  getRetainedFrom(): number {
-    return this.retainedFrom;
+  /** The chains this logger began, oldest first. */
+  ownChains(): string[] {
+    return [...this.started];
   }
 
-  /** Call `listener` after each entry is written. One listener; `null` removes it. */
+  /** Called after each entry this logger writes. */
   onEntryWritten(listener: (() => void) | null): void {
     this.entryListener = listener;
   }
 
-  /** Call `listener` after pruning moved the beginning of the log. One listener; `null` removes it. */
+  /**
+   * Hand the deletion of old chains to `gate`: it is told which chains are
+   * to go, and deletes them with `removeChains()` once whatever vouches for
+   * the log says it begins later.
+   */
+  gatePruning(gate: ((chains: string[]) => void) | null): void {
+    this.pruneGate = gate;
+  }
+
+  /** Called after chains were deleted. */
   onPruned(listener: (() => void) | null): void {
     this.pruneListener = listener;
-  }
-
-  /** Move the current file into `archive/`, under the lock every write takes. */
-  async rotateLog(): Promise<string> {
-    if (this.readOnly) {
-      throw new Error('This audit log was opened for reading only; it is not rotated through this logger');
-    }
-    if (!fs.existsSync(this.currentLogPath)) {
-      throw new Error('No log file to rotate');
-    }
-    return this.locked(() => {
-      this.catchUp();
-      return this.rotateUnlocked();
-    });
-  }
-
-  private rotateUnlocked(): string {
-    const archiveDir = path.join(this.logDir, 'archive');
-    fs.mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
-    // Archive names sort in rotation order, and that order is what links the
-    // files. Two rotations in one millisecond must not share a name, and a
-    // new archive must sort after every existing one.
-    const nameAt = (time: number) => `audit-${new Date(time).toISOString().replace(/[:.]/g, '-')}.jsonl`;
-    const newest = this.archiveFiles().pop();
-    const newestName = newest === undefined ? '' : path.basename(newest);
-    let name = nameAt(Date.now());
-    if (name <= newestName) {
-      // Same millisecond, or a clock that went back: one millisecond after
-      // the newest archive's own time. A name with no time in it gets a suffix.
-      const m = /^audit-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.jsonl$/.exec(newestName);
-      name = m
-        ? nameAt(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]) + 1)
-        : `${newestName.slice(0, -'.jsonl'.length)}_1.jsonl`;
-    }
-    const archivePath = path.join(archiveDir, name);
-
-    fs.renameSync(this.currentLogPath, archivePath);
-
-    // The new file starts empty. The sequence and the last hash carry over,
-    // so its first entry links to the last entry of the archive. The archive
-    // is the same file under a new name, so `endOfKnown` still points into it.
-    this.entryCount = 0;
-    this.seen = this.currentMark();
-
-    return archivePath;
   }
 }
 

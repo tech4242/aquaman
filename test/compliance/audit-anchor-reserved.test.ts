@@ -55,7 +55,7 @@ import { MockUpstream, createMockUpstream } from '../helpers/mock-upstream.js';
 import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js';
 
 const LOOPBACK_TOKEN = 'aqm_lb_reserved_test_token_0123456789abcdef';
-const ANCHOR = JSON.stringify({ v: 1, seq: 41, hash: 'c0ffee'.repeat(10) + 'abcd', at: '2026-11-18T10:00:00.000Z' });
+const ANCHOR = JSON.stringify({ v: 2, chains: { '2026-11-18T09-00-00-000Z-0badf00d': { seq: 41, hash: 'c0ffee'.repeat(10) + 'abcd' } }, at: '2026-11-18T10:00:00.000Z' });
 const ANCHOR_HASH = 'c0ffee'.repeat(10) + 'abcd';
 
 /** Every spelling that is reserved, and that the service-name grammar lets through. */

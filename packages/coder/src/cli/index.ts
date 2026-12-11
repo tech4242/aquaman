@@ -367,7 +367,12 @@ program
         src.setEncoding('utf-8');
         src.on('data', (chunk: string) => {
           const out = redactor.push(chunk);
-          if (out) dst.write(out);
+          // A reader slower than the command: the command waits, so nothing
+          // piles up here and nothing is lost when this process exits.
+          if (out && !dst.write(out)) {
+            src.pause();
+            dst.once('drain', () => src.resume());
+          }
         });
         src.on('end', () => {
           const out = redactor.end();
@@ -381,13 +386,37 @@ program
     // Whoever started this process stops it with a signal (an agent host
     // ending a server it launched), and the command is what they meant to
     // stop: without this it would be left running with the credentials.
+    // A reader that stopped reading must not keep this process alive past the
+    // signal: output still waiting for it is given two seconds once the
+    // command is gone, and a signal that finds the command gone ends at once.
+    let stopping = false;
+    let gone = false;
+    const statusOf = (code: number | null, signal: NodeJS.Signals | null) =>
+      code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 0);
     for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
-      process.on(signal, () => { child.kill(signal); });
+      process.on(signal, () => {
+        if (gone || stopping) process.exit(128 + os.constants.signals[signal]);
+        stopping = true;
+        child.kill(signal);
+      });
     }
+    child.on('exit', (code, signal) => {
+      gone = true;
+      if (stopping) setTimeout(() => process.exit(statusOf(code, signal)), 2000);
+    });
 
     // `close` fires after the child's output streams have ended, so the held
     // back tail is written before this process exits.
-    child.on('close', (code, signal) => process.exit(code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 0)));
+    child.on('close', (code, signal) => {
+      const status = statusOf(code, signal);
+      // What was written is on its way to the reader, not yet with it: exit once both streams took it.
+      let open = 2;
+      const done = () => { if (--open === 0) process.exit(status); };
+      for (const stream of [process.stdout, process.stderr]) {
+        stream.on('error', done);
+        stream.write('', done);
+      }
+    });
     child.on('error', (err) => {
       console.error(`Failed to spawn "${cmd}": ${err.message}`);
       process.exit(1);

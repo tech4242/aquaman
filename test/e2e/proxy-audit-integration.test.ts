@@ -17,6 +17,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js';
+import { auditEntriesOf, chainFilesOf } from '../helpers/audit-log.js';
 
 describe('Proxy + Audit Log Integration', () => {
   let proxy: CredentialProxy;
@@ -45,8 +46,7 @@ describe('Proxy + Audit Log Integration', () => {
     // Set up audit logger
     auditLogger = createAuditLogger({
       logDir: auditDir,
-      enabled: true,
-      walEnabled: true
+      enabled: true
     });
     await auditLogger.initialize();
 
@@ -98,12 +98,9 @@ describe('Proxy + Audit Log Integration', () => {
     // Give async audit write a moment
     await new Promise(r => setTimeout(r, 100));
 
-    // Read audit log
-    const logPath = path.join(auditDir, 'current.jsonl');
-    expect(fs.existsSync(logPath)).toBe(true);
-
-    const content = fs.readFileSync(logPath, 'utf-8');
-    const entries = content.trim().split('\n').filter(l => l).map(l => JSON.parse(l));
+    // Read audit log: the proxy's process wrote one chain
+    expect(chainFilesOf(auditDir)).toHaveLength(1);
+    const entries = auditEntriesOf(auditDir);
 
     const credentialEntries = entries.filter((e: any) => e.type === 'credential_access');
     expect(credentialEntries.length).toBeGreaterThanOrEqual(1);
@@ -128,6 +125,14 @@ describe('Proxy + Audit Log Integration', () => {
     const result = await auditLogger.verifyIntegrity();
     expect(result.valid).toBe(true);
     expect(result.errors).toHaveLength(0);
+
+    // The same from a reader that only has the directory, as `aquaman audit verify` does.
+    const read = await createAuditLogger({ logDir: auditDir, enabled: true, readOnly: true }).verifyChain();
+    expect(read.valid).toBe(true);
+    expect(read.chains).toHaveLength(1);
+    expect(read.entries).toBe(auditEntriesOf(auditDir).length);
+    expect(read.entries).toBeGreaterThanOrEqual(3);
+    expect(auditEntriesOf(auditDir).map((e: any) => e.seq)).toEqual(Array.from({ length: read.entries }, (_, i) => i + 1));
   });
 
   it('should not create audit entry for unauthenticated requests', async () => {
@@ -142,15 +147,10 @@ describe('Proxy + Audit Log Integration', () => {
 
     await new Promise(r => setTimeout(r, 100));
 
-    const logPath = path.join(auditDir, 'current.jsonl');
-    if (fs.existsSync(logPath)) {
-      const content = fs.readFileSync(logPath, 'utf-8').trim();
-      if (content) {
-        const entries = content.split('\n').map(l => JSON.parse(l));
-        const credentialEntries = entries.filter((e: any) => e.type === 'credential_access');
-        expect(credentialEntries).toHaveLength(0);
-      }
-    }
+    const credentialEntries = auditEntriesOf(auditDir).filter((e: any) => e.type === 'credential_access');
+    expect(credentialEntries).toHaveLength(0);
+    // Nothing was written, so no chain was begun.
+    expect(chainFilesOf(auditDir)).toEqual([]);
   });
 
   it('should verify upstream received the injected credential', async () => {

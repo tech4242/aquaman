@@ -130,6 +130,9 @@ describe('policyMethods', () => {
       ['?%5Fmethod=DELETE', ['POST', 'DELETE']],
       ['?_method=%44ELETE', ['POST', 'DELETE']],
       ['?_METHOD=PUT', ['POST', 'PUT']],
+      ['?[_method]=DELETE', ['POST', 'DELETE']],
+      ['?%5B_method%5D=DELETE', ['POST', 'DELETE']],
+      ['?_method]=DELETE', ['POST', 'DELETE']],
       ['?_method=GET&_method=DELETE', ['POST', 'GET', 'DELETE']],
       ['?_method=PUT+PATCH', ['POST', 'PUT', 'PATCH']],
       // Not the parameter, no value, or nothing at all.
@@ -173,5 +176,17 @@ describe('policyPathOverrides', () => {
       .toEqual({ ok: false, reason: 'x-original-url header: path contains a dot segment' });
     expect(policyPathOverrides({ 'x-rewrite-url': 'v1/admin' }))
       .toEqual({ ok: false, reason: 'x-rewrite-url header: request target must start with /' });
+  });
+});
+
+describe('what a request names besides its own method and path, with nothing withheld', () => {
+  it('requestOverrides and withBodyOverrides keep every name when no check is given', async () => {
+    const { requestOverrides, withBodyOverrides } = await import('../../packages/proxy/src/request-target.js');
+    const also = requestOverrides('POST', { 'x-http-method-override': 'DELETE' }, '?_method=PUT');
+    expect(also?.methods).toEqual(expect.arrayContaining(['DELETE', 'PUT']));
+    expect(requestOverrides('GET', {})).toBeUndefined();
+    const withBody = withBodyOverrides(also, 'POST', { methods: ['PATCH'], unread: false });
+    expect(withBody?.methods).toEqual(expect.arrayContaining(['DELETE', 'PUT', 'PATCH']));
+    expect(withBodyOverrides(undefined, 'POST', { methods: [], unread: true })).toEqual({ unread: true });
   });
 });

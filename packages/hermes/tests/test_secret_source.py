@@ -183,8 +183,48 @@ def test_fetch_skips_invalid_refs_and_names(hermes_base, monkeypatch):
     }), Path("/tmp"))
     assert result.ok
     assert set(result.secrets) == {"GOOD"}
-    assert any("invalid ref" in w for w in result.warnings)
+    assert any("BAD_REF: not an aquaman://service/key reference" in w for w in result.warnings)
     assert any("invalid env var name" in w for w in result.warnings)
+
+
+def test_a_value_pasted_where_a_reference_or_a_name_belongs_is_not_echoed(hermes_base, monkeypatch):
+    # Hermes writes these warnings to its startup log.
+    pasted = "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyzAB"
+    monkeypatch.setenv("AQUAMAN_LOOPBACK_TOKEN", TOKEN)
+    _stub_broker(monkeypatch, values={"github/token": "ghp_real"})
+    result = plugin.build_secret_source().fetch(_cfg({
+        "GITHUB_TOKEN": pasted,
+        pasted + "=x y": "aquaman://github/token",
+    }), Path("/tmp"))
+    assert result.secrets == {}
+    assert len(result.warnings) == 2
+    assert all(pasted not in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("ending", ["\r", "\n", " ", "\t", "\x00"])
+def test_a_token_with_a_control_character_is_refused_unsent_and_not_quoted(hermes_base, monkeypatch, ending):
+    # The HTTP library's own error for such a header quotes the value as bytes,
+    # which the scrubbing of the raw token does not match.
+    env = {"AQUAMAN_LOOPBACK_TOKEN": TOKEN + ending}
+    calls = _stub_broker(monkeypatch, values={"github/token": "ghp_real"})
+    source = plugin.build_secret_source()
+    result = source._fetch(_cfg({"GITHUB_TOKEN": "aquaman://github/token"}), env)
+    assert not result.ok
+    assert "holds a space or a control character" in result.error
+    assert TOKEN not in result.error
+    assert calls == []
+
+
+def test_an_unexpected_error_is_named_by_kind_and_its_text_is_not_surfaced(hermes_base, monkeypatch):
+    monkeypatch.setenv("AQUAMAN_LOOPBACK_TOKEN", TOKEN)
+    source = plugin.build_secret_source()
+
+    def boom(cfg, env=None):
+        raise ValueError(f"Invalid header value b'{TOKEN}\\r'")
+
+    monkeypatch.setattr(source, "_fetch", boom)
+    result = source.fetch(_cfg({"GITHUB_TOKEN": "aquaman://github/token"}), Path("/tmp"))
+    assert result.error == "aquaman source internal error: ValueError"
 
 
 def test_fetch_missing_credential_is_per_ref_warning(hermes_base, monkeypatch):
@@ -411,7 +451,8 @@ def test_per_fetch_env_token_is_scrubbed_from_errors(hermes_base_env_view, monke
         hermes_base_env_view.reset_source_environment(token)
     assert not result.ok
     assert TOKEN not in result.error
-    assert "[REDACTED:loopback-token]" in result.error
+    # An unexpected error is named by its kind; its text, which held the token here, is not surfaced.
+    assert result.error == "aquaman source internal error: RuntimeError"
 
 
 def test_protected_env_vars_uses_per_fetch_env(hermes_base_env_view):

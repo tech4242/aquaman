@@ -17,7 +17,7 @@ import {
 } from '../helpers/cov-cli-hosts.js';
 import { freePort } from './cov-cli-core-helpers.js';
 import { udsFetch } from '../helpers/uds-proxy.js';
-import { FAKE_BW_SCRIPT, fakeSession } from '../helpers/fake-bw.js';
+import { BW_FAKE_SCRIPT, fakeSession } from '../helpers/fake-bw.js';
 
 const T = 180_000;
 const MASTER = 'correct horse battery staple';
@@ -42,12 +42,12 @@ describe('aquaman unlock (e2e, fake bw)', () => {
     fs.mkdirSync(bwDir);
     fs.writeFileSync(path.join(bwDir, 'loggedin'), '');
     fs.writeFileSync(path.join(bwDir, 'calls'), '');
-    sb.fakeBin('bw', FAKE_BW_SCRIPT);
+    sb.fakeBin('bw', BW_FAKE_SCRIPT);
     Object.assign(sb.env, {
-      FAKE_BW_DIR: bwDir,
-      FAKE_BW_MASTER: MASTER,
-      FAKE_BW_NEW_SESSION: SESSION,
-      FAKE_BW_ITEM_VALUE: VALUE,
+      BW_FAKE_DIR: bwDir,
+      BW_FAKE_MASTER: MASTER,
+      BW_FAKE_NEW_SESSION: SESSION,
+      BW_FAKE_ITEM_VALUE: VALUE,
     });
     delete sb.env['AQUAMAN_ENCRYPTION_PASSWORD'];
     port = await freePort();
@@ -235,7 +235,7 @@ describe('aquaman unlock (e2e, fake bw)', () => {
     expect(stale.stderr).toContain('aquaman unlock');
     expect(await health()).toMatchObject({ vault: 'locked' });
 
-    const reopened = await unlockOnTty(MASTER, { FAKE_BW_NEW_SESSION: SECOND });
+    const reopened = await unlockOnTty(MASTER, { BW_FAKE_NEW_SESSION: SECOND });
     expect(reopened.code, reopened.output).toBe(0);
     expect(reopened.output).not.toContain(SECOND);
     expect((await get()).stdout).toBe(VALUE);

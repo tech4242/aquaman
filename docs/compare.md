@@ -14,7 +14,7 @@ aquaman does either, or supplies the value to a host that injects it, depending 
 | aquaman path | Mechanism |
 |---|---|
 | OpenClaw model calls and Telegram, Hermes model calls, any client you point at the proxy (`/<service>/...`) | At egress. Request policies apply here |
-| NVIDIA OpenShell driver, Docker Sandboxes credential helper | aquaman supplies the value to the host; the host injects at egress |
+| OpenShell driver, Docker Sandboxes credential helper | aquaman supplies the value to the host; the host injects at egress |
 | Claude Code and Codex (`aquaman-coder`), default | Into the environment of each command, with output redaction. Request policies do not apply |
 | Claude Code and Codex, a binding made with `--via-proxy` | At egress: the app holds a local token and the proxy's URL. Request policies apply. Needs an app that takes a base URL ([guide](app-through-proxy.md)) |
 
@@ -33,9 +33,9 @@ So for a coding agent building an ordinary app that reads `GITHUB_TOKEN` from it
 | Claude Code sandbox credentials (built in) | At egress in `mask` mode, which needs the sandbox and the experimental `network.tlsTerminate` setting | Environment variables and files on the machine | No | None documented |
 | Codex credential masking (built in) | At egress. Under development and off by default | Environment variables and files on the machine | No | Not examined |
 | Docker Sandboxes (built in) | At egress, for agents running inside a sandbox | OS keychain, or a command you configure | Docker sign-in | Not examined |
-| NVIDIA OpenShell (built in) | At egress, for agents running inside a sandbox | Its own store or an external driver | No | Event log (OCSF); no per-credential record documented |
-| Infisical Agent Vault | At egress, through its proxy | Infisical (the platform product, in preview). The standalone open-source repository's README now points new users to the platform product | Infisical | Not examined |
-| OneCLI | At egress, through its gateway | Its own store, Bitwarden or 1Password | Not examined | Not examined |
+| OpenShell (built in) | At egress, for agents running inside a sandbox | Its own store or an external driver | No | Event log (OCSF); changes to credentials are recorded, no record of each use documented |
+| Infisical Agent Vault | At egress, through its proxy | Infisical (the platform product, in preview). The standalone open-source repository's README says to use the platform product instead | Infisical | Session logs of every request its proxy handles, stored in an S3 bucket you provide; no integrity protection described |
+| OneCLI | At egress, through its gateway | Its own store, Bitwarden or 1Password | A OneCLI Cloud account, or an account on an instance you host | Not examined |
 
 "Not examined" means we did not verify it, not that the feature is missing.
 
@@ -44,7 +44,7 @@ So for a coding agent building an ordinary app that reads `GITHUB_TOKEN` from it
 - Your secrets already live in a password manager or vault and you do not want a second copy or a new account. A reference can point at the item you already have, and you approve that in a dialog.
 - You want the agent to set things up and ask for credentials itself, without ever handling one: `aquaman init --agent` and `aquaman request` are built for that, with no prompts, JSON output, and a native dialog where a person supplies each value. (fnox has a comparable request flow through its MCP server, off by default, where the person enters the value on a local web page.)
 - You use more than one agent host (say Claude Code, OpenClaw and an OpenShell sandbox) and want one place that holds the keys and one record of their use.
-- You want evidence: every use is written to a log (unless you switch the log off) whose entries are numbered and chained by SHA-256, and the log's last position is kept in your vault, so an altered or inserted entry and a truncated or replaced log are detectable (`aquaman audit verify`). The limits are under "What aquaman does not do".
+- You want evidence: every use is written to a log (unless you switch the log off) that names who asked and, for a forwarded request, the method and path, and whose entries are numbered and chained by SHA-256, and the log's last position is kept in your vault, so an altered or inserted entry, a log cut short before its anchored entry and a replaced log are detectable (`aquaman audit verify`).
 - You route OpenClaw, Hermes or your own client through the proxy and want to limit what a key can do there, per endpoint (`aquaman policy`).
 
 ## Choose something else when
@@ -56,30 +56,27 @@ So for a coding agent building an ordinary app that reads `GITHUB_TOKEN` from it
 - **You only use Docker Sandboxes and the OS keychain is enough.** It does the injection itself; aquaman only adds other vaults and a log entry per read.
 - **Your team already runs Doppler or Infisical.** Secrets shared across a team, CI and production belong there. aquaman is a local tool for one person's machine and has no team sync.
 - **You need per-user OAuth consent to SaaS APIs across an organisation.** That is an identity-provider problem.
-- **You need a process-level boundary between the agent and everything else running as you.** aquaman does not provide one: see the limits below.
+- **You need a sandbox around the agent.** aquaman is not one.
 - **You want the most widely used option.** aquaman is not that; what it is and how to check it are in the next section.
 
 ## What to know before trusting it
 
 What you can check yourself:
 
-- **It was one of the first tools to inject credentials at egress for AI agents.** The first release, on 6 February 2026, was the proxy and the OpenClaw plugin. By the public history of the other projects on this page, nono's proxy gained credential injection on 23 February 2026, the OpenShell repository was created on 24 February, OneCLI's on 8 March and Infisical Agent Vault's on 27 March. Claude Code followed in 0.12.0, Hermes in 0.13.0, Codex in 0.16.0 and NVIDIA OpenShell in 0.17.0. There were 42 releases up to 0.21.2, each on npm with its date (`npm view aquaman-proxy time`) and described in the [changelog](changelog.md).
+- **It was one of the first tools to inject credentials at egress for AI agents.** The first release, on 6 February 2026, was the proxy and the OpenClaw plugin. By the public history of the other projects on this page, nono released a proxy with credential injection on 27 February 2026 (v0.6.0), the OpenShell repository was created on 24 February, OneCLI's on 8 March and Infisical Agent Vault's on 27 March. Claude Code followed in 0.12.0, Hermes in 0.13.0, Codex in 0.16.0 and OpenShell in 0.17.0. There were 45 releases up to 0.22.2, each on npm with its date (`npm view aquaman-proxy time`) and described in the [changelog](changelog.md).
 - **Releases are verifiable.** npm packages are published from GitHub Actions with provenance, shown on each version's npm page; `npm audit signatures` checks it in a project that installs them. No install scripts.
 - **It is local and inspectable.** No account, no telemetry, no hosted service, and no listener that another machine can reach. Config and logs are plain files under `~/.aquaman`.
 - **The tests are in the repository, and CI holds a coverage floor.** More than 3,200 tests (`npx vitest list` counts them). Line coverage is measured over everything that ships, including both command-line tools and the processes the tests start, and CI fails below 95% overall and for each package. Five files have higher floors: the request-target parser 100%, the broker scope, the request policy and the credential dialog 98%, the daemon 97% (`scripts/coverage-floors.json`).
-- **The security tests attack each control, and the limits are pinned.** The tests under `test/compliance/` are written one table row per attack: respelling a request to get past a deny rule, sending raw bytes at the request parser, tampering with the audit log, comparing each dialog's wording with what a caller can then obtain. An attack the code does not stop stays in the table as a row that is expected to fail and says so in its name (`grep -rn "it.fails" test/compliance` lists them), and the [mapping pages](compliance/nist-800-53.md) state the same limits. The day one is fixed, its row fails and has to be updated.
-- **What a review found is in the changelog.** Before 0.18.2 the code was assessed against OWASP ASVS 5.0, the OWASP Top 10 lists for agentic and LLM applications, the OWASP API Security Top 10, NIST SP 800-53, NIST SSDF and BSI TR-02102-1. The findings were fixed in that release, each with a test that fails without the fix, and are listed with what to check on your own machine: [0.18.2](changelog.md#0182). That was the project's own work, not an outside audit.
+- **The security tests attack each control.** The tests under `test/compliance/` are written one table row per attack: respelling a request to get past a deny rule, sending raw bytes at the request parser, tampering with the audit log, comparing each dialog's wording with what a caller can then obtain. The controls are mapped to the standards they are tested against in the [mapping pages](compliance/nist-800-53.md).
+- **What a review found is in the changelog.** Before 0.18.2 the project assessed the code against OWASP ASVS 5.0, the OWASP Top 10 lists for agentic and LLM applications, the OWASP API Security Top 10, NIST SP 800-53, NIST SSDF and BSI TR-02102-1. The findings were fixed in that release, each with a test that fails without the fix, and are listed with what to check on your own machine: [0.18.2](changelog.md#0182).
 - **It has a public OpenSSF Scorecard.** Scorecard is the Open Source Security Foundation's automated check of how a repository is kept: pinned dependencies, workflow permissions, static analysis, open vulnerabilities, branch protection and more. aquaman's result is recomputed on every change to `main` and published at [scorecard.dev](https://scorecard.dev/viewer/?uri=github.com/tech4242/aquaman). The project also holds the OpenSSF [Best Practices badge](https://www.bestpractices.dev/projects/17039) at the passing level, a public self-assessment against 67 criteria with each answer shown. Run by us with Scorecard 5.7.0 on 2026-11-23, aquaman scored 7.4 out of 10, the highest of the five dedicated tools on this page whose source is on GitHub, and it was the only one of them with a published result.
-- **Security issues are published by the project.** Its own adversarial testing of the request path found one high-severity issue, [GHSA-9qh6-wffq-9m9v](https://github.com/tech4242/aquaman/security/advisories/GHSA-9qh6-wffq-9m9v): until 0.17.2 a crafted request path could make the proxy send a stored credential to another host. It was fixed in 0.17.2 and published as an advisory; no use of it has been reported. The request path now has a conformance suite that sends raw bytes at a real proxy (`test/compliance/request-target-integrity.test.ts`). Use 0.17.2 or later.
-
-It is maintained by one person, and the reviews described above are the project's own: there has been no third-party audit.
+- **Security issues are published by the project.** Reports are handled privately and published as [advisories](https://github.com/tech4242/aquaman/security/advisories) with the fix. The request path has a conformance suite that sends raw bytes at a real proxy (`test/compliance/request-target-integrity.test.ts`). Stay on the latest release.
 
 ## What aquaman does not do
 
-- It is not a sandbox. It keeps credentials away from the agent; it does not confine what the agent runs.
-- Any process running as your user can send requests through the proxy, within your policy, and can fetch references you declared. The audit log records it.
-- The audit log is anchored in your vault at most once a minute (every 15 minutes with 1Password, Bitwarden or Keeper), not per entry. `aquaman audit verify` detects an entry altered, inserted or deleted inside the log, and a log cut short, emptied, deleted or rebuilt; it does not detect the removal of entries written since the last anchor, or a change made by software that can also write to the vault.
-- On the coding-agent path the wrapped command receives the real value for its lifetime. Output redaction catches accidental exposure, not a command that deliberately transforms the value.
+- It is not a sandbox. It keeps credentials away from the agent and from apps routed through it; it does not confine what the agent runs. Software running as your user on the machine is outside what it protects against.
+- The audit log records each use and which kind of caller it was. It is anchored in your vault at most once a minute (every 15 minutes with 1Password, Bitwarden or Keeper), not per entry. `aquaman audit verify` detects an entry altered, inserted or deleted inside the log, and a log cut short before its anchored entry, emptied, deleted or rebuilt.
+- On the coding-agent path the wrapped command receives the real value for its lifetime, so that path is not isolation from the command. Its output is redacted before the agent sees it.
 - The proxy only sees traffic from clients that can be pointed at it, for services it has a definition for (27 are built in; others are added in `services.yaml`).
 - No Windows support outside WSL2. No team sharing, and it does not run in CI or production. An app that reads its keys from the environment needs nothing from aquaman there: the same variable names are filled from that platform's secrets.
 

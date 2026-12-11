@@ -22,8 +22,8 @@ const FAKE_KEEPER = path.resolve('test/helpers/fake-keeper.mjs');
 
 const FAKE_BW = [
   'case "$1" in',
-  '  status) echo "{\\"status\\":\\"$FAKE_BW_STATUS\\"}" ;;',
-  '  sync) exit "${FAKE_BW_SYNC_EXIT:-0}" ;;',
+  '  status) echo "{\\"status\\":\\"$BW_FAKE_STATUS\\"}" ;;',
+  '  sync) exit "${BW_FAKE_SYNC_EXIT:-0}" ;;',
   '  *) exit 1 ;;',
   'esac',
 ].join('\n');
@@ -149,7 +149,7 @@ describe('aquaman openclaw setup (cli-hosts coverage)', () => {
 
     it('bitwarden: refuses when logged out', async () => {
       sb.fakeBin('bw', FAKE_BW);
-      const r = await setup(['--backend', 'bitwarden'], { env: { FAKE_BW_STATUS: 'unauthenticated' } });
+      const r = await setup(['--backend', 'bitwarden'], { env: { BW_FAKE_STATUS: 'unauthenticated' } });
       expectRefused(r);
       expect(r.stderr).toContain('Bitwarden CLI is installed but not logged in.');
       expect(r.stderr).toContain('Run: bw login');
@@ -157,7 +157,7 @@ describe('aquaman openclaw setup (cli-hosts coverage)', () => {
 
     it('bitwarden: refuses a locked vault without BW_SESSION', async () => {
       sb.fakeBin('bw', FAKE_BW);
-      const r = await setup(['--backend', 'bitwarden'], { env: { FAKE_BW_STATUS: 'locked' } });
+      const r = await setup(['--backend', 'bitwarden'], { env: { BW_FAKE_STATUS: 'locked' } });
       expectRefused(r);
       expect(r.stderr).toContain('Bitwarden vault is locked.');
       expect(r.stderr).toContain('Run: export BW_SESSION=$(bw unlock --raw)');
@@ -166,7 +166,7 @@ describe('aquaman openclaw setup (cli-hosts coverage)', () => {
     it('bitwarden: refuses a locked vault whose BW_SESSION does not work', async () => {
       sb.fakeBin('bw', FAKE_BW);
       const r = await setup(['--backend', 'bitwarden'], {
-        env: { FAKE_BW_STATUS: 'locked', BW_SESSION: 'stale-session', FAKE_BW_SYNC_EXIT: '1' },
+        env: { BW_FAKE_STATUS: 'locked', BW_SESSION: 'stale-session', BW_FAKE_SYNC_EXIT: '1' },
       });
       expectRefused(r);
       expect(r.stderr).toContain('BW_SESSION is invalid or expired.');
@@ -201,8 +201,8 @@ describe('aquaman openclaw setup (cli-hosts coverage)', () => {
         env: {
           AQUAMAN_KEEPER_FOLDER_UID: FOLDER,
           AQUAMAN_KEEPER_CONFIG: keeperConfig,
-          FAKE_KEEPER_STATE: state,
-          FAKE_KEEPER_ARGV_LOG: argvLog,
+          KEEPER_FAKE_STATE: state,
+          KEEPER_FAKE_ARGV_LOG: argvLog,
           ANTHROPIC_API_KEY: 'sk-ant-keeper-value',
         },
       });

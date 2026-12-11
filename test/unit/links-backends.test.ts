@@ -219,10 +219,10 @@ describe('KeeperStore.readLinked (Keeper Commander stand-in)', () => {
       },
     }));
     fs.chmodSync(FAKE, 0o755);
-    saved = { FAKE_KEEPER_STATE: process.env['FAKE_KEEPER_STATE'], FAKE_KEEPER_ARGV_LOG: process.env['FAKE_KEEPER_ARGV_LOG'], FAKE_KEEPER_LOGGED_OUT: process.env['FAKE_KEEPER_LOGGED_OUT'] };
-    process.env['FAKE_KEEPER_STATE'] = state;
-    process.env['FAKE_KEEPER_ARGV_LOG'] = argvLog;
-    delete process.env['FAKE_KEEPER_LOGGED_OUT'];
+    saved = { KEEPER_FAKE_STATE: process.env['KEEPER_FAKE_STATE'], KEEPER_FAKE_ARGV_LOG: process.env['KEEPER_FAKE_ARGV_LOG'], KEEPER_FAKE_LOGGED_OUT: process.env['KEEPER_FAKE_LOGGED_OUT'] };
+    process.env['KEEPER_FAKE_STATE'] = state;
+    process.env['KEEPER_FAKE_ARGV_LOG'] = argvLog;
+    delete process.env['KEEPER_FAKE_LOGGED_OUT'];
   });
   afterEach(() => {
     for (const [k, v] of Object.entries(saved)) {
@@ -258,7 +258,7 @@ describe('KeeperStore.readLinked (Keeper Commander stand-in)', () => {
   it('a record that does not exist, or a lapsed login, is an error', async () => {
     await expect(store().readLinked(locator('keeper', 'keeper://noSuchRecord0000000000'))).rejects.toThrow(/keeper get failed/);
     await expect(store().readLinked(locator('keeper', 'keeper://noSuchRecord0000000000/login'))).rejects.toThrow(/keeper get failed/);
-    process.env['FAKE_KEEPER_LOGGED_OUT'] = '1';
+    process.env['KEEPER_FAKE_LOGGED_OUT'] = '1';
     await expect(store().readLinked(locator('keeper', `keeper://${RECORD}`))).rejects.toThrow(/session lapsed/);
   });
 

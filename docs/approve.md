@@ -29,9 +29,10 @@ When the agent asks for a key, a system dialog titled "aquaman" opens on your sc
 
 - The value goes from the dialog into your vault: the macOS Keychain by default on a Mac, or 1Password, Bitwarden, HashiCorp Vault, KeePassXC, Keeper, systemd-creds or an encrypted file.
 - The agent is told `stored` and gets the reference. If you cancel, it is told `declined` and is instructed not to ask again or work around it.
-- aquaman never asks for your login, Apple ID or password-manager password. A dialog that does is not this one.
+- On macOS aquaman never asks for your login, Apple ID or password-manager password. A dialog that does is not this one.
+- On Linux the approval is your account password, asked by your system's own prompt (polkit) after a one-time `sudo aquaman polkit install`: [Approvals on Linux](agent-setup.md#approvals-on-linux).
 
-**If the key is already in your vault.** You can give the agent the item's address instead of typing the key again, for example `op://Private/GitHub/token` for 1Password ([the form for each vault](agent-setup.md#an-item-that-is-already-in-the-vault)). The dialog then asks for approval and nothing is typed. It names the credential, shows the item address the agent sent on its own line, and has "Allow" and "Deny". Read that line: it is the item aquaman will read. If you choose "Allow":
+**If the key is already in your vault.** You can give the agent the item's address instead of typing the key again, for example `op://Private/GitHub/token` for 1Password ([the form for each vault](agent-setup.md#an-item-that-is-already-in-the-vault)). The dialog then asks for approval and no key is typed. It names the credential, shows the item address the agent sent on its own line, and has "Allow" and "Deny". Read that line: it is the item aquaman will read. If you choose "Allow":
 
 - aquaman reads that one field of that one item, now and each time the credential is used. It did not read it, or check that it exists, before you agreed.
 - aquaman does not change or delete the item, and does not copy the value into a second vault entry. It records the address in `~/.aquaman/config.yaml`, and your approval of it in one hidden item of its own in the vault (`aquaman_internal/link_approvals`). An address that is in the file without that approval is not read.
@@ -44,10 +45,10 @@ After that the agent runs commands that need the key as `aquaman-coder exec -- <
 ## What the agent can and cannot do afterwards
 
 - It can run commands in this project that use the key. Those commands hold the real value while they run, the same as with a `.env` file.
-- The value is not put in the conversation, the transcript or any file in your repository. aquaman hands it to this project's commands, so a command the agent writes can read it; where it would appear in a command's output, the agent sees a redaction marker.
+- The value is not put in the conversation, the transcript or any file in your repository. aquaman hands it to this project's commands; where it would appear in a command's output, the agent sees a redaction marker.
 - Every use is written to a log on your machine: `aquaman audit tail`.
 
-aquaman keeps the key out of the conversation. It is not a sandbox and does not separate programs running as you. The full statement of its limits is in [what aquaman does not do](compare.md#what-aquaman-does-not-do).
+aquaman keeps the key out of the conversation. It is not a sandbox and does not separate programs running as you: [what aquaman does not do](compare.md#what-aquaman-does-not-do).
 
 ## Two things the agent may ask for later
 

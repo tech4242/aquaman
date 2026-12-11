@@ -35,7 +35,7 @@ The Keeper backend needs aquaman 0.16.0 or later.
 
 ## Use the records you already have
 
-Point a reference at each record, and name the variable your tests read. Requires aquaman 0.19.0 or later.
+Point a reference at each record, and name the variable your tests read. Requires aquaman 1.0.0 or later.
 
 ```bash
 aquaman request aquaman://github/token      --env GITHUB_TOKEN      --from 'keeper://<record UID>/password'
@@ -44,7 +44,7 @@ aquaman request aquaman://stripe/secret_key --env STRIPE_SECRET_KEY --from 'keep
 aquaman-coder exec -- npm test
 ```
 
-- **Each `request` opens an approval dialog** that names the reference and the Keeper record. You allow it; nothing is typed. aquaman reads the record only after you agree.
+- **Each `request` opens an approval dialog** that names the reference and the Keeper record. You allow it; no key is typed. aquaman reads the record only after you agree.
 - **The locator is `keeper://<record UID>/<field>`.** A record is addressed by its UID, not its title. The field defaults to `password`.
 - **aquaman only reads a linked record.** It never changes or deletes it. `aquaman credentials unlink github/token` removes the link and leaves the record as it was.
 - **You or the agent can run these.** The agent gets the reference, never the value. It should use a locator only if you gave it one, because the dialog shows you exactly what it wrote.

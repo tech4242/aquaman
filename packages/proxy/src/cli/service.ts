@@ -5,6 +5,7 @@
  */
 
 import type { Command } from 'commander';
+import { configFileProblem } from '../core/utils/config.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -41,7 +42,20 @@ async function consentByDialog(helpers: ServiceCliHelpers, socketPath: string, t
   }
   const { status, json } = response;
   if (status !== 200) return { outcome: 'error', error: String(json.error), code: json.code, fix: json.fix };
-  if (json.status === 'approved') return { outcome: 'approved' };
+  if (json.status === 'approved') {
+    // The dialog named the daemon's own program, and the unit is written from that. An answer without it is not one of this version's daemon.
+    const unit = json.unit;
+    const isPath = (v: unknown): v is string => typeof v === 'string' && path.isAbsolute(v);
+    if (typeof unit !== 'object' || unit === null || !isPath(unit.node) || !isPath(unit.cli) || (unit.config_dir !== undefined && !isPath(unit.config_dir))) {
+      return {
+        outcome: 'error',
+        error: 'The daemon approved a login item without saying which program it showed in its dialog',
+        code: 'consent_without_unit',
+        fix: 'Restart the daemon so that it is this version (aquaman stop, then aquaman daemon), then run this command again',
+      };
+    }
+    return { outcome: 'approved', unit: { nodePath: unit.node, cliPath: unit.cli, ...(unit.config_dir === undefined ? {} : { configDirEnv: unit.config_dir }) } };
+  }
   if (json.status === 'declined') return { outcome: 'declined', reason: String(json.reason) };
   return { outcome: 'pending', reason: String(json.reason ?? 'no answer') };
 }
@@ -95,6 +109,7 @@ export function renderResult(result: Record<string, unknown>): string[] {
     lines.push('\nNothing was changed.');
   }
   if (result['warning']) lines.push(`Warning: ${result['warning']}`);
+  if (result['runs']) lines.push(String(result['runs']));
   if (result['note']) lines.push(String(result['note']));
   if (result['status'] === 'installed' || result['status'] === 'already_installed') {
     lines.push(`Log: ${result['log']}`, 'Remove it with: aquaman service uninstall');
@@ -118,6 +133,8 @@ export function renderStatus(r: any): string[] {
     `  Log:        ${r.log}`,
   ];
   if (r.env_not_passed) lines.push(`  Not carried into the service (set only in this shell's environment): ${r.env_not_passed.join(', ')}`);
+  // A daemon the service keeps starting and that keeps stopping: the usual cause is a config file it refuses.
+  if (r.config_problem) lines.push(`  The daemon does not start: ${r.config_problem}. Correct the file, or move it away to start from the defaults.`);
   for (const step of r.human_steps ?? []) lines.push(`  A person needs to: ${step}`);
   if (!r.unit.present) lines.push(`  \u2192 ${INSTALL_IN_TERMINAL}`);
   return lines;
@@ -178,7 +195,10 @@ Statuses and exit codes:
     .description('Whether the daemon starts at login, and whether the daemon on the socket is the service\'s')
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (opts: { json?: boolean }) => {
-      print(await serviceStatus(buildDeps(helpers, 'dialog', PROMPT_TIMEOUT_SECONDS)), Boolean(opts.json), renderStatus);
+      const outcome = await serviceStatus(buildDeps(helpers, 'dialog', PROMPT_TIMEOUT_SECONDS));
+      const problem = configFileProblem();
+      if (problem && outcome.result && typeof outcome.result === 'object') (outcome.result as Record<string, unknown>)['config_problem'] = problem;
+      print(outcome, Boolean(opts.json), renderStatus);
     });
 }
 

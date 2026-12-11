@@ -88,10 +88,10 @@ describe('AWS path: a copy source is checked as a read', () => {
     const DENY_READS: PolicyConfig = { aws: { defaultAction: 'allow', rules: [{ method: 'GET', path: '/protected-bucket/**', action: 'deny' }] } };
     const DENY_BUCKET: PolicyConfig = { aws: { defaultAction: 'allow', rules: [{ method: '*', path: '/protected-bucket/**', action: 'deny' }] } };
     const ALLOW_LIST: PolicyConfig = { aws: { defaultAction: 'deny', rules: [
-      { method: 'GET', path: '/public-bucket/**', action: 'allow' },
-      { method: 'PUT', path: '/scratch-bucket/**', action: 'allow' },
-      { method: 'GET', path: '/scratch-bucket/**', action: 'allow' },
-      { method: 'PUT', path: '/protected-bucket/**', action: 'allow' },
+      { method: 'GET', path: '/public-bucket/**', action: 'allow', awsService: 's3' },
+      { method: 'PUT', path: '/scratch-bucket/**', action: 'allow', awsService: 's3' },
+      { method: 'GET', path: '/scratch-bucket/**', action: 'allow', awsService: 's3' },
+      { method: 'PUT', path: '/protected-bucket/**', action: 'allow', awsService: 's3' },
     ] } };
 
     it('control: GET of the protected object is denied by the read rule', async () => {

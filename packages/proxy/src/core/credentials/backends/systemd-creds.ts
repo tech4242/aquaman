@@ -17,6 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { CredentialStore } from '../store.js';
+import { helperEnv } from '../vault-cli.js';
 
 export interface SystemdCredsStoreOptions {
   /** Directory to store .cred files. Defaults to ~/.aquaman/creds.d/ */
@@ -34,7 +35,7 @@ function execFileAsync(
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const { input, ...rest } = opts;
-    const proc = execFile(cmd, args, rest as any, (err, stdout, stderr) => {
+    const proc = execFile(cmd, args, { ...rest, env: helperEnv() } as any, (err, stdout, stderr) => {
       if (err) {
         (err as any).stderr = stderr;
         reject(err);
@@ -55,7 +56,13 @@ const SAFE_CRED_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 
 export class SystemdCredsStore implements CredentialStore {
   private credsDir: string;
-  private cache = new Map<string, string>();
+  /** A decrypted value and the file it came from: another process may rewrite the file (a rotation, `aquaman broker revoke`). */
+  private cache = new Map<string, { value: string; stamp: string }>();
+
+  private fileStamp(file: string): string | null {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    return stat ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : null;
+  }
   private indexLoaded = false;
   private index: Array<{ service: string; key: string }> = [];
 
@@ -159,18 +166,20 @@ export class SystemdCredsStore implements CredentialStore {
   async get(service: string, key: string): Promise<string | null> {
     const cacheKey = this.credName(service, key);
 
-    // Check in-memory cache first
-    if (this.cache.has(cacheKey)) {
-      return this.cache.get(cacheKey)!;
-    }
-
+    // The value in memory is good for the file it was read from, as it was then.
     const credFile = this.credPath(service, key);
-    if (!fs.existsSync(credFile)) return null;
+    const stamp = this.fileStamp(credFile);
+    if (stamp === null) {
+      this.cache.delete(cacheKey);
+      return null;
+    }
+    const held = this.cache.get(cacheKey);
+    if (held && held.stamp === stamp) return held.value;
 
     try {
       const value = await this.decrypt(cacheKey, credFile);
       if (value !== null) {
-        this.cache.set(cacheKey, value);
+        this.cache.set(cacheKey, { value, stamp });
       }
       return value;
     } catch (err) {
@@ -198,7 +207,9 @@ export class SystemdCredsStore implements CredentialStore {
     }
 
     // Update in-memory cache
-    this.cache.set(cacheKey, value);
+    const stamp = this.fileStamp(credFile);
+    if (stamp === null) this.cache.delete(cacheKey);
+    else this.cache.set(cacheKey, { value, stamp });
 
     // Update index
     const index = await this.loadIndex();
@@ -255,7 +266,7 @@ export class SystemdCredsStore implements CredentialStore {
  */
 export function isSystemdCredsAvailable(): boolean {
   try {
-    const out = execFileSync('systemd-creds', ['--version'], { encoding: 'utf-8' });
+    const out = execFileSync('systemd-creds', ['--version'], { encoding: 'utf-8', env: helperEnv() });
     // Parse version: "systemd 258 (...)"
     const match = out.match(/systemd\s+(\d+)/);
     if (!match) return false;

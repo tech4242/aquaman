@@ -10,7 +10,7 @@ aquaman is one daemon that reads the vault you already have and hands a key off 
 
 - **Reads your vault.** Keychain, 1Password, Bitwarden, HashiCorp Vault, KeePassXC, Keeper, systemd-creds or an encrypted file. aquaman runs no vault service and needs no account; the encrypted file is for when you have no vault. An item that already exists in your vault can be [linked](https://aquaman.sh/docs/agent-setup/) instead of typed again.
 - **Asks you.** When an agent requests a key, or wants to link an existing item, the daemon shows a dialog on your screen, and the agent's command only waits for the answer.
-- **Hands out only what was set up.** A key is forwarded only for a service on the proxied list (Anthropic, OpenAI, Slack, Discord and GitHub unless you change it) and handed out only for a reference you declared. Everything else is refused before the vault is read.
+- **Hands out only what was set up.** A key is forwarded only for a service on the proxied list (Anthropic, OpenAI, Slack, Discord and GitHub unless you change it) and handed out only for a reference you declared and approved. Everything else is refused before the vault is read.
 - **Writes an audit entry for every use,** in a log on your machine chained by SHA-256. The log can be switched off (`audit.enabled: false`), and then nothing is recorded.
 
 The other packages are adapters that connect one kind of host to the daemon.
@@ -20,10 +20,10 @@ The other packages are adapters that connect one kind of host to the daemon.
 | | Forward and inject | Resolve | Hand to the host |
 |---|---|---|---|
 | What happens | aquaman adds the key to the outgoing request | one command, or a host at startup, gets the key in its environment | the host asks for the key and injects it at its own egress |
-| Used by | [OpenClaw](https://aquaman.sh/docs/openclaw/) model keys and Telegram, [Hermes](https://aquaman.sh/docs/hermes/) model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | [Claude Code](https://aquaman.sh/docs/claude-code/) and [Codex](https://aquaman.sh/docs/codex/), Hermes project secrets | [NVIDIA OpenShell](https://aquaman.sh/docs/openshell/), [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) |
+| Used by | [OpenClaw](https://aquaman.sh/docs/openclaw/) model keys and Telegram, [Hermes](https://aquaman.sh/docs/hermes/) model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | [Claude Code](https://aquaman.sh/docs/claude-code/) and [Codex](https://aquaman.sh/docs/codex/), Hermes project secrets | [OpenShell](https://aquaman.sh/docs/openshell/), [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) |
 | Who holds the key | aquaman only | that one process | the host, outside its sandbox |
 | Your vault as the source | yes | yes | yes |
-| Only what you set up for it | services on the proxied list | declared references | declared references |
+| Only what you set up for it | proxied services, or a service you routed an app to | references you approved | references you approved |
 | Audit entry (unless you switch the log off) | every request | every hand-out | every hand-out |
 | Method and path rules | yes | no | no |
 

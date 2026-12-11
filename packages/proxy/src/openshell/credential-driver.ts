@@ -1,7 +1,7 @@
 /**
  * OpenShell external credential driver (v0.17.0): the transport-free core.
  *
- * NVIDIA OpenShell keeps provider credentials behind opaque handles owned by a
+ * OpenShell keeps provider credentials behind opaque handles owned by a
  * credential driver (`credential_driver.proto`, extension protocol 1.0). The
  * gateway calls Store when a provider is created, Resolve when a sandbox
  * starts, and Delete when a provider is removed. Its supervisor injects the
@@ -103,6 +103,8 @@ export interface OpenShellDriverOptions {
   store: CredentialStore;
   /** Declared-ref scope shared with the broker. Absent means the broker is off: references are refused. */
   scope?: BrokerScope;
+  /** Whether a person approved handing this reference out. Absent: not asked. */
+  approved?: (service: string, key: string) => Promise<boolean>;
   version: string;
   /**
    * Writes the audit entry. If it throws or rejects for a successful resolve,
@@ -146,7 +148,7 @@ export function createOpenShellDriverCore(opts: OpenShellDriverOptions): OpenShe
     }
   };
 
-  const checkScope = (service: string, key: string): void => {
+  const checkScope = async (service: string, key: string): Promise<void> => {
     // aquaman's own records are never a reference, whatever the scope says.
     const reserved = reservedServiceRefusal(service, key);
     if (reserved) throw new DriverError('failed_precondition', `aquaman: ${reserved.reason}. Fix: ${reserved.fix}`);
@@ -156,7 +158,11 @@ export function createOpenShellDriverCore(opts: OpenShellDriverOptions): OpenShe
     }
     const decision = scope.check(service, key, 'uds');
     if (!decision.allowed) {
-      throw new DriverError('failed_precondition', `aquaman: ${decision.reason}. Fix: aquaman broker allow ${formatAquamanRef(service, key)}`);
+      throw new DriverError('failed_precondition', `aquaman: ${decision.reason}. Fix: aquaman request ${formatAquamanRef(service, key)}`);
+    }
+    // Declared, and a person agreed to this name being handed out.
+    if (opts.approved && !(await opts.approved(service, key))) {
+      throw new DriverError('failed_precondition', `aquaman: no person has approved handing out ${formatAquamanRef(service, key)}. Fix: aquaman request ${formatAquamanRef(service, key)}`);
     }
   };
 
@@ -198,7 +204,7 @@ export function createOpenShellDriverCore(opts: OpenShellDriverOptions): OpenShe
           throw new DriverError('invalid_argument', `aquaman: ${value} is not a valid aquaman://service/key reference`);
         }
         try {
-          checkScope(parsed.service, parsed.key);
+          await checkScope(parsed.service, parsed.key);
           if (!(await store.exists(parsed.service, parsed.key))) {
             throw new DriverError('not_found', `aquaman: ${value} is not in the vault. Fix: aquaman credentials add ${parsed.service} ${parsed.key}`);
           }
@@ -234,7 +240,7 @@ export function createOpenShellDriverCore(opts: OpenShellDriverOptions): OpenShe
         if (!h) throw new DriverError('invalid_argument', `aquaman: not an aquaman handle: ${JSON.stringify(r.handle?.handle ?? '')}`);
         let value: string | null;
         try {
-          if (h.mode === 'reference') checkScope(h.service, h.key);
+          if (h.mode === 'reference') await checkScope(h.service, h.key);
           value = await store.get(h.service, h.key);
           if (value === null) {
             throw new DriverError('not_found', `aquaman: ${h.ref} is not in the vault. Fix: aquaman credentials add ${h.service} ${h.key}`);

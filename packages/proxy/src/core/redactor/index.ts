@@ -13,9 +13,11 @@
  * with structured-output redaction (e.g., known field names) rather than
  * relying on regex alone.
  *
- * This module is dependency-free and pure — every export takes input and
- * returns the redacted output. No global state, no I/O.
+ * This module is dependency-free and does no I/O: every export takes input
+ * and returns the redacted output.
  */
+
+import { createKeyBlockReader, replaceKeyBlocks } from './key-blocks.js';
 
 export interface SecretPattern {
   /** Stable identifier for the kind of secret. Used in the redaction marker. */
@@ -24,7 +26,24 @@ export interface SecretPattern {
   description: string;
   /** Pattern. Match is replaced with `[REDACTED:<kind>]`. */
   regex: RegExp;
+  /**
+   * Where the pattern matches, for one that an expression cannot say or
+   * would be too large to compile: `[start, end)` of each match, in order
+   * and not overlapping. Used in place of `regex` when present.
+   */
+  find?: (text: string) => Array<[start: number, end: number]>;
 }
+
+/**
+ * A private key block. What counts as one is decided by the reader in
+ * `key-blocks.ts`, for a whole text and for a stream alike; the expression
+ * here only finds a BEGIN marker.
+ */
+export const PRIVATE_KEY_PATTERN: SecretPattern = {
+  kind: 'private-key',
+  description: 'PEM-encoded private key block',
+  regex: /-----BEGIN (?:RSA |OPENSSH |EC |DSA |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----/g,
+};
 
 /**
  * Built-in patterns. Ordered roughly by specificity (more-specific first)
@@ -40,11 +59,7 @@ export interface SecretPattern {
  * occurrences in one pass.
  */
 export const BUILTIN_PATTERNS: readonly SecretPattern[] = [
-  {
-    kind: 'private-key',
-    description: 'PEM-encoded private key block',
-    regex: /-----BEGIN (?:RSA |OPENSSH |EC |DSA |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----[\s\S]*?-----END (?:RSA |OPENSSH |EC |DSA |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----/g,
-  },
+  PRIVATE_KEY_PATTERN,
   {
     kind: 'anthropic-key',
     description: 'Anthropic API key (sk-ant-...)',
@@ -84,7 +99,8 @@ export const BUILTIN_PATTERNS: readonly SecretPattern[] = [
     kind: 'aws-secret-access-key',
     description: 'AWS Secret Access Key (40-char base64-ish following aws_secret_access_key)',
     // Bind to a contextual prefix so we don't redact arbitrary 40-char strings.
-    regex: /\b(?:aws_secret_access_key|AWS_SECRET_ACCESS_KEY)["\s]*[:=]["\s]*([A-Za-z0-9/+=]{40})\b/g,
+    // The gaps are bounded: a stream holds a name back only while its value can still follow.
+    regex: /\b(?:aws_secret_access_key|AWS_SECRET_ACCESS_KEY)["\s]{0,64}[:=]["\s]{0,64}([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+])/g,
   },
   {
     kind: 'google-api-key',
@@ -115,7 +131,9 @@ export const BUILTIN_PATTERNS: readonly SecretPattern[] = [
     kind: 'jwt',
     description: 'JSON Web Token (three dot-separated base64url segments)',
     // Conservative: require all three segments to look base64url and be of typical lengths.
-    regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+    // It begins where a run of those characters begins: with a word boundary
+    // alone, every `eyJ` after a `-` inside one long run is tried to the end of the run.
+    regex: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
   },
   {
     kind: 'atlassian-token',
@@ -127,7 +145,7 @@ export const BUILTIN_PATTERNS: readonly SecretPattern[] = [
   {
     kind: 'bearer-token',
     description: 'Authorization header Bearer token',
-    regex: /\b(?:Authorization|authorization)\s*:\s*Bearer\s+[A-Za-z0-9._\-+/=]{16,}/g,
+    regex: /\b(?:Authorization|authorization)\s{0,64}:\s{0,64}Bearer\s{1,64}[A-Za-z0-9._\-+/=]{16,}/g,
   },
   {
     kind: 'aquaman-placeholder',
@@ -153,15 +171,333 @@ export const BUILTIN_PATTERNS: readonly SecretPattern[] = [
  */
 export function buildValuePatterns(values: readonly string[]): SecretPattern[] {
   const patterns: SecretPattern[] = [];
-  for (const value of values) {
+  const add = (pattern: SecretPattern, value: string) => {
+    VALUE_OF.set(pattern, value);
+    patterns.push(pattern);
+  };
+  // The longest first: a value that holds another one (a URL with the
+  // password in it) is replaced whole, not only where the shorter one stands.
+  for (const value of [...values].sort((a, b) => b.length - a.length)) {
     if (!value || value.trim().length === 0) continue;
-    patterns.push({
+    // Every form is a search, not an expression: an expression for a value
+    // of some thousand characters does not compile. `regex` says the same
+    // for a short value and matches nothing for a long one.
+    const regex = (text: string, flags: string) => (text.length <= 1024 ? new RegExp(escapeForRegex(text), flags) : /(?!)/g);
+    add({
       kind: 'injected-value',
       description: 'aquaman-injected env value (resolved from vault at runtime)',
-      regex: new RegExp(escapeForRegex(value), 'g'),
-    });
+      regex: regex(value, 'g'),
+      find: (text) => occurrences(text, value),
+    }, value);
+    if ([...value].length > 1) {
+      add({
+        kind: 'injected-value',
+        description: 'aquaman-injected env value with terminal escape sequences between its characters',
+        regex: regex(value, 'g'),
+        find: (text) => withEscapesBetween(text, value),
+      }, value);
+    }
+    for (const find of writtenAnotherWay(value)) {
+      add({
+        kind: 'injected-value',
+        description: 'aquaman-injected env value as a tool printed it (base64, hexadecimal, percent-encoded)',
+        regex: regex(value, 'g'),
+        find,
+      }, value);
+    }
   }
   return patterns;
+}
+
+/** The value each pattern of `buildValuePatterns()` was made for. */
+const VALUE_OF = new WeakMap<SecretPattern, string>();
+
+/**
+ * A terminal escape sequence as `grep --color`, `tput sgr0` and others put
+ * them inside a match: a CSI sequence as ECMA-48 has it (up to 64 parameter
+ * characters, colon sub-parameters and a truecolor pair included), a
+ * character-set selection (`ESC ( B`), and shift in or shift out. An OSC
+ * sequence (a hyperlink, a window title) is not one of them.
+ */
+const ESCAPE_SEQUENCE = /\u001b(?:\[[0-?]{0,64}[ -/]{0,8}[@-~]|[()][0-9A-Za-z])|[\u000e\u000f]/g;
+/** The same, and one the text ends inside. */
+const ESCAPE_SEQUENCE_OR_START = /\u001b(?:\[[0-?]{0,64}[ -/]{0,8}[@-~]|[()][0-9A-Za-z])|[\u000e\u000f]|\u001b(?:\[[0-?]{0,64}[ -/]{0,8}|[()])?$/g;
+/** The beginning of a sequence, at the end of a text. */
+const ESCAPE_SEQUENCE_START = /\u001b(?:\[[0-?]{0,64}[ -/]{0,8}|[()])?$/;
+/** The longest a sequence is. */
+const ESCAPE_SEQUENCE_MAX = 75;
+/**
+ * How many characters of escape sequences may stand between two characters
+ * of a value. More than that is not the value in a whole text either, so a
+ * stream holds a bounded amount for a value still arriving.
+ */
+const ESCAPE_GAP_MAX = 256;
+
+/** `text` without its escape sequences, and for each character left the place it came from. */
+function withoutEscapes(text: string, sequence: RegExp): { plain: string; at: number[] } {
+  let plain = '';
+  const at: number[] = [];
+  let done = 0;
+  const take = (stop: number) => {
+    for (let i = done; i < stop; i++) at.push(i);
+    plain += text.slice(done, stop);
+  };
+  for (const match of text.matchAll(sequence)) {
+    take(match.index);
+    done = match.index + match[0].length;
+  }
+  take(text.length);
+  return { plain, at };
+}
+
+/**
+ * Where `value` stands in `text` with at least one escape sequence between
+ * its characters (the value as it is belongs to the plain pattern). Done by
+ * taking the sequences out and looking for the value in what is left: an
+ * expression with a sequence allowed after every character does not compile
+ * for a value of a few thousand characters.
+ */
+function withEscapesBetween(text: string, value: string): Array<[number, number]> {
+  if (!text.includes('\u001b')) return [];
+  const { plain, at } = withoutEscapes(text, ESCAPE_SEQUENCE);
+  const found: Array<[number, number]> = [];
+  let from = plain.indexOf(value);
+  while (from !== -1) {
+    const start = at[from];
+    const end = at[from + value.length - 1] + 1;
+    let near = true;
+    if (end - start > value.length) {
+      for (let i = from + 1; near && i < from + value.length; i++) near = at[i] - at[i - 1] - 1 <= ESCAPE_GAP_MAX;
+      if (near) found.push([start, end]);
+    }
+    from = plain.indexOf(value, near ? from + value.length : from + 1);
+  }
+  return found;
+}
+
+/** An encoded form shorter than this is too likely to be ordinary text. */
+const MIN_ENCODED_FORM = 10;
+
+/**
+ * The forms in which ordinary tools print a value without anyone meaning to
+ * hide it, besides colour codes between its characters (`withEscapesBetween`):
+ *
+ * - inside base64 (`curl -v -u user:$TOKEN` prints the Basic header), at each
+ *   of the three byte offsets and in both alphabets, on one line (base64
+ *   wrapped over lines is not one of the forms). The whole run it stands in
+ *   is redacted, because
+ *   the characters beside it encode the neighbouring bytes together with the
+ *   first and last of the value.
+ * - as hexadecimal digits, in one run or with white space between them
+ *   (`xxd -p`, `od -An -tx1`). A dump with an offset and a text column
+ *   (`hexdump -C`) is not this form.
+ * - percent-encoded, whichever characters the encoder chose to encode and a
+ *   space written as `+`.
+ */
+interface WrittenForms {
+  cores: string[];
+  hex: string | null;
+  bytes: Buffer | null;
+}
+
+function writtenForms(value: string): WrittenForms {
+  const bytes = Buffer.from(value, 'utf8');
+  const cores = new Set<string>();
+  for (let offset = 0; offset < 3; offset++) {
+    const padded = Buffer.concat([Buffer.alloc(offset), bytes]).toString('base64');
+    const encoded = padded.slice(0, padded.indexOf('=') === -1 ? padded.length : padded.indexOf('='));
+    const core = encoded.slice([0, 2, 3][offset], (offset + bytes.length) % 3 === 0 ? undefined : -1);
+    if (core.length < MIN_ENCODED_FORM) continue;
+    cores.add(core);
+    cores.add(core.replace(/\+/g, '-').replace(/\//g, '_'));
+  }
+  const hex = bytes.toString('hex');
+  // Percent-encoded by the strictest encoder: every byte that is not a letter, a digit or one of `-._~`.
+  let strict = 0;
+  for (const b of bytes) {
+    const plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b === 45 || b === 46 || b === 95 || b === 126;
+    strict += plain ? 1 : 3;
+  }
+  return {
+    cores: [...cores],
+    hex: hex.length >= MIN_ENCODED_FORM ? hex : null,
+    // Also a value with nothing an ordinary encoder would touch: some encode `~`, and some every byte.
+    bytes: strict >= MIN_ENCODED_FORM ? bytes : null,
+  };
+}
+
+function writtenAnotherWay(value: string): Array<(text: string) => Array<[number, number]>> {
+  const forms: Array<(text: string) => Array<[number, number]>> = [];
+  const { cores, hex, bytes } = writtenForms(value);
+  if (cores.length > 0) forms.push((text) => base64RunsWith(text, cores));
+  // Hexadecimal is written in either case.
+  if (hex !== null) {
+    forms.push((text) => occurrences(asciiLower(text), hex));
+    forms.push((text) => spacedOccurrences(asciiLower(text), hex));
+  }
+  if (bytes !== null) forms.push((text) => percentOccurrences(text, bytes));
+  return forms;
+}
+
+/** White space between hexadecimal digits: how much of it may stand between two bytes. */
+const HEX_GAP_MAX = 16;
+/** Where a gap may stand: between two bytes, never inside one. */
+const betweenBytes = (j: number): boolean => j % 2 === 0;
+const isHexGap = (c: number): boolean => c === 32 || c === 9 || c === 10 || c === 13;
+
+/**
+ * `needle` read from `start` on, with up to `maxGap` gap characters allowed
+ * between two of its characters. The place after it; -1 when the text is not
+ * that; -2 when the text ends first, so it may still be.
+ */
+function gappedEnd(text: string, start: number, needle: string, isGap: (c: number) => boolean, maxGap: number, gapAt: (j: number) => boolean): number {
+  let p = start;
+  for (let j = 0; j < needle.length; j++) {
+    if (j > 0 && gapAt(j)) for (let gap = 0; gap < maxGap && p < text.length && isGap(text.charCodeAt(p)); gap++) p++;
+    if (p >= text.length) return -2;
+    if (text.charCodeAt(p) !== needle.charCodeAt(j)) return -1;
+    p++;
+  }
+  return p;
+}
+
+/** How much of the end of `text` is the beginning of `needle` written with gaps, and not all of it. */
+function gappedPrefixAtEnd(text: string, needle: string, isGap: (c: number) => boolean, maxGap: number, gapAt: (j: number) => boolean): number {
+  const first = needle.charCodeAt(0);
+  for (let s = Math.max(0, text.length - needle.length * (1 + maxGap)); s < text.length; s++) {
+    if (text.charCodeAt(s) !== first) continue;
+    if (gappedEnd(text, s, needle, isGap, maxGap, gapAt) === -2) return text.length - s;
+  }
+  return 0;
+}
+
+/**
+ * Where `hex` stands in `text` with white space between its bytes (written
+ * without any it belongs to the plain search).
+ */
+function spacedOccurrences(text: string, hex: string): Array<[number, number]> {
+  const found: Array<[number, number]> = [];
+  const first = hex[0];
+  for (let s = text.indexOf(first); s !== -1; s = text.indexOf(first, s)) {
+    const end = gappedEnd(text, s, hex, isHexGap, HEX_GAP_MAX, betweenBytes);
+    if (end > 0 && end - s > hex.length) {
+      found.push([s, end]);
+      s = end;
+    } else s++;
+  }
+  return found;
+}
+
+const hexDigit = (c: number): number =>
+  c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1;
+
+/**
+ * `bytes` read from `start` on, each written as itself or as `%XX`, and a
+ * space also as `+`. The place after them and whether any was encoded; -1
+ * when the text is not that; -2 when the text ends first.
+ */
+function percentEnd(text: string, start: number, bytes: Buffer): { end: number; encoded: boolean } {
+  let p = start;
+  let encoded = false;
+  for (const b of bytes) {
+    if (p >= text.length) return { end: -2, encoded };
+    const c = text.charCodeAt(p);
+    if (c === 37) {
+      const high = p + 1 < text.length ? hexDigit(text.charCodeAt(p + 1)) : -2;
+      const low = p + 2 < text.length ? hexDigit(text.charCodeAt(p + 2)) : -2;
+      if (high === b >> 4 && low === (b & 15)) {
+        p += 3;
+        encoded = true;
+        continue;
+      }
+      // The text ends inside what may be this byte's escape.
+      if (high === -2 || (high === b >> 4 && low === -2)) return { end: -2, encoded };
+    }
+    if (c === 43 && b === 32) {
+      p++;
+      encoded = true;
+    } else if (c === b) p++;
+    else return { end: -1, encoded };
+  }
+  return { end: p, encoded };
+}
+
+/** Where the value stands in `text` percent-encoded, in part or in whole. */
+function percentOccurrences(text: string, bytes: Buffer): Array<[number, number]> {
+  const found: Array<[number, number]> = [];
+  if (!text.includes('%') && !text.includes('+')) return found;
+  const first = bytes[0];
+  for (let s = 0; s < text.length; s++) {
+    const c = text.charCodeAt(s);
+    if (c !== 37 && c !== first && !(c === 43 && first === 32)) continue;
+    const { end, encoded } = percentEnd(text, s, bytes);
+    if (end > 0 && encoded) {
+      found.push([s, end]);
+      s = end - 1;
+    }
+  }
+  return found;
+}
+
+/** How much of the end of `text` is the beginning of the value percent-encoded, and not all of it. */
+function percentPrefixAtEnd(text: string, bytes: Buffer): number {
+  const first = bytes[0];
+  for (let s = Math.max(0, text.length - 3 * bytes.length); s < text.length; s++) {
+    const c = text.charCodeAt(s);
+    if (c !== 37 && c !== first && !(c === 43 && first === 32)) continue;
+    if (percentEnd(text, s, bytes).end === -2) return text.length - s;
+  }
+  return 0;
+}
+
+/** Where `needle` stands in `text`: each occurrence, left to right, none overlapping the one before. */
+function occurrences(text: string, needle: string): Array<[number, number]> {
+  const found: Array<[number, number]> = [];
+  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) found.push([at, at + needle.length]);
+  return found;
+}
+
+/** `text` with A to Z in lower case and nothing else changed, so every character keeps its place. */
+let lowered: { of: string; is: string } | undefined;
+function asciiLower(text: string): string {
+  if (lowered?.of === text) return lowered.is;
+  const is = /[A-Z]/.test(text) ? text.replace(/[A-Z]+/g, (run) => run.toLowerCase()) : text;
+  lowered = { of: text, is };
+  return is;
+}
+
+const isBase64CharAt = (text: string, at: number): boolean => {
+  const c = text.charCodeAt(at);
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 43 || c === 47 || c === 45 || c === 95;
+};
+
+/**
+ * Every run of base64 characters that holds one of `cores`, with the
+ * padding after it: the whole run, because the characters beside the core
+ * encode the neighbouring bytes together with the first and last of the value.
+ */
+function base64RunsWith(text: string, cores: readonly string[]): Array<[number, number]> {
+  const found: Array<[number, number]> = [];
+  let pos = 0;
+  for (;;) {
+    let best = -1;
+    let length = 0;
+    for (const core of cores) {
+      const at = text.indexOf(core, pos);
+      if (at !== -1 && (best === -1 || at < best)) {
+        best = at;
+        length = core.length;
+      }
+    }
+    if (best === -1) return found;
+    let start = best;
+    while (start > pos && isBase64CharAt(text, start - 1)) start--;
+    let end = best + length;
+    while (end < text.length && isBase64CharAt(text, end)) end++;
+    for (let pad = 0; pad < 2 && text.charCodeAt(end) === 61; pad++) end++;
+    found.push([start, end]);
+    pos = end;
+  }
 }
 
 function escapeForRegex(s: string): string {
@@ -191,14 +527,33 @@ export function redact(
   let output = input;
   const findings: { kind: string; count: number }[] = [];
 
+  if (output.length > LONG_RUN_MAX) {
+    const runs = createLongRunReader();
+    output = runs.push(output) + runs.end();
+    if (runs.count() > 0) findings.push({ kind: LONG_RUN_KIND, count: runs.count() });
+  }
+
   for (const pattern of patterns) {
-    // Reset lastIndex defensively in case a caller passed a pre-used /g regex.
-    pattern.regex.lastIndex = 0;
     let count = 0;
-    output = output.replace(pattern.regex, () => {
-      count++;
-      return `[REDACTED:${pattern.kind}]`;
-    });
+    if (pattern === PRIVATE_KEY_PATTERN) {
+      ({ output, count } = replaceKeyBlocks(output, `[REDACTED:${pattern.kind}]`));
+    } else if (pattern.find) {
+      let text = '';
+      let done = 0;
+      for (const [start, end] of pattern.find(output)) {
+        text += `${output.slice(done, start)}[REDACTED:${pattern.kind}]`;
+        done = end;
+        count++;
+      }
+      if (count > 0) output = text + output.slice(done);
+    } else {
+      // Reset lastIndex defensively in case a caller passed a pre-used /g regex.
+      pattern.regex.lastIndex = 0;
+      output = output.replace(pattern.regex, () => {
+        count++;
+        return `[REDACTED:${pattern.kind}]`;
+      });
+    }
     if (count > 0) {
       findings.push({ kind: pattern.kind, count });
     }
@@ -211,49 +566,14 @@ export function redact(
 const STREAM_LINE_HOLDBACK = 4096;
 
 /**
- * How far back a stream redactor holds a private key block whose END line has
- * not arrived. Larger than any PEM key; a block that has grown past this is
- * let go, so it cannot hold a stream back for good, and a block that begins
- * later is still held.
+ * The longest run of token characters that is read as text. A longer one is
+ * no credential and no text anyone reads: it is replaced whole by a marker,
+ * in a whole text and in a stream alike, so a stream never has to hold more
+ * than this for a token that is still arriving, and never writes the
+ * beginning of one before its end is known.
  */
-const STREAM_KEY_BLOCK_HOLDBACK = 64 * 1024;
-
-/**
- * The most a stream redactor keeps back for one unfinished run of token
- * characters, one match or one pattern that has begun. Anything longer is no
- * credential. Past it the run is cut through where the line holdback falls:
- * a match is then written as a marker for the part seen so far, never as its
- * text, and text that had not matched yet is written as it is.
- */
-const STREAM_MATCH_HOLDBACK = 1024 * 1024;
-
-const KEY_KIND = '(?:RSA |OPENSSH |EC |DSA |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?';
-const PRIVATE_KEY_BEGIN = new RegExp(`-----BEGIN ${KEY_KIND}-----`, 'g');
-const PRIVATE_KEY_END = new RegExp(`-----END ${KEY_KIND}-----`, 'g');
-
-/**
- * What can stand between a BEGIN line and its END line in a key somebody
- * printed: a line break, real or written as `\n` in a quoted string, then
- * lines of base64, the header lines PEM and PGP armor use, or a marker left
- * by an earlier pattern. A line may be indented and may end in spaces or
- * tabs: a key in a YAML block scalar is a key. `keyLineAt()` reads one line and its break from where
- * it is applied; the break is empty at the end of the text, or the part of
- * a line break that has arrived so far (the first half of a CRLF, the
- * backslash of an escaped one). A header line may likewise stop after its
- * colon: the text can end anywhere.
- */
-const KEY_BREAK = /\r?\n|\\r\\n|\\n|(?:\r|\\|\\r|\\r\\)?$/y;
-// One run of white space, then at most one of the two forms: written so that
-// no part of a line can be matched by two parts of the pattern.
-const KEY_BODY_LINE = /^[ \t]*(?:(?:[A-Za-z0-9+/=]|\[REDACTED:[a-z-]+\])+[ \t]*|(?:Proc-Type|DEK-Info|Version|Comment):(?: .*)?)?$/;
-/** Whole lines of base64 and nothing else: what a key that is being held is continued by. */
-const KEY_LINES_ONLY = /^(?:[A-Za-z0-9+/=]+\r?\n)+$/;
-/** A BEGIN line on a line of its own. */
-const KEY_BEGIN_LINE = new RegExp(`^[ \\t]*-----BEGIN ${KEY_KIND}-----[ \\t]*$`);
-/** The line the text ends in, which may be a body line, a header, or an END line that is still arriving. */
-const KEY_LAST_LINE = /^[ \t]*(?:(?:[A-Za-z0-9+/=-]|\[REDACTED:[a-z-]+\])+[ \t]*|[A-Za-z-]+:(?: .*)?|-----END [A-Z ]*-{0,5})?$/;
-/** A line break written as an escape, cut off where the text ends. */
-const PARTIAL_ESCAPE = /(?:\\|\\r|\\r\\)$/;
+export const LONG_RUN_MAX = 1024 * 1024;
+const LONG_RUN_KIND = 'long-token';
 
 /**
  * The characters the builtin token shapes are made of. A run of them is one
@@ -280,12 +600,73 @@ const isTokenCharAt = (text: string, at: number): boolean => {
  * held once the next line shows that no value follows.
  */
 const PATTERNS_IN_PROGRESS: readonly RegExp[] = [
-  /\b(?:Authorization|authorization)\s*(?::\s*(?:B|Be|Bea|Bear|Beare|Bearer(?:\s+[A-Za-z0-9._\-+/=]*)?)?)?$/,
-  /\b(?:aws_secret_access_key|AWS_SECRET_ACCESS_KEY)["\s]*(?:[:=]["\s]*[A-Za-z0-9/+=]{0,40})?$/,
-  /-----BEGIN [A-Z ]*-{0,4}$/,
+  /\b(?:Authorization|authorization)\s{0,64}(?::\s{0,64}(?:B|Be|Bea|Bear|Beare|Bearer(?:\s{1,64}[A-Za-z0-9._\-+/=]*)?)?)?$/,
+  /\b(?:aws_secret_access_key|AWS_SECRET_ACCESS_KEY)["\s]{0,64}(?:[:=]["\s]{0,64}[A-Za-z0-9/+=]{0,40})?$/,
 ];
-/** How much text before its end is looked at for a pattern in progress. One that began further back is not followed. */
+/**
+ * How much text before its end is looked at for a pattern in progress. More
+ * than the longest lead of either pattern: the name, both gaps at their
+ * bound, and the part of the value that does not match yet.
+ */
 const PATTERN_PROGRESS_WINDOW = 256;
+
+/**
+ * Runs of token characters as they arrive: one longer than LONG_RUN_MAX is
+ * replaced by a marker. Takes its input one character after another, so the
+ * result is the same however the text is cut.
+ */
+function createLongRunReader(): { push(text: string): string; end(): string; count(): number } {
+  /** The run the text ends in, as far as it has arrived. */
+  let held = '';
+  /** A long run has been replaced and is still arriving. */
+  let dropping = false;
+  let found = 0;
+  const marker = `[REDACTED:${LONG_RUN_KIND}]`;
+  return {
+    push(text) {
+      let out = '';
+      let i = 0;
+      if (dropping) {
+        while (i < text.length && isTokenCharAt(text, i)) i++;
+        if (i === text.length) return '';
+        dropping = false;
+      }
+      while (i < text.length) {
+        let j = i;
+        while (j < text.length && isTokenCharAt(text, j)) j++;
+        const run = held.length + (j - i);
+        if (run > LONG_RUN_MAX) {
+          found++;
+          out += marker;
+          held = '';
+          if (j === text.length) {
+            dropping = true;
+            return out;
+          }
+        } else if (j === text.length) {
+          held += text.slice(i);
+          return out;
+        } else {
+          out += held + text.slice(i, j);
+          held = '';
+        }
+        // What stands between two runs.
+        i = j;
+        while (j < text.length && !isTokenCharAt(text, j)) j++;
+        out += text.slice(i, j);
+        i = j;
+      }
+      return out;
+    },
+    end() {
+      const rest = held;
+      held = '';
+      dropping = false;
+      return rest;
+    },
+    count: () => found,
+  };
+}
 
 export interface StreamRedactor {
   /** Feed the next chunk; returns the text that is now safe to write. */
@@ -300,12 +681,6 @@ interface Tracked {
   /** `from[i]` and `to[i]`: the input offsets where the source of output character `i` begins and ends. */
   from: number[];
   to: number[];
-  /**
-   * The text as it was when the private key pattern was about to be applied
-   * (every pattern in front of it done), with its own offsets. Absent when
-   * the list has no private key pattern.
-   */
-  beforeKeys?: { text: string; from: number[] };
 }
 
 /**
@@ -319,20 +694,19 @@ function redactTracked(input: string, patterns: readonly SecretPattern[]): Track
   let output = input;
   let from = Array.from({ length: input.length }, (_, i) => i);
   let to = Array.from({ length: input.length }, (_, i) => i + 1);
-  let beforeKeys: Tracked['beforeKeys'];
   for (const pattern of patterns) {
-    if (pattern.kind === 'private-key' && beforeKeys === undefined) beforeKeys = { text: output, from };
     pattern.regex.lastIndex = 0;
     let text = '';
     let nextFrom: number[] | undefined;
     let nextTo: number[] | undefined;
     let done = 0;
-    for (const match of output.matchAll(pattern.regex)) {
-      if (match[0].length === 0) continue;
+    const ranges: Iterable<[number, number]> = pattern.find
+      ? pattern.find(output)
+      : Array.from(output.matchAll(pattern.regex), (match): [number, number] => [match.index, match.index + match[0].length]);
+    for (const [start, end] of ranges) {
+      if (end === start) continue;
       nextFrom ??= [];
       nextTo ??= [];
-      const start = match.index;
-      const end = start + match[0].length;
       text += output.slice(done, start);
       for (let i = done; i < start; i++) { nextFrom.push(from[i]); nextTo.push(to[i]); }
       const marker = `[REDACTED:${pattern.kind}]`;
@@ -349,106 +723,7 @@ function redactTracked(input: string, patterns: readonly SecretPattern[]): Track
       to = nextTo;
     }
   }
-  return { output, from, to, beforeKeys };
-}
-
-/**
- * The line that begins at `pos`, without its break, and the break: a real
- * one, one written as an escape, the part of either that has arrived where
- * the text ends, or nothing at the end of the text. Null where the line is
- * ended by a backslash that is none of these.
- */
-function keyLineAt(text: string, pos: number): [content: string, lineBreak: string] | null {
-  let end = pos;
-  for (; end < text.length; end++) {
-    const c = text.charCodeAt(end);
-    if (c === 10 || c === 13 || c === 92) break;
-  }
-  KEY_BREAK.lastIndex = end;
-  const found = KEY_BREAK.exec(text);
-  KEY_BREAK.lastIndex = 0;
-  return found ? [text.slice(pos, end), found[0]] : null;
-}
-
-/**
- * Whether everything in `text` from `at` (the end of a BEGIN line) to `stop`
- * could be the body of a key that is still arriving. `stop` is where the
- * text ends, or where a literal value that is still arriving begins: that
- * value will be a marker, whatever it looks like now.
- *
- * A second BEGIN line counts as body when key lines came before it: a block
- * that was never closed, followed by another, is one block to the pattern,
- * which pairs the first BEGIN with the first END. BEGIN lines with nothing
- * between them (a search for the header across many files) are not a key.
- */
-function isKeyMaterial(text: string, at: number, stop: number): boolean {
-  if (at >= stop) return true;
-  let pos = at;
-  let first = true;
-  let keyLines = 0;
-  for (;;) {
-    const line = keyLineAt(text, pos);
-    if (!line) return false;
-    const [content, lineBreak] = line;
-    const whole = content + lineBreak;
-    if (pos + content.length >= stop || lineBreak === '') {
-      // The line the text stops in, or a backslash that is not a line break.
-      const rest = text.slice(pos, stop);
-      const partial = PARTIAL_ESCAPE.exec(rest);
-      if (pos + content.length < stop && !partial) return false;
-      const last = partial ? rest.slice(0, partial.index) : rest;
-      return first ? /^[ \t]*$/.test(last) : KEY_LAST_LINE.test(last);
-    }
-    // The BEGIN line ends where its dashes end; after that, body lines.
-    if (first) {
-      if (!/^[ \t]*$/.test(content)) return false;
-    } else if (KEY_BEGIN_LINE.test(content)) {
-      if (keyLines === 0) return false;
-      keyLines = 0;
-    } else if (!KEY_BODY_LINE.test(content)) {
-      return false;
-    } else if (content !== '') {
-      keyLines++;
-    }
-    first = false;
-    pos += whole.length;
-    if (pos >= stop) return true;
-  }
-}
-
-/**
- * Where a private key block begins that is still arriving, or -1: a BEGIN
- * line with no END line after it, followed up to `stop` by nothing but key
- * material (`isKeyMaterial`), and no further back than
- * STREAM_KEY_BLOCK_HOLDBACK. The first such one: a block that began further
- * back, or a BEGIN line that something else follows, does not keep a later
- * block from being held. A BEGIN line followed by anything but key material
- * is a mention of one, in a log line or a quoted string, and is not waited
- * for.
- *
- * `text` is the text the private key pattern is applied to, so a BEGIN or
- * END line inside an injected value, which an earlier pattern has already
- * replaced, is not counted.
- */
-function openKeyBlock(text: string, stop: number): number {
-  let lastEnd = -1;
-  PRIVATE_KEY_END.lastIndex = 0;
-  for (const match of text.matchAll(PRIVATE_KEY_END)) lastEnd = match.index;
-  PRIVATE_KEY_END.lastIndex = 0;
-  // A BEGIN line that an END line follows is closed or inside a closed
-  // block, whichever BEGIN the pattern pairs that END with.
-  PRIVATE_KEY_BEGIN.lastIndex = Math.max(0, lastEnd - 64, text.length - STREAM_KEY_BLOCK_HOLDBACK);
-  let found = -1;
-  for (let begin = PRIVATE_KEY_BEGIN.exec(text); begin; begin = PRIVATE_KEY_BEGIN.exec(text)) {
-    const bodyStart = begin.index + begin[0].length;
-    if (lastEnd >= bodyStart) continue;
-    if (begin.index >= stop || isKeyMaterial(text, bodyStart, stop)) {
-      found = begin.index;
-      break;
-    }
-  }
-  PRIVATE_KEY_BEGIN.lastIndex = 0;
-  return found;
+  return { output, from, to };
 }
 
 /** The first index of an ascending list whose entry is not below `at`. */
@@ -468,18 +743,33 @@ function firstNotBelow(list: readonly number[], at: number): number {
  *
  * A secret can straddle two chunks (a pipe delivers whatever the writer
  * flushed, and a 64 KB buffer boundary can fall anywhere), and redacting each
- * chunk on its own would let both halves through. This keeps back the end of
- * what it has seen until more arrives, and what it keeps back is kept as it
- * arrived, not redacted: the beginning of a literal value can have the shape
- * of a builtin pattern on its own (the first half of an API key is still
- * key-shaped), and a marker in its place would no longer end like the
- * beginning of the value. Each push redacts everything held plus the new
- * chunk with the whole of it in view, writes the redacted form of the part
- * before the cut, and keeps the part after the cut untouched.
+ * chunk on its own would let both halves through. The pieces written add up
+ * to exactly what `redact()` gives for the whole text, however it is cut.
  *
- * Kept back, each up to its bound:
+ * The text goes through the same steps `redact()` takes, each one a reader
+ * that takes its input as it arrives:
  *
- *   - the end of the text that is the beginning of a literal value;
+ *   1. runs of token characters longer than LONG_RUN_MAX become a marker;
+ *   2. the patterns in front of the private key pattern (the injected
+ *      values);
+ *   3. private key blocks (`key-blocks.ts`);
+ *   4. the patterns after it.
+ *
+ * Only the builtin patterns and the patterns of `buildValuePatterns()` are
+ * taken: what is held back is worked out for those, and a pattern nobody
+ * worked it out for would be applied to pieces. Any other pattern throws.
+ *
+ * Steps 2 and 4 keep back the end of what they have seen until more arrives,
+ * and what they keep back is kept as it arrived, not redacted: the beginning
+ * of a literal value can have the shape of a builtin pattern on its own (the
+ * first half of an API key is still key-shaped), and a marker in its place
+ * would no longer end like the beginning of the value. Each push redacts
+ * everything held plus the new chunk with the whole of it in view, writes the
+ * redacted form of the part before the cut, and keeps the part after the cut
+ * untouched. Kept back:
+ *
+ *   - the end of the text that is the beginning of a literal value, as it
+ *     is, percent-encoded, or with terminal escape sequences inside it;
  *   - the unfinished last line: STREAM_LINE_HOLDBACK of it, and up to twice
  *     that while nothing else has arrived, so a long line that comes in
  *     small pieces is read once per STREAM_LINE_HOLDBACK and not once per
@@ -487,61 +777,84 @@ function firstNotBelow(list: readonly number[], at: number): number {
  *   - the run of token characters the text ends in, and any such run the cut
  *     would fall inside: a token is not judged until the character after it
  *     has arrived, because what follows decides whether and how far it
- *     matches (STREAM_MATCH_HOLDBACK);
- *   - a match in the current view that reaches past the cut
- *     (STREAM_MATCH_HOLDBACK);
+ *     matches. Step 1 bounds it;
+ *   - a match in the current view that reaches past the cut;
  *   - a builtin pattern in several parts that the text ends inside
  *     (`PATTERNS_IN_PROGRESS`): a header or variable name with as much of
- *     its separator and value as has arrived, also across lines, as long as
- *     it began within PATTERN_PROGRESS_WINDOW of the end;
- *   - a private key block that is still arriving (`openKeyBlock`): a BEGIN
- *     line with no END yet and nothing but key material after it
- *     (STREAM_KEY_BLOCK_HOLDBACK).
+ *     its separator and value as has arrived, also across lines.
  *
- * For text where each of those is inside its bound, and for the builtin
- * patterns and literal values, the pieces written add up to what `redact()`
- * gives for the whole text. Outside them they need not:
+ * A finished line is written at once unless it ends like the beginning of a
+ * value, ends inside a pattern in several parts (a line that is just
+ * `Authorization: Bearer`), or belongs to a key block that is still
+ * arriving. A program that answers one line at a time and then waits (a
+ * stdio MCP server, a REPL) therefore has each reply written when it is
+ * produced, including one that mentions a BEGIN line in a sentence or a JSON
+ * string.
  *
- *   - a run or match longer than STREAM_MATCH_HOLDBACK is cut through;
- *   - a key block longer than STREAM_KEY_BLOCK_HOLDBACK has its first lines
- *     written before its END arrives;
- *   - a BEGIN line followed by text that is not key material is written with
- *     what follows it, where `redact()` on the whole text would take
- *     everything up to a later END line as one block;
- *   - a pattern in several parts with more than PATTERN_PROGRESS_WINDOW
- *     characters between its beginning and the end of the text is not held;
- *   - patterns a caller adds that match across white space or punctuation
- *     are covered by the line holdback only.
+ * Nothing is redacted while the whole of what a step holds is one unfinished
+ * line or one unfinished run of token characters, since nothing would be
+ * written either way; text that arrives a few characters at a time is
+ * therefore not read again on every push. Any other held text is: a push
+ * costs time in proportion to what is held.
  *
- * With the literal `values` given, a finished line is written at once unless
- * it ends like the beginning of a value, ends inside a pattern in several
- * parts (a line that is just `Authorization: Bearer`), or is key material
- * after a BEGIN line. A program that answers one line at a time and then
- * waits (a stdio MCP server, a REPL) therefore has each reply written when
- * it is produced, including one that mentions a BEGIN line in a sentence or
- * a JSON string. Without `values` the length alone is known, and one
- * character less than `longestValue` is kept back whatever the text is.
- *
- * Nothing is redacted while the whole of what is held is one unfinished line
- * or one unfinished run of token characters, or a key block from its BEGIN
- * line on that the new chunk continues with whole lines of base64, since
- * nothing would be written either way; text that arrives a few characters or
- * a line at a time is therefore not read again on every push. Any other
- * held text is: a push costs time in proportion to what is held.
+ * `longestValue` and `values` are accepted for callers that pass them; the
+ * values are read from the patterns themselves.
  */
 export function createStreamRedactor(
   patterns: readonly SecretPattern[] = BUILTIN_PATTERNS,
-  longestValue = 0,
+  _longestValue = 0,
   values?: readonly string[],
 ): StreamRedactor {
+  for (const pattern of patterns) {
+    if (!BUILTIN_PATTERNS.includes(pattern) && !VALUE_OF.has(pattern)) {
+      throw new TypeError(`A stream is redacted with the builtin patterns and the patterns of buildValuePatterns() only; "${pattern.kind}" is neither. Use redact() on the whole text for other patterns.`);
+    }
+  }
+  const literalsOf = (list: readonly SecretPattern[]): string[] => {
+    const found = new Set<string>();
+    for (const pattern of list) {
+      const value = VALUE_OF.get(pattern);
+      if (value !== undefined) found.add(value);
+    }
+    return [...found];
+  };
+  const steps: Array<{ push(text: string): string; end(): string }> = [createLongRunReader()];
+  const keyAt = patterns.indexOf(PRIVATE_KEY_PATTERN);
+  if (keyAt === -1) {
+    steps.push(createPatternStep(patterns, [...new Set([...literalsOf(patterns), ...(values ?? [])])]));
+  } else {
+    const before = patterns.slice(0, keyAt);
+    const after = patterns.slice(keyAt + 1).filter((pattern) => pattern !== PRIVATE_KEY_PATTERN);
+    if (before.length > 0) steps.push(createPatternStep(before, [...new Set([...literalsOf(before), ...(values ?? [])])]));
+    steps.push(createKeyBlockReader(`[REDACTED:${PRIVATE_KEY_PATTERN.kind}]`));
+    if (after.length > 0) steps.push(createPatternStep(after, literalsOf(after)));
+  }
+  return {
+    push(chunk: string): string {
+      let text = chunk;
+      for (const step of steps) {
+        if (text === '') return '';
+        text = step.push(text);
+      }
+      return text;
+    },
+    end(): string {
+      let text = '';
+      for (const step of steps) text = (text === '' ? '' : step.push(text)) + step.end();
+      return text;
+    },
+  };
+}
+
+/** One step of a stream redactor: a list of patterns, none of them the private key pattern. */
+function createPatternStep(patterns: readonly SecretPattern[], values: readonly string[]): StreamRedactor {
   let pending = '';
   /** `pending` is nothing but token characters. */
   let pendingIsRun = true;
   /** `pending` has no line break in it. */
   let pendingIsLine = true;
-  /** `pending` begins with the BEGIN line of a key block that is being held, and ends with a line break. */
-  let pendingIsKey = false;
-  const literals = values?.filter((v) => v && v.trim().length > 0);
+  const literals = values.filter((v) => v && v.trim().length > 0);
+  const written = literals.map(writtenForms);
   return {
     push(chunk: string): string {
       const raw = pending + chunk;
@@ -553,19 +866,27 @@ export function createStreamRedactor(
       const chunkBreak = chunk.lastIndexOf('\n');
       const isRun = pendingIsRun && chunkRun === 0;
       const isLine = pendingIsLine && chunkBreak < 0;
-      if ((isRun && end <= STREAM_MATCH_HOLDBACK) || (isLine && end <= 2 * STREAM_LINE_HOLDBACK)) {
+      if (isRun || (isLine && end <= 2 * STREAM_LINE_HOLDBACK)) {
         pending = raw;
         pendingIsRun = isRun;
         pendingIsLine = isLine;
         return '';
       }
-      if (pendingIsKey && end <= STREAM_KEY_BLOCK_HOLDBACK && KEY_LINES_ONLY.test(chunk)) {
-        pending = raw;
-        return '';
-      }
 
       const lineStart = chunkBreak >= 0 ? pending.length + chunkBreak + 1 : raw.lastIndexOf('\n') + 1;
-      const forValues = literals ? valuePrefixAtEnd(raw, literals) : Math.max(0, longestValue - 1);
+      let forValues = 0;
+      if (literals.length > 0) {
+        forValues = valuePrefixAtEnd(raw, literals);
+        // The forms that are not one run of token characters: the text may end inside one.
+        for (const { hex, bytes } of written) {
+          if (bytes !== null) forValues = Math.max(forValues, percentPrefixAtEnd(raw, bytes));
+          if (hex !== null) {
+            const tail = raw.slice(-hex.length * (1 + HEX_GAP_MAX));
+            forValues = Math.max(forValues, gappedPrefixAtEnd(asciiLower(tail), hex, isHexGap, HEX_GAP_MAX, betweenBytes));
+          }
+        }
+        forValues = Math.max(forValues, escapedValuePrefixAtEnd(raw, literals));
+      }
       const valueStart = end - Math.min(end, forValues);
       let cut = Math.min(valueStart, Math.max(lineStart, end - STREAM_LINE_HOLDBACK));
 
@@ -575,19 +896,12 @@ export function createStreamRedactor(
         run = pending.length;
         while (run > 0 && isTokenCharAt(raw, run - 1)) run--;
       }
-      if (run < cut && end - run <= STREAM_MATCH_HOLDBACK) cut = run;
+      if (run < cut) cut = run;
 
-      const { output, from, to, beforeKeys } = redactTracked(raw, patterns);
+      const { output, from, to } = redactTracked(raw, patterns);
 
       /** How many characters of the redacted text stand for input before `at`. */
       const redactedBefore = (at: number): number => firstNotBelow(from, at);
-
-      let keyBlock = -1;
-      if (beforeKeys) {
-        const open = openKeyBlock(beforeKeys.text, firstNotBelow(beforeKeys.from, valueStart));
-        if (open >= 0 && open < beforeKeys.text.length) keyBlock = beforeKeys.from[open];
-        if (keyBlock >= 0 && keyBlock < cut) cut = keyBlock;
-      }
 
       // A pattern in several parts that the text ends inside. Looked for in
       // the redacted text, which is what the pattern will be applied to (a
@@ -638,12 +952,15 @@ export function createStreamRedactor(
           if (matches[mid][1] <= cut) low = mid + 1;
           else high = mid;
         }
-        if (low < matches.length && matches[low][0] < cut && end - matches[low][0] <= STREAM_MATCH_HOLDBACK) cut = matches[low][0];
+        if (low < matches.length && matches[low][0] < cut) cut = matches[low][0];
 
         // Not inside a run of token characters.
-        let start = cut;
-        while (start > 0 && start < end && isTokenCharAt(raw, start - 1) && isTokenCharAt(raw, start)) start--;
-        if (end - start <= STREAM_MATCH_HOLDBACK) cut = start;
+        while (cut > 0 && cut < end && isTokenCharAt(raw, cut - 1) && isTokenCharAt(raw, cut)) cut--;
+
+        // Not inside an escape sequence, also when the rest of it is still
+        // to come: what follows the cut would be read as text of its own.
+        const sequence = ESCAPE_SEQUENCE_START.exec(raw.slice(Math.max(0, cut - ESCAPE_SEQUENCE_MAX), cut));
+        if (sequence) cut -= sequence[0].length;
 
         // Not between the two halves of a character outside the BMP, also
         // when the second half is still to come.
@@ -652,12 +969,9 @@ export function createStreamRedactor(
         if (cut === before) break;
       }
 
-      // The redacted form of everything before the cut. A match too long to
-      // hold is still cut through: its marker is written, never its text.
       pending = raw.slice(cut);
       pendingIsRun = run <= cut;
       pendingIsLine = lineStart <= cut;
-      pendingIsKey = keyBlock === cut && cut < end && raw.charCodeAt(end - 1) === 10;
       return output.slice(0, redactedBefore(cut));
     },
     end(): string {
@@ -665,7 +979,6 @@ export function createStreamRedactor(
       pending = '';
       pendingIsRun = true;
       pendingIsLine = true;
-      pendingIsKey = false;
       return out;
     },
   };
@@ -683,6 +996,22 @@ function valuePrefixAtEnd(text: string, values: readonly string[]): number {
 }
 
 /**
+ * As `valuePrefixAtEnd`, for a value that arrives with terminal escape
+ * sequences between its characters: how much of the end of `text`, escape
+ * sequences included, is the beginning of such a value.
+ */
+function escapedValuePrefixAtEnd(text: string, values: readonly string[]): number {
+  if (!text.includes('\u001b')) return 0;
+  const { plain, at } = withoutEscapes(text, ESCAPE_SEQUENCE_OR_START);
+  // Only as far back as the sequences between two characters stay short.
+  if (plain.length === 0 || text.length - 1 - at[plain.length - 1] > ESCAPE_GAP_MAX) return 0;
+  let near = plain.length - 1;
+  while (near > 0 && at[near] - at[near - 1] - 1 <= ESCAPE_GAP_MAX) near--;
+  const held = valuePrefixAtEnd(plain.slice(near), values);
+  return held === 0 ? 0 : text.length - at[plain.length - held];
+}
+
+/**
  * Convenience: returns true iff any pattern matches the input.
  * Use when you only need to decide "block / pass" without rewriting.
  */
@@ -691,13 +1020,8 @@ export function containsSecret(
   patterns: readonly SecretPattern[] = BUILTIN_PATTERNS
 ): boolean {
   if (typeof input !== 'string' || input.length === 0) return false;
-  for (const pattern of patterns) {
-    pattern.regex.lastIndex = 0;
-    if (pattern.regex.test(input)) {
-      return true;
-    }
-  }
-  return false;
+  // Decided by what redact() would replace, so the two never disagree.
+  return redact(input, patterns).findings.length > 0;
 }
 
 /**

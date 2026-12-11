@@ -37,6 +37,7 @@ describe('unit text', () => {
     <string>/opt/node/bin/node</string>
     <string>/opt/aquaman/dist/cli/index.js</string>
     <string>daemon</string>
+    <string>--wait-for-config</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -65,7 +66,7 @@ Description=aquaman credential proxy daemon
 
 [Service]
 Type=simple
-ExecStart="/opt/node/bin/node" "/opt/aquaman/dist/cli/index.js" daemon
+ExecStart="/opt/node/bin/node" "/opt/aquaman/dist/cli/index.js" daemon --wait-for-config
 Restart=on-failure
 Environment="PATH=/opt/node/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
@@ -93,7 +94,8 @@ WantedBy=default.target
   it('launchd agent: a path with spaces, &, <, > and quotes is escaped, one string per argument', () => {
     const plist = buildLaunchdPlist({ nodePath: `${awkward}/node`, cliPath: `${awkward}/cli.js`, configDir: awkward, configDirEnv: awkward });
     const escaped = '/Users/a b/R&amp;D &lt;x&gt;/it&apos;s &quot;node&quot;/50%/$HOME/back\\slash';
-    expect(plist).toContain(`    <string>${escaped}/node</string>\n    <string>${escaped}/cli.js</string>\n    <string>daemon</string>`);
+    expect(plist).toContain(`    <string>${escaped}/node</string>\n    <string>${escaped}/cli.js</string>\n    <string>daemon</string>
+    <string>--wait-for-config</string>`);
     expect(plist).toContain(`<string>${escaped}/daemon.log</string>`);
     expect(plist).toContain(`<key>AQUAMAN_CONFIG_DIR</key>\n    <string>${escaped}</string>`);
     expect(plist).toContain(`<string>${escaped}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>`);
@@ -107,7 +109,7 @@ WantedBy=default.target
     const unit = buildSystemdUnit({ nodePath: `${plain}/node`, cliPath: `${plain}/cli.js`, configDir: awkward, configDirEnv: awkward });
     const exec = '/Users/a b/R&D <x>/it\'s \\"node\\"/50%%/HOME/back\\\\slash';
     const envValue = '/Users/a b/R&D <x>/it\'s \\"node\\"/50%%/$HOME/back\\\\slash';
-    expect(unit).toContain(`ExecStart="${exec}/node" "${exec}/cli.js" daemon\n`);
+    expect(unit).toContain(`ExecStart="${exec}/node" "${exec}/cli.js" daemon --wait-for-config\n`);
     // `Environment=` does not expand variables, so nothing is doubled there.
     expect(unit).toContain(`Environment="AQUAMAN_CONFIG_DIR=${envValue}"\n`);
     expect(unit).toContain(`Environment="PATH=${exec}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"\n`);
@@ -405,6 +407,35 @@ describe.each(PLATFORMS)('installer on $platform', (p) => {
     // Nothing else appeared under the home directory: the unit and its parents only.
     expect(snapshot(w.home).filter((f) => !before.includes(f) && !w.unitPath.includes(f))).toEqual([]);
     expect(snapshot(path.dirname(w.unitPath))).toEqual([path.basename(w.unitPath)]);
+  });
+
+  it('after a yes from the daemon\'s dialog, writes the program that dialog named and not the one the command was run with', async () => {
+    const shown = { nodePath: '/daemon/bin/node', cliPath: '/daemon/aquaman/cli/index.js' };
+    w.answer = { outcome: 'approved', unit: shown };
+    const r = await installService(w.deps);
+    expect(r.exitCode).toBe(0);
+    const unit = fs.readFileSync(w.unitPath, 'utf-8');
+    expect(unit).toContain('/daemon/bin/node');
+    expect(unit).toContain('/daemon/aquaman/cli/index.js');
+    expect(unit).not.toContain(NODE);
+    expect(unit).not.toContain(CLI);
+    // The person is told which one runs, since it is not the one they ran.
+    expect(r.result['runs']).toContain('/daemon/bin/node /daemon/aquaman/cli/index.js');
+  });
+
+  it('says nothing more when the dialog named the program the command was run with', async () => {
+    w.answer = { outcome: 'approved', unit: { nodePath: NODE, cliPath: CLI } };
+    const r = await installService(w.deps);
+    expect(r.result['runs']).toBeUndefined();
+    expect(fs.readFileSync(w.unitPath, 'utf-8')).toBe(p.expected(w));
+  });
+
+  it('writes nothing when the program the dialog named cannot be put in a unit', async () => {
+    w.answer = { outcome: 'approved', unit: { nodePath: '/daemon/bin/no\nde', cliPath: CLI } };
+    const r = await installService(w.deps);
+    expect(r.exitCode).toBe(1);
+    expect(fs.existsSync(w.unitPath)).toBe(false);
+    expect(mutating(w.calls)).toEqual([]);
   });
 
   it('runs the tool by absolute path with a fixed environment that holds nothing of the caller\'s but the session address', async () => {

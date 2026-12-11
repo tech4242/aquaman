@@ -19,6 +19,8 @@
  * require all of them to be allowed.
  */
 
+import { isMethodField } from './body-overrides.js';
+
 export type RequestTarget =
   | {
       ok: true;
@@ -113,14 +115,33 @@ export function policyPathInterpretations(segments: string[]): string[] {
   return asLenientUpstream === asForwarded ? [asForwarded] : [asForwarded, asLenientUpstream];
 }
 
+/**
+ * The headers as policy reads them: a name written with `_` is also read
+ * under its name with `-`. An app server that hands headers on as CGI
+ * variables (Puma, Unicorn, PHP) cannot tell `X_HTTP_Method_Override` from
+ * `X-HTTP-Method-Override`, so a rule has to see both. The headers that are
+ * forwarded are not changed.
+ */
+export function policyHeadersOf(headers: Record<string, string | string[] | undefined>): Record<string, string | string[] | undefined> {
+  let folded: Record<string, string | string[] | undefined> | null = null;
+  for (const [name, value] of Object.entries(headers)) {
+    if (!name.includes('_') || value === undefined) continue;
+    folded ??= { ...headers };
+    const as = name.replace(/_/g, '-');
+    const there = folded[as];
+    folded[as] = [...(there === undefined ? [] : Array.isArray(there) ? there : [there]), ...(Array.isArray(value) ? value : [value])];
+  }
+  return folded ?? headers;
+}
+
 /** Headers some upstreams honour as the real method of a POST. */
 const METHOD_OVERRIDE_HEADERS = ['x-http-method-override', 'x-method-override', 'x-http-method'];
 
-/**
- * Query parameters some frameworks honour as the real method (`?_method=DELETE`:
- * Rails, Laravel, Express method-override).
+/*
+ * A `_method` query parameter is honoured by some frameworks as the real
+ * method (Rails, Laravel, Express method-override); `isMethodField()` says
+ * which names are that parameter.
  */
-const METHOD_OVERRIDE_PARAMS = ['_method'];
 
 /** `?query` as name/value pairs, percent-decoded where that is possible. */
 function queryPairs(search: string): Array<[string, string]> {
@@ -167,7 +188,7 @@ export function policyMethods(
     for (const v of Array.isArray(value) ? value : value ? [value] : []) add(v);
   }
   for (const [name, value] of queryPairs(search)) {
-    if (METHOD_OVERRIDE_PARAMS.includes(name.toLowerCase())) add(value);
+    if (isMethodField(name)) add(value);
   }
   return methods;
 }
@@ -213,4 +234,62 @@ export function policyPathOverrides(
     }
   }
   return { ok: true, paths };
+}
+
+/** How many override methods and paths one audit entry names, and how long each may be. */
+const OVERRIDES_LISTED_MAX = 8;
+const OVERRIDE_METHOD_MAX = 32;
+const OVERRIDE_PATH_MAX = 512;
+
+/**
+ * What a request names besides its own method and path, for its audit entry:
+ * the other methods of `policyMethods()` and the paths of
+ * `policyPathOverrides()`. Undefined when it names nothing. An override that
+ * is left out of the answer (it does not parse, `withheld` says it must not be
+ * written down, it is too long, or there are more than the entry holds) sets
+ * `unread`, so an entry never passes for the whole of what was sent.
+ */
+export function requestOverrides(
+  method: string,
+  headers: Record<string, string | string[] | undefined>,
+  search = '',
+  withheld: (text: string) => boolean = () => false,
+): { methods?: string[]; paths?: string[]; unread?: true } | undefined {
+  let unread = false;
+  const keep = (all: string[], max: number, shape?: RegExp): string[] => {
+    const kept: string[] = [];
+    for (const text of all) {
+      if (text.length > max || (shape && !shape.test(text)) || withheld(text) || kept.length >= OVERRIDES_LISTED_MAX) unread = true;
+      else kept.push(text);
+    }
+    return kept;
+  };
+  // A `_method` parameter is decoded, so what it names can hold any character; only a plain method name is written down.
+  const methods = keep(policyMethods(method, headers, search).slice(1), OVERRIDE_METHOD_MAX, /^[A-Z][A-Z0-9_-]*$/);
+  const named = policyPathOverrides(headers);
+  if (!named.ok) unread = true;
+  const paths = keep(named.ok ? named.paths : [], OVERRIDE_PATH_MAX);
+  if (methods.length === 0 && paths.length === 0 && !unread) return undefined;
+  return { ...(methods.length ? { methods } : {}), ...(paths.length ? { paths } : {}), ...(unread ? { unread: true as const } : {}) };
+}
+
+/**
+ * Add the methods a request body named to what the entry says of the
+ * request, under the same bounds as `requestOverrides()`.
+ */
+export function withBodyOverrides(
+  also: { methods?: string[]; paths?: string[]; unread?: true } | undefined,
+  method: string,
+  found: { methods: string[]; unread: boolean },
+  withheld: (text: string) => boolean = () => false,
+): { methods?: string[]; paths?: string[]; unread?: true } | undefined {
+  const methods = [...(also?.methods ?? [])];
+  let unread = also?.unread === true || found.unread;
+  for (const m of found.methods) {
+    if (m === method.toUpperCase() || methods.includes(m)) continue;
+    if (m.length > OVERRIDE_METHOD_MAX || !/^[A-Z][A-Z0-9_-]*$/.test(m) || withheld(m) || methods.length >= OVERRIDES_LISTED_MAX) unread = true;
+    else methods.push(m);
+  }
+  if (methods.length === 0 && !also?.paths?.length && !unread) return undefined;
+  return { ...(methods.length ? { methods } : {}), ...(also?.paths?.length ? { paths: also.paths } : {}), ...(unread ? { unread: true as const } : {}) };
 }

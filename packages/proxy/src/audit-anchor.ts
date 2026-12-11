@@ -1,34 +1,37 @@
 /**
  * The audit log's anchor.
  *
- * The log's hash chain is unkeyed and lives in one directory, so the chain
- * alone cannot show that the end of the log was cut off, that the log was
+ * The log's hash chains are unkeyed and live in one directory, so the chains
+ * alone cannot show that the end of one was cut off, that the log was
  * emptied or deleted, or that it was rebuilt from scratch: each of those
- * leaves a chain that is valid on its own terms. The anchor is a small record
- * of where the log ended and where it is supposed to begin,
- * `{ v, seq, hash, at, from }`, kept in the credential store under a reserved
- * service name. `aquaman audit verify` compares the two: the log must reach
- * the anchored sequence, hold the anchored hash there, and begin no later
- * than `from`.
+ * leaves chains that are valid on their own terms. The anchor is a small
+ * record kept in the credential store under a reserved service name:
+ * `{ v: 2, chains, from, at }`. `chains` holds the last entry (sequence and
+ * hash) of each chain that no later chain has sealed; a chain's first entry
+ * seals the chains that were on disk when it began, so the anchor reaches the
+ * older ones through the newer. `from` is the oldest chain that is supposed
+ * to be on disk. `aquaman audit verify` compares the two: each anchored
+ * chain must be there, reach the anchored sequence and hold the anchored
+ * hash at it, and no chain a seal names may be gone unless it is older than
+ * `from`.
  *
- * `from` is the lowest sequence that is supposed to be on disk. Pruning old
- * archives is the only thing that raises it, so a log that begins later than
- * its anchor says has lost entries some other way.
+ * Pruning is the only thing that moves `from`, and the anchor is written
+ * before the chains are deleted.
  *
- * A process that writes the log writes the anchor: at most once per interval
- * while entries arrive, at once after it pruned, never while idle, and once
- * more on graceful shutdown. Several processes may write one log and one
- * anchor, so each write starts from the anchor the store holds at that
- * moment. An anchor only moves forward. The one way back is
- * `aquaman audit accept`, which a person confirms at a terminal.
+ * A process that writes entries writes the anchor for its own chain: at most
+ * once per interval while entries arrive, at once when chains are to be
+ * pruned, never while idle, and once more on graceful shutdown. Several
+ * processes share the record, so each write starts from what the store
+ * holds at that moment, changes its own chain's line and removes what its
+ * chains have sealed, and looks once more afterwards that its line is there.
+ * The one way back is `aquaman audit accept`, which a person confirms.
  *
  * What the anchor does not cover: entries written after the last anchor (up
- * to one interval's worth), an anchor written without `from`, and software
- * that can write to the credential store, which can move the anchor as well
- * as the log.
+ * to one interval's worth), and software that can write to the credential
+ * store, which can change the anchor as well as the log.
  */
 
-import type { AuditLogger, ChainVerification } from './core/audit/logger.js';
+import { LEGACY_CHAIN, chainCoverage, chainOlder, type AuditLogger, type ChainHead, type ChainVerification } from './core/audit/logger.js';
 import type { CredentialStore } from './core/credentials/store.js';
 import { RESERVED_SERVICE } from './broker-scope.js';
 import { isVaultLocked } from './core/credentials/vault-lock.js';
@@ -40,19 +43,13 @@ export const DEFAULT_ANCHOR_INTERVAL_SECONDS = 60;
 export const DEFAULT_ANCHOR_STOP_TIMEOUT_MS = 5000;
 
 export interface AuditAnchor {
-  v: 1;
-  /** Sequence of the anchored entry. */
-  seq: number;
-  /** Hash of the anchored entry. */
-  hash: string;
+  v: 2;
+  /** The last anchored entry of each chain that no later chain has sealed. For the legacy chain, `from` is the sequence it begins at. */
+  chains: Record<string, ChainHead>;
+  /** The oldest chain that is supposed to be on disk: the oldest there when the anchor was first written, moved only by pruning. Absent while the log from before chains is still there. */
+  from?: string;
   /** When the anchor was written, ISO 8601. */
   at: string;
-  /**
-   * The lowest sequence that was supposed to be on disk when the anchor was
-   * written. Absent on an anchor written without it; such an anchor says
-   * nothing about where the log begins.
-   */
-  from?: number;
 }
 
 /** The stored value is there but is not an anchor. */
@@ -87,12 +84,19 @@ export function resolveAnchorInterval(config: { audit?: { anchorIntervalSeconds?
 /** A store that keeps values in memory and can be asked to read past that (`CachingStore`). */
 type MaybeCached = CredentialStore & { getFresh?(service: string, key: string): Promise<string | null> };
 
+
+const isHead = (h: unknown): h is ChainHead => {
+  const head = h as Partial<ChainHead> | null;
+  return !!head && typeof head === 'object' && Number.isSafeInteger(head.seq) && (head.seq as number) >= 1 &&
+    typeof head.hash === 'string' && /^[0-9a-f]{64}$/.test(head.hash) &&
+    (head.from === undefined || (Number.isSafeInteger(head.from) && head.from >= 1));
+};
+
 /**
- * Read the anchor. `null` when there is none; throws when the store fails or
- * the value is not an anchor. A serving process reads it through a store
- * that may cache, and the anchor another process wrote in the meantime must
- * not be answered from memory, so the read goes to the backend where the
- * store offers that.
+ * The anchor the store holds, or null. Read past any cache. An anchor an
+ * earlier version wrote (`{ v: 1, seq, hash, at, from }`) is the anchor of
+ * the legacy chain. Throws `AuditAnchorFormatError` for a value that is not
+ * an anchor, and whatever the store throws when it cannot be read.
  */
 export async function readAuditAnchor(store: CredentialStore): Promise<AuditAnchor | null> {
   const cached: MaybeCached = store;
@@ -106,100 +110,89 @@ export async function readAuditAnchor(store: CredentialStore): Promise<AuditAnch
   } catch {
     parsed = null;
   }
-  const a = parsed as Partial<AuditAnchor> | null;
-  if (
-    !a || typeof a !== 'object' || a.v !== 1 ||
-    !Number.isSafeInteger(a.seq) || (a.seq as number) < 1 ||
-    typeof a.hash !== 'string' || !/^[0-9a-f]{64}$/.test(a.hash) ||
-    typeof a.at !== 'string' ||
-    (a.from !== undefined && (!Number.isSafeInteger(a.from) || a.from < 1))
-  ) {
-    throw new AuditAnchorFormatError(`the value stored at ${RESERVED_SERVICE}/${AUDIT_ANCHOR_KEY} is not an audit anchor`);
+  const a = parsed as { v?: unknown; chains?: unknown; from?: unknown; at?: unknown; seq?: unknown; hash?: unknown } | null;
+  const bad = () => new AuditAnchorFormatError(`the value stored at ${RESERVED_SERVICE}/${AUDIT_ANCHOR_KEY} is not an audit anchor`);
+  if (!a || typeof a !== 'object' || typeof a.at !== 'string') throw bad();
+  if (a.v === 1) {
+    const head = { seq: a.seq, hash: a.hash, from: a.from === undefined ? 1 : a.from };
+    if (!isHead(head)) throw bad();
+    return { v: 2, chains: { [LEGACY_CHAIN]: head }, at: a.at };
   }
-  return { v: 1, seq: a.seq as number, hash: a.hash, at: a.at, ...(a.from === undefined ? {} : { from: a.from }) };
+  if (a.v !== 2 || !a.chains || typeof a.chains !== 'object' || Array.isArray(a.chains) || (a.from !== undefined && typeof a.from !== 'string')) throw bad();
+  const chains: Record<string, ChainHead> = {};
+  for (const [id, head] of Object.entries(a.chains as Record<string, unknown>)) {
+    if (!isHead(head)) throw bad();
+    chains[id] = { seq: head.seq, hash: head.hash, ...(head.from === undefined ? {} : { from: head.from }) };
+  }
+  return { v: 2, chains, at: a.at, ...(a.from === undefined ? {} : { from: a.from as string }) };
 }
 
-/** Store an anchor for this position through the store's own `set`. */
-export async function writeAuditAnchor(store: CredentialStore, position: { seq: number; hash: string; from?: number }): Promise<AuditAnchor> {
-  const anchor: AuditAnchor = {
-    v: 1,
-    seq: position.seq,
-    hash: position.hash,
-    at: new Date().toISOString(),
-    ...(position.from === undefined ? {} : { from: position.from }),
-  };
-  await store.set(RESERVED_SERVICE, AUDIT_ANCHOR_KEY, JSON.stringify(anchor));
-  return anchor;
+/** Store this anchor through the store's own `set`. */
+export async function writeAuditAnchor(store: CredentialStore, anchor: { chains: Record<string, ChainHead>; from?: string }): Promise<AuditAnchor> {
+  const written: AuditAnchor = { v: 2, chains: anchor.chains, ...(anchor.from === undefined ? {} : { from: anchor.from }), at: new Date().toISOString() };
+  await store.set(RESERVED_SERVICE, AUDIT_ANCHOR_KEY, JSON.stringify(written));
+  return written;
 }
+
+const sameAnchor = (a: { chains: Record<string, ChainHead>; from?: string }, b: { chains: Record<string, ChainHead>; from?: string }): boolean => {
+  const ids = Object.keys(a.chains);
+  return a.from === b.from && ids.length === Object.keys(b.chains).length &&
+    ids.every((id) => b.chains[id] !== undefined && b.chains[id].seq === a.chains[id].seq && b.chains[id].hash === a.chains[id].hash && b.chains[id].from === a.chains[id].from);
+};
 
 export interface AnchorComparison {
-  /**
-   * `matches`: the log holds the anchored hash at the anchored sequence.
-   * `truncated`: the log ends before the anchored sequence.
-   * `missing`: there is no log, or it has no entries.
-   * `rebuilt`: the log has a different entry at the anchored sequence.
-   * `unverifiable`: the log goes past the anchored sequence, and no retained file holds that entry.
-   * `head_missing`: the log begins later than the anchor's `from`.
-   */
-  state: 'matches' | 'truncated' | 'missing' | 'rebuilt' | 'unverifiable' | 'head_missing';
-  /** Entries in the log after the anchored one; they are not anchored yet. */
+  state: 'matches' | 'truncated' | 'missing' | 'rebuilt' | 'head_missing';
+  /** Entries nothing vouches for yet; counted when the whole log was read. */
   unanchored: number;
   message: string;
 }
 
+const nameOf = (chain: string): string => (chain === LEGACY_CHAIN ? 'the log from before chains' : `chain ${chain}`);
+
 /**
- * Compare the log on disk with an anchor. `lastSeq` is the sequence of the
- * log's newest entry and `firstSeq` the sequence it begins at.
+ * Compare the log on disk with an anchor. With `read` (every chain read and
+ * checked) the seals are followed too: a sealed chain that is gone must be
+ * older than the anchor's `from`. Without it only the anchored chains are
+ * looked at, from the ends of their files.
  */
-export async function compareLogWithAnchor(
-  logger: AuditLogger,
-  anchor: AuditAnchor,
-  lastSeq: number = logger.getPosition().lastSeq,
-  firstSeq: number | null = logger.getRetainedFrom(),
-): Promise<AnchorComparison> {
-  if (lastSeq === 0) {
-    return {
-      state: 'missing',
-      unanchored: 0,
-      message: `the log is missing or empty, and the anchor (written ${anchor.at}) records an entry at sequence ${anchor.seq}`,
-    };
+export async function compareLogWithAnchor(logger: AuditLogger, anchor: AuditAnchor, read?: ChainVerification): Promise<AnchorComparison> {
+  const fail = (state: AnchorComparison['state'], message: string): AnchorComparison => ({ state, unanchored: 0, message });
+  const pruned = (chain: string) => anchor.from !== undefined && chainOlder(chain, anchor.from);
+  for (const [chain, head] of Object.entries(anchor.chains)) {
+    const report = read?.chains.find((c) => c.id === chain);
+    const onDisk: ChainHead | null = read
+      ? (report ? { seq: report.lastSeq, hash: report.lastHash, ...(report.firstSeq === null ? {} : { from: report.firstSeq }) } : null)
+      : logger.headOf(chain);
+    if (onDisk === null) {
+      if (pruned(chain)) continue;
+      return fail('missing', `${nameOf(chain)} is missing, and the anchor (written ${anchor.at}) records an entry at sequence ${head.seq} of it`);
+    }
+    if (onDisk.seq < head.seq) {
+      return fail('truncated', `${nameOf(chain)} is truncated: it ends at sequence ${onDisk.seq}, and the anchor (written ${anchor.at}) records an entry at sequence ${head.seq}`);
+    }
+    const hash = onDisk.seq === head.seq ? onDisk.hash : await logger.hashAt(chain, head.seq);
+    if (hash !== head.hash) {
+      return fail('rebuilt', `${nameOf(chain)} was rebuilt: its entry at sequence ${head.seq} is not the one the anchor (written ${anchor.at}) records`);
+    }
+    if (head.from !== undefined && onDisk.from !== undefined && onDisk.from > head.from) {
+      return fail('head_missing', `entries ${head.from} to ${onDisk.from - 1} of ${nameOf(chain)} are missing: they were on disk when the anchor was written (${anchor.at}), and it now begins at sequence ${onDisk.from}`);
+    }
   }
-  if (lastSeq < anchor.seq) {
-    return {
-      state: 'truncated',
-      unanchored: 0,
-      message: `the log is truncated: it ends at sequence ${lastSeq}, and the anchor (written ${anchor.at}) records an entry at sequence ${anchor.seq}`,
-    };
+  if (!read) return { state: 'matches', unanchored: 0, message: 'the anchor matches the log' };
+  const gone = read.missing.filter((chain) => !pruned(chain));
+  if (gone.length > 0) {
+    return fail('head_missing', `${gone.length === 1 ? nameOf(gone[0]) + ' is' : `${gone.length} chains (${gone.map(nameOf).join(', ')}) are`} missing: a later chain sealed ${gone.length === 1 ? 'it' : 'them'}, and the anchor (written ${anchor.at}) says the log begins ${anchor.from === undefined ? 'with its first chain' : `at chain ${anchor.from}`}`);
   }
-  const hash = await logger.hashAt(anchor.seq);
-  if (hash === null) {
-    return {
-      state: 'unverifiable',
-      unanchored: 0,
-      message: `the log reaches sequence ${lastSeq}, and no retained file holds the anchored entry (sequence ${anchor.seq}, written ${anchor.at}), so the log cannot be tied to its anchor`,
-    };
-  }
-  if (hash !== anchor.hash) {
-    return {
-      state: 'rebuilt',
-      unanchored: 0,
-      message: `the log was rebuilt: its entry at sequence ${anchor.seq} is not the one the anchor (written ${anchor.at}) records`,
-    };
-  }
-  if (anchor.from !== undefined && firstSeq !== null && firstSeq > anchor.from) {
-    return {
-      state: 'head_missing',
-      unanchored: 0,
-      message: `entries ${anchor.from} to ${firstSeq - 1} are missing: they were on disk when the anchor was written (${anchor.at}), and the log now begins at sequence ${firstSeq}`,
-    };
-  }
-  return { state: 'matches', unanchored: lastSeq - anchor.seq, message: `the anchor matches the entry at sequence ${anchor.seq}` };
+  const covered = chainCoverage(read.chains, Object.fromEntries(Object.entries(anchor.chains).map(([chain, head]) => [chain, head.seq])));
+  const unanchored = read.chains.reduce((n, chain) => n + Math.max(0, chain.lastSeq - Math.max(covered.get(chain.id) ?? 0, (chain.firstSeq ?? 1) - 1)), 0);
+  const anchoredChains = Object.keys(anchor.chains).length;
+  return { state: 'matches', unanchored, message: `the anchor matches the log (${anchoredChains} ${anchoredChains === 1 ? 'chain' : 'chains'} anchored)` };
 }
 
 export interface AuditAnchorWriterOptions {
   logger: AuditLogger;
   store: CredentialStore;
-  /** Seconds between writes at most. `0` or below: nothing is read or written. */
+  /** Seconds between writes at most. `0` or below: nothing is anchored; an anchor already stored is still told where the log begins before chains are pruned. */
   intervalSeconds: number;
   /** Where failures are printed. Default: stderr. */
   report?: (line: string) => void;
@@ -212,67 +205,58 @@ export interface AuditAnchorWriter {
   readonly ready: Promise<void>;
   /** Write the anchor now if the log has grown since the last one. Never rejects. */
   flush(): Promise<void>;
-  /**
-   * For the moment a locked vault was opened: compare the log with the
-   * stored anchor if that could not be done at start, then write the anchor
-   * if the log has grown. Never rejects.
-   */
+  /** Compare the log with the stored anchor if that has not been possible yet (a vault that was locked), then write. Never rejects. */
   recheck(): Promise<void>;
-  /**
-   * Stop listening to the logger and write a last anchor. Never rejects, and
-   * settles after `stopTimeoutMs` at the latest: a store that does not answer
-   * must not keep a stopping process alive.
-   */
   stop(): Promise<void>;
   /** Whether anchoring is paused because the log did not match its anchor at start. */
   isPaused(): boolean;
 }
 
 /**
- * Keep the anchor in `store` up to date with `logger`.
+ * Where the anchor is to say the log begins: the oldest chain that stays on
+ * disk once `pruned` are gone, or undefined when the legacy log stays
+ * (nothing was pruned). An anchor that is already stored keeps what it says
+ * unless chains are to be pruned: a chain that is gone for any other reason
+ * has to stay missing, and the next write must not excuse it.
+ */
+function beginsAt(logger: AuditLogger, pruned: Set<string>, stored: AuditAnchor | null): string | undefined {
+  if (stored !== null && pruned.size === 0) return stored.from;
+  const first = logger.listChains().find((chain) => !pruned.has(chain.id))?.id;
+  const from = first === undefined || first === LEGACY_CHAIN ? undefined : first;
+  // It only moves forward.
+  if (stored?.from !== undefined && (from === undefined || chainOlder(from, stored.from))) return stored.from;
+  return from;
+}
+
+/**
+ * Keep the anchor up to date for one logger. Start it right after the logger
+ * and stop it on shutdown.
  *
- * Writes are debounced: the first entry after a write starts a timer, and
- * every entry that arrives before it fires rides on the same write. With no
- * entries there is no timer and no write, which matters for backends where a
- * write runs a CLI, prompts, or re-encrypts a file.
- *
- * Nothing here can fail a request or stop the process: a store that cannot
- * be read or written is reported as `AUDIT FAILURE: ...` and tried again at
- * the next interval.
+ * On start the anchored chains on disk are compared with the stored anchor.
+ * If one is behind it, differs from it or is gone, that is reported as an
+ * `AUDIT FAILURE:` line and anchoring pauses until `aquaman audit accept`,
+ * so the finding is not overwritten. A failed read or write is reported the
+ * same way and retried; it never fails a request.
  */
 export function createAuditAnchorWriter(opts: AuditAnchorWriterOptions): AuditAnchorWriter {
   const { logger, store } = opts;
   const report = opts.report ?? ((line: string) => console.error(line));
   const intervalMs = opts.intervalSeconds * 1000;
+  const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+  const anchoring = intervalMs > 0;
 
-  if (!(intervalMs > 0)) {
-    const nothing = Promise.resolve();
-    return { ready: nothing, flush: () => nothing, recheck: () => nothing, stop: () => nothing, isPaused: () => false };
-  }
-
-  /** The anchor this writer last read or wrote. `undefined` until the store has been read; `null` when it holds none. */
-  let anchored: AuditAnchor | null | undefined;
+  let loaded = false;
   let paused = false;
   let stale = false;
   let stopped = false;
   let timer: NodeJS.Timeout | null = null;
   let chain: Promise<void> = Promise.resolve();
-  // Where the log began when this process opened it. The logger's own figure
-  // goes up when it prunes, and that must not look like missing entries.
-  const firstSeqAtStart = logger.getRetainedFrom();
+  /** Chains a writer wants gone; they go once the anchor says the log begins after them. */
+  const toPrune = new Set<string>();
+  const retryNote = anchoring ? `It is tried again in ${opts.intervalSeconds} seconds. Run: aquaman doctor` : 'It is tried again when the next chain begins. Run: aquaman doctor';
 
-  const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-  const retryNote = `It is tried again in ${opts.intervalSeconds} seconds. Run: aquaman doctor`;
-
-  /**
-   * A locked vault is a state a person ends with `aquaman unlock`, not a
-   * failure of the audit log and not a sign of tampering: entries are still
-   * written and chained, and the comparison with the anchor and the next
-   * anchor write happen once the vault is open. It is said once per locked
-   * spell, in plain words, and tried again every interval without a line.
-   * What it costs is stated where the anchor's limits are: entries written
-   * while the vault is locked are not anchored until it is unlocked.
-   */
+  // A locked vault is a state the person ends with `aquaman unlock`, not a
+  // fault and not a sign of tampering: it is said once, in plain words.
   let lockedNoted = false;
   const noteLocked = (): void => {
     if (lockedNoted) return;
@@ -294,7 +278,7 @@ export function createAuditAnchorWriter(opts: AuditAnchorWriterOptions): AuditAn
         noteLocked();
       } else if (err instanceof AuditAnchorFormatError) {
         paused = true;
-        anchored = null;
+        loaded = true;
         report(`AUDIT FAILURE: ${reason(err)}, so the audit log cannot be checked against it. No new anchor is written. Run: aquaman audit verify`);
       } else {
         report(`AUDIT FAILURE: could not read the audit anchor from the credential store: ${reason(err)}. Requests are still served and logged. ${retryNote}`);
@@ -306,16 +290,10 @@ export function createAuditAnchorWriter(opts: AuditAnchorWriterOptions): AuditAn
   /** Read the stored anchor once and compare the log with it. False when the store could not be read. */
   const load = async (): Promise<boolean> => {
     const found = await readStored();
-    // A value that is not an anchor is a finding, not a store that failed: nothing is retried.
     if (found === false) return paused;
-    anchored = found;
+    loaded = true;
     if (found) {
-      let comparison = await compareLogWithAnchor(logger, found, logger.getPosition().lastSeq, firstSeqAtStart);
-      if (comparison.state === 'truncated' || comparison.state === 'missing') {
-        // What this process knows of the log ends at its own last write, and
-        // another process may have written and anchored since. The files decide.
-        comparison = await compareLogWithAnchor(logger, found, (await logger.verifyChain()).lastSeq, firstSeqAtStart);
-      }
+      const comparison = await compareLogWithAnchor(logger, found);
       if (comparison.state !== 'matches') {
         paused = true;
         const lead = comparison.state === 'truncated' || comparison.state === 'missing'
@@ -323,55 +301,97 @@ export function createAuditAnchorWriter(opts: AuditAnchorWriterOptions): AuditAn
           : 'the audit log does not match its anchor';
         report(
           `AUDIT FAILURE: ${lead}: ${comparison.message}. Requests are still served and logged. ` +
-          `The anchor is left as it is and no new one is written. Run: aquaman audit verify. ${FIX_ACCEPT}`,
+          `The anchor is left as it is, no new one is written and no old chains are deleted until then. Run: aquaman audit verify. ${FIX_ACCEPT}`,
         );
         return true;
       }
     }
-    // Entries no anchor covers yet (a first start, or a process that was killed) get one at the next interval.
-    if (logger.getPosition().lastSeq > (found?.seq ?? 0)) markStale();
+    if (logger.getPosition().chain !== null) markStale();
     return true;
+  };
+
+  /** What the record should hold, starting from what it holds: this logger's line, without what its chains sealed or what is pruned. */
+  const next = (stored: AuditAnchor | null): { chains: Record<string, ChainHead>; from?: string } => {
+    const chains: Record<string, ChainHead> = { ...(stored?.chains ?? {}) };
+    const position = logger.getPosition();
+    // The file may have been pruned by another process; a chain that is gone is not anchored again.
+    if (anchoring && position.chain !== null && logger.headOf(position.chain) !== null && !((chains[position.chain]?.seq ?? 0) >= position.lastSeq)) {
+      chains[position.chain] = { seq: position.lastSeq, hash: position.lastHash };
+    }
+    if (anchoring) {
+      for (const [sealed, seq] of logger.sealedByOwn()) {
+        if (chains[sealed] !== undefined && chains[sealed].seq <= seq) delete chains[sealed];
+      }
+    }
+    let from = beginsAt(logger, toPrune, stored);
+    // Never earlier than this process already wrote: a record another process put back from an older reading does not undo it.
+    if (wroteFrom !== undefined && (from === undefined || chainOlder(from, wroteFrom))) from = wroteFrom;
+    wroteFrom = from;
+    for (const id of Object.keys(chains)) {
+      if (toPrune.has(id) || (from !== undefined && chainOlder(id, from))) delete chains[id];
+    }
+    return { chains, ...(from === undefined ? {} : { from }) };
+  };
+
+  // Chains are deleted only when the record was found to begin after them at
+  // the start of a write, never on the strength of the write just made:
+  // another process that read the record before that write may still put its
+  // older `from` back, and by the next write it has.
+  let wroteFrom: string | undefined;
+  const prune = (from: string | undefined): void => {
+    const gone = [...toPrune].filter((id) => from !== undefined && chainOlder(id, from));
+    for (const id of gone) toPrune.delete(id);
+    if (gone.length === 0) return;
+    try {
+      logger.removeChains(gone);
+    } catch (err) {
+      report(`AUDIT FAILURE: old audit chains could not be removed: ${reason(err)}. They are removed when the next chain begins.`);
+    }
   };
 
   const write = async (): Promise<void> => {
     if (!stale) return;
-    if (anchored === undefined && !(await load())) return;
-    if (paused) {
-      stale = false;
-      return;
-    }
-    // Cleared before the store is touched, so an entry that arrives meanwhile asks for another write.
+    if (!loaded && !(await load())) return;
     stale = false;
-    // Another process may anchor the same log, so what the store holds now
-    // decides what is written, not what this process wrote last.
-    const stored = await readStored();
-    if (stored === false) {
-      stale = !paused;
-      return;
-    }
-    const position = logger.getPosition();
-    const from = Math.max(logger.getRetainedFrom(), stored?.from ?? 1);
-    // Forward only: the sequence never goes back and `from` never goes down.
-    const ahead = stored !== null && stored.seq >= position.lastSeq ? stored : null;
-    if (ahead && ahead.from !== undefined && ahead.from >= from) {
-      anchored = ahead;
-      return;
-    }
-    // An anchor that is already as far on keeps its entry and only learns where the log begins.
-    const target = ahead ?? { seq: position.lastSeq, hash: position.lastHash };
-    try {
-      anchored = await writeAuditAnchor(store, { seq: target.seq, hash: target.hash, from });
-    } catch (err) {
-      stale = true;
-      if (isVaultLocked(err)) {
-        noteLocked();
+    if (paused) return;
+    // Another process may have written meanwhile, so the write starts from
+    // what the store holds now, and afterwards looks that its own line stayed.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const stored = await readStored();
+      if (stored === false) {
+        stale = !paused;
         return;
       }
-      report(
-        `AUDIT FAILURE: could not write the audit anchor to the credential store: ${reason(err)}. ` +
-        `Requests are still served and logged; entries after sequence ${stored?.seq ?? 0} are not anchored yet. ${retryNote}`,
-      );
+      // With anchoring off an anchor is only kept true about where the log begins; none is made.
+      if (!anchoring && stored === null) {
+        prune(beginsAt(logger, toPrune, null));
+        return;
+      }
+      // What the record said before this write may be acted on; what this write says, at the next one.
+      if (attempt === 0) prune(stored?.from);
+      const wanted = next(stored);
+      if (stored !== null && sameAnchor(wanted, stored)) {
+        if (toPrune.size > 0) stale = true;
+        return;
+      }
+      try {
+        // The anchor must not say more of this chain than the disk holds after a power cut.
+        logger.flushChain();
+        await writeAuditAnchor(store, wanted);
+      } catch (err) {
+        stale = true;
+        if (isVaultLocked(err)) {
+          noteLocked();
+          return;
+        }
+        report(
+          `AUDIT FAILURE: could not write the audit anchor to the credential store: ${reason(err)}. ` +
+          `Requests are still served and logged; entries since the last anchor are not anchored yet. ${retryNote}`,
+        );
+        return;
+      }
     }
+    stale = true;
   };
 
   /** One write at a time, in order; the returned promise never rejects. */
@@ -383,12 +403,11 @@ export function createAuditAnchorWriter(opts: AuditAnchorWriterOptions): AuditAn
   };
 
   const arm = (): void => {
-    if (timer || stopped) return;
+    if (timer || stopped || !anchoring) return;
     timer = setTimeout(() => {
       timer = null;
       void enqueue().then(() => { if (stale) arm(); });
     }, intervalMs);
-    // The timer alone must not keep a process alive that is otherwise done.
     timer.unref();
   };
 
@@ -403,38 +422,34 @@ export function createAuditAnchorWriter(opts: AuditAnchorWriterOptions): AuditAn
       timer = null;
     }
     await enqueue();
-    // A write that failed is tried again at the next interval, entries or not.
     if (stale) arm();
   };
 
-  logger.onEntryWritten(markStale);
-  // Pruning moved the beginning of the log. Until the anchor says so, the
-  // log looks as if it had lost its early entries, so this write does not
-  // wait for the interval.
-  logger.onPruned(() => {
+  if (anchoring) logger.onEntryWritten(markStale);
+  // Chains are deleted only after the anchor says the log begins after them,
+  // so that write is not left to the next interval.
+  logger.gatePruning((chains) => {
+    for (const id of chains) toPrune.add(id);
     stale = true;
     void flush();
   });
-  const ready = (chain = chain.then(async () => { await load(); }).catch((err) => {
+  const failed = (err: unknown) => {
     report(`AUDIT FAILURE: the audit log could not be compared with its anchor: ${reason(err)}. ${retryNote}`);
-  }));
+  };
+  const ready = anchoring ? (chain = chain.then(async () => { await load(); }).catch(failed)) : Promise.resolve();
+  if (!anchoring) loaded = true;
 
   return {
     ready,
     flush,
     async recheck() {
-      chain = chain.then(async () => {
-        if (anchored === undefined) await load();
-      }).catch((err) => {
-        report(`AUDIT FAILURE: the audit log could not be compared with its anchor: ${reason(err)}. ${retryNote}`);
-      });
+      chain = chain.then(async () => { if (!loaded) await load(); }).catch(failed);
       await chain;
       await flush();
     },
     async stop() {
       stopped = true;
       logger.onEntryWritten(null);
-      logger.onPruned(null);
       const limit = opts.stopTimeoutMs ?? DEFAULT_ANCHOR_STOP_TIMEOUT_MS;
       let deadline: NodeJS.Timeout | undefined;
       const late = await Promise.race([
@@ -442,10 +457,11 @@ export function createAuditAnchorWriter(opts: AuditAnchorWriterOptions): AuditAn
         new Promise<boolean>((resolve) => { deadline = setTimeout(() => resolve(true), limit); }),
       ]);
       clearTimeout(deadline);
+      logger.gatePruning(null);
       if (late) {
         report(
           `AUDIT FAILURE: the last audit anchor was not written: the credential store did not answer within ${limit} ms while stopping. ` +
-          `Entries after sequence ${anchored?.seq ?? 0} are not anchored until a proxy runs again. Run: aquaman audit verify`,
+          'Entries since the last anchor are not anchored until a process seals or anchors them. Run: aquaman audit verify',
         );
       }
     },
@@ -453,11 +469,7 @@ export function createAuditAnchorWriter(opts: AuditAnchorWriterOptions): AuditAn
   };
 }
 
-/**
- * Start anchoring for a process that owns the audit logger and a credential
- * store while it serves. Returns at once; the first comparison runs in the
- * background so a slow backend does not hold up the listener.
- */
+/** The anchor writer for a serving process, with the interval its config asks for. */
 export function startAuditAnchor(
   config: { audit: { enabled: boolean; anchorIntervalSeconds?: unknown } },
   logger: AuditLogger,
@@ -471,24 +483,17 @@ export function startAuditAnchor(
 }
 
 export interface AuditVerification {
-  /** The chain is valid and nothing about the anchor contradicts the log. */
+  /** Every chain is valid and nothing about the anchor contradicts the log. */
   valid: boolean;
   chain: ChainVerification;
   anchor: {
-    /**
-     * `matches`, `truncated`, `missing`, `rebuilt`, `unverifiable`, `head_missing`: see `AnchorComparison`.
-     * `not_anchored`: the store holds no anchor yet. Passes.
-     * `off`: the store holds no anchor and anchoring is switched off. Passes.
-     * `not_checked`: `--chain-only`. Passes on the chain alone.
-     * `unreadable`: the credential store could not be read. Fails.
-     * `malformed`: the stored value is not an anchor. Fails.
-     */
     status: AnchorComparison['state'] | 'not_anchored' | 'off' | 'not_checked' | 'unreadable' | 'malformed';
-    seq?: number;
     at?: string;
-    /** The anchor's `from`, when it has one: the lowest sequence that is supposed to be on disk. */
-    from?: number;
-    /** Entries after the anchored one, when the anchor matches. */
+    /** How many chains the anchor holds the last entry of. */
+    chains?: number;
+    /** The oldest chain that is supposed to be on disk, when chains were pruned. */
+    from?: string;
+    /** Entries nothing vouches for yet, when the anchor matches. */
     unanchored?: number;
     message: string;
   };
@@ -497,9 +502,15 @@ export interface AuditVerification {
 }
 
 /**
- * What `aquaman audit verify` checks: the chain, then the log against the
- * anchor in the credential store. It reads and never writes, so `logger` can
- * be one opened with `readOnly`.
+ * Verify the chains, then the log against its anchor.
+ *
+ * A credential store that cannot be read fails the check: without the anchor
+ * a truncated, deleted or rebuilt log cannot be told from an intact one, and
+ * saying "verified" then would be wrong. `chainOnly` skips the anchor and says so.
+ *
+ * A proxy may be writing while this runs. The log is read first and the
+ * anchor after it, so the anchor is never older than the log it is compared
+ * with; a difference found is read a second time before it is reported.
  */
 export async function verifyAuditLog(opts: {
   logger: AuditLogger;
@@ -553,26 +564,20 @@ export async function verifyAuditLog(opts: {
       };
     }
 
-    const comparison = await compareLogWithAnchor(opts.logger, anchor, chain.lastSeq, chain.verifiedFrom);
+    const comparison = await compareLogWithAnchor(opts.logger, anchor, chain);
     const matches = comparison.state === 'matches';
-    // A serving process may write, prune and anchor between the read of the
-    // log and the read of the anchor. A difference counts when a second look
-    // finds one too.
     if (!matches && attempt === 1) continue;
-    // An anchor without `from` says nothing about a log that begins later than sequence 1.
-    const beginsLate = anchor.from === undefined && chain.verifiedFrom !== null && chain.verifiedFrom > 1;
     return {
       valid: chain.valid && matches,
       chain,
       anchor: {
         status: comparison.state,
-        seq: anchor.seq,
         at: anchor.at,
+        chains: Object.keys(anchor.chains).length,
         ...(anchor.from === undefined ? {} : { from: anchor.from }),
         ...(matches ? { unanchored: comparison.unanchored } : {}),
         message: matches
-          ? `${comparison.message} (written ${anchor.at}); ${comparison.unanchored} ${comparison.unanchored === 1 ? 'entry' : 'entries'} since the last anchor, not yet anchored` +
-            (beginsLate ? `; the log begins at sequence ${chain.verifiedFrom} and this anchor does not record where it should begin, so it was not checked for missing early entries` : '')
+          ? `${comparison.message} (written ${anchor.at}); ${comparison.unanchored} ${comparison.unanchored === 1 ? 'entry' : 'entries'} since, not yet anchored`
           : comparison.message,
       },
       ...(matches ? {} : { fix: FIX_ACCEPT }),
@@ -581,21 +586,19 @@ export async function verifyAuditLog(opts: {
 }
 
 export type AcceptResult =
-  | { accepted: true; previousSeq: number | null; seq: number }
+  | { accepted: true; hadAnchor: boolean; chain: string }
   | { accepted: false; reason: string; fix: string };
 
 /**
- * `aquaman audit accept`, after the person has confirmed: record the reset in
- * the log and set the anchor to the log as it is, whatever sequence the old
- * anchor held, with `from` at the first entry that is on disk. The caller
- * makes sure no proxy is serving; `logger` is a writer and takes the log's
- * lock like any other.
+ * Set the anchor to the log as it is, and record that in the log. The entry
+ * that records it begins a chain, which seals every chain on disk, so the
+ * new anchor holds that one chain and says the log begins where it now does.
+ * Refuses a log whose chains are broken.
  *
- * A broken chain is not accepted: the anchor would then vouch for a log that
- * `audit verify` still fails.
+ * The caller decides whether a person asked for this; nothing here prompts.
  */
-export async function acceptAuditLog(opts: { logger: AuditLogger; store: CredentialStore }): Promise<AcceptResult> {
-  const { logger, store } = opts;
+export async function acceptAuditLog(opts: { logger: AuditLogger; store: CredentialStore; shown?: ChainVerification }): Promise<AcceptResult> {
+  const { logger, store, shown } = opts;
   const chain = await logger.verifyChain();
   if (!chain.valid) {
     return {
@@ -605,11 +608,24 @@ export async function acceptAuditLog(opts: { logger: AuditLogger; store: Credent
     };
   }
 
+  // The yes was given for the log the person was shown. One that has changed
+  // since (entries or chains removed while the question was open) is asked about again.
+  if (shown) {
+    const heads = (read: ChainVerification) => read.chains.map((c) => `${c.id}:${c.lastSeq}:${c.lastHash}`).join('\n');
+    if (heads(shown) !== heads(chain)) {
+      return {
+        accepted: false,
+        reason: 'the log changed while the question was open',
+        fix: 'Run: aquaman audit accept',
+      };
+    }
+  }
+
+  // A malformed value is what accept replaces, so it is not a reason to stop.
   let previous: AuditAnchor | null = null;
   try {
     previous = await readAuditAnchor(store);
   } catch (err) {
-    // A stored value that is not an anchor is replaced; a store that cannot be read stops here.
     if (!(err instanceof AuditAnchorFormatError)) throw err;
   }
 
@@ -617,15 +633,20 @@ export async function acceptAuditLog(opts: { logger: AuditLogger; store: Credent
     service: RESERVED_SERVICE,
     operation: 'rotate',
     success: true,
-    note: `audit anchor reset by a person: was sequence ${previous ? previous.seq : 'none'}, now sequence ${chain.lastSeq + 1}`,
-  });
-  if (!entry) {
+    note: `audit anchor reset by a person: it ${previous ? `held ${Object.keys(previous.chains).length} chain(s), written ${previous.at}` : 'held nothing that could be read'}; the log holds ${chain.entries} entries in ${chain.chains.length} chain(s)`,
+  }, { durable: true });
+  const position = logger.getPosition();
+  if (!entry || position.chain === null) {
     return {
       accepted: false,
       reason: 'the reset could not be recorded in the audit log',
       fix: 'Check that the audit directory is writable. Run: aquaman doctor',
     };
   }
-  await writeAuditAnchor(store, { seq: entry.seq as number, hash: entry.hash, from: chain.verifiedFrom ?? (entry.seq as number) });
-  return { accepted: true, previousSeq: previous ? previous.seq : null, seq: entry.seq as number };
+  const first = logger.listChains()[0]?.id;
+  await writeAuditAnchor(store, {
+    chains: { [position.chain]: { seq: position.lastSeq, hash: position.lastHash } },
+    ...(first === undefined || first === LEGACY_CHAIN ? {} : { from: first }),
+  });
+  return { accepted: true, hadAnchor: previous !== null, chain: position.chain };
 }

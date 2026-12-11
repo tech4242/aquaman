@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import {
   createSandbox, baseConfig, runCli, startCli, addCredential, waitForOutput, waitForExit, type Sandbox,
 } from '../helpers/cov-cli-hosts.js';
+import { auditEntriesOf } from '../helpers/audit-log.js';
 import { installFakeOpenClaw, fakeOpenClawCalls } from '../helpers/fake-openclaw.js';
 
 const T = 120_000;
@@ -97,8 +98,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       expect(await waitForExit(child)).toBe(0);
       expect(fs.existsSync(launched)).toBe(false);
 
-      const audit = fs.readFileSync(path.join(sb.configDir, 'audit', 'current.jsonl'), 'utf-8')
-        .trim().split('\n').map((l) => JSON.parse(l));
+      const audit = auditEntriesOf(path.join(sb.configDir, 'audit'));
       const access = audit.filter((e) => JSON.stringify(e).includes('"anthropic"'));
       expect(access.length).toBeGreaterThan(0);
       expect(JSON.stringify(access)).toContain('"success":false');
@@ -443,7 +443,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       const out = r.stdout;
       for (const heading of [
         'Vault & core (agent-agnostic)', 'Vault management', 'OpenClaw Gateway integration',
-        'AI coding-agent integration (Claude Code, Codex)', 'Hermes integration', 'NVIDIA OpenShell integration', 'Other',
+        'AI coding-agent integration (Claude Code, Codex)', 'Hermes integration', 'OpenShell integration', 'Other',
       ]) expect(out).toContain(heading);
       expect(out).toContain('Usage: aquaman [options] [command]');
       expect(out).toMatch(/-V, --version\s+output the version number/);
@@ -461,7 +461,8 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       // Sections come in a fixed order.
       expect(out.indexOf('Vault & core')).toBeLessThan(out.indexOf('OpenClaw Gateway integration'));
       expect(out.indexOf('OpenClaw Gateway integration')).toBeLessThan(out.indexOf('Hermes integration'));
-      expect(out.indexOf('Hermes integration')).toBeLessThan(out.indexOf('NVIDIA OpenShell integration'));
+      // The description above the sections names the integrations too, so the heading is the last mention.
+      expect(out.indexOf('Hermes integration')).toBeLessThan(out.lastIndexOf('OpenShell integration'));
     }, T);
 
     it('a namespace\'s own --help keeps the standard layout, with argument and option markers', async () => {

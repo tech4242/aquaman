@@ -1,6 +1,6 @@
 {
   "name": "aquaman-plugin",
-  "version": "0.22.2",
+  "version": "1.0.0",
   "description": "aquaman: credential broker for AI agents (OpenClaw). Keeps provider API keys out of the gateway process; injects them from your own vault through a local proxy.",
   "type": "module",
   "scripts": {
@@ -51,8 +51,8 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@sinclair/typebox": "0.34.52",
-    "aquaman-proxy": "0.22.2",
-    "undici": "7.30.2"
+    "aquaman-proxy": "1.0.0",
+    "undici": "7.30.3"
   },
   "peerDependencies": {
     "openclaw": ">=2026.6.5"

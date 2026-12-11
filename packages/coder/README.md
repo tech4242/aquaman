@@ -9,11 +9,11 @@ This package is the adapter for AI coding agents. It hooks into Claude Code and 
 | [`aquaman-proxy`](https://github.com/tech4242/aquaman/tree/main/packages/proxy) | Everyone: the daemon, vault access, audit log, request policy and the `aquaman` CLI | `npm install -g aquaman-proxy` |
 | **`aquaman-coder`** (this package) | Claude Code and Codex | `npm install -g aquaman-coder` |
 | [`aquaman-plugin`](https://github.com/tech4242/aquaman/tree/main/packages/plugin) | OpenClaw | `openclaw plugins install aquaman-plugin` |
-| [`aquaman-hermes`](https://github.com/tech4242/aquaman/tree/main/packages/hermes) | Hermes | `pip install aquaman-hermes` |
+| [`aquaman-hermes`](https://github.com/tech4242/aquaman/tree/main/packages/hermes) | Hermes | `hermes plugins install aquaman --enable` |
 
-**Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [NVIDIA OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
+**Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
-**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) (latest: [GHSA-9qh6-wffq-9m9v](https://github.com/tech4242/aquaman/security/advisories/GHSA-9qh6-wffq-9m9v), fixed in 0.17.2) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not protect against](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
+**Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not do](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
 
 **Requires:** Node.js 18 or later on macOS, Linux or WSL2.
 
@@ -22,7 +22,7 @@ This package is the adapter for AI coding agents. It hooks into Claude Code and 
 When a task needs an API key or token you do not have, aquaman is a way to get it without the user pasting it into the conversation. If aquaman is not set up in the project, propose it first: tell the user it installs two npm packages, starts a local daemon and registers this directory, and point them to [what they are agreeing to](https://aquaman.sh/docs/approve/). With their agreement:
 
 ```bash
-npm install -g aquaman-proxy aquaman-coder                           # 0.18.1 or later
+npm install -g aquaman-proxy aquaman-coder                           # 1.0.0 or later
 aquaman init --agent claude-code --no-hooks --json                   # or: --agent codex
 aquaman request aquaman://github/token --env GITHUB_TOKEN --json
 aquaman-coder exec -- npm test                                       # any command that needs the key
@@ -90,7 +90,7 @@ You'll see this in the transcript:
 ```
 ANTHROPIC_API_KEY=[REDACTED:injected-value]
 
-⏺ ANTHROPIC_API_KEY is set and available (injected via aquaman vault). 
+⏺ ANTHROPIC_API_KEY is set and available (injected via aquaman vault).
 ```
 
 The *child* process saw the real key (your tests, builds, MCP servers, import scripts - anything that actually needs it works). The *agent* - the thing that decides what code to run on your machine - is shown the redaction marker in place of the value, and so are the conversation history, the model provider's logs and anyone who later screenshots your terminal.
@@ -116,13 +116,13 @@ When Claude Code or Codex runs a shell command in `~/code/my-app`, aquaman's hoo
 
 ### What the broker hands out
 
-The daemon's broker (`aquaman daemon`) materializes only refs you declared, meaning the `env` refs in `projects.yaml` plus anything added with `aquaman broker allow` (v0.15.0+). Everything else is refused before the vault is consulted, and so is every request to a proxy started by the OpenClaw plugin. `aquaman broker list` shows what's declared. Declaring a ref is an explicit opt-in: any process running as you can fetch it from the daemon, which is exactly what the `exec` wrapper does.
+The daemon's broker (`aquaman daemon`) materializes only refs that are declared, meaning the `env` refs in `projects.yaml` plus anything added with `aquaman broker allow`, and that you approved in the daemon's dialog (`aquaman request <ref>`, once per ref, until you revoke it). Everything else is refused before the vault is consulted, and so is every request to a proxy started by the OpenClaw plugin. `aquaman broker list` shows what's declared. Declaring and approving a ref is an explicit opt-in to handing its value out: the value is then in the process that asked, which is what the `exec` wrapper does. Software running as you is outside what aquaman protects against.
 
 ### Claude Code's sandbox
 
 Claude Code's sandbox denies Unix-socket connects it hasn't allowlisted, so a sandboxed `aquaman-coder exec` can't reach the broker by default (you'd see a "blocked, most likely by the agent host's sandbox" error). On **macOS**, `aquaman coder setup claude-code` adds exactly the proxy socket, by its real path, to `sandbox.network.allowUnixSockets` in `~/.claude/settings.json`. It never adds a directory or `allowAllUnixSockets`, and never turns the sandbox on or off. `aquaman coder doctor` checks the merged user, managed, and project settings.
 
-**Linux/WSL2:** Claude Code ignores `allowUnixSockets` there (seccomp can't filter by path), so sandboxed commands can reach the broker only with `sandbox.network.allowAllUnixSockets: true`, which opens every Unix socket to them.
+**Linux/WSL2:** Claude Code ignores `allowUnixSockets` there (seccomp can't filter by path), so sandboxed commands reach the broker with `sandbox.network.allowAllUnixSockets: true`.
 
 ## CLI surface
 
@@ -160,10 +160,10 @@ Claude Code / Codex
 
 The hook uses Claude Code's real protocol (verified against the live docs):
 
-- **PreToolUse** on Bash: emits `{ hookSpecificOutput: { permissionDecision: "allow", updatedInput: { command: "aquaman-coder exec -- sh -c '...'" } } }`. Claude Code runs the rewritten command in its child shell; the wrapper does the broker resolve. The rewritten text ends with `exit` and then your original command on its own lines. The shell stops at `exit` and never runs that tail; it is there because Claude Code (2.1.290+) matches your `deny` and `ask` permission rules against the rewritten command and does not look inside `sh -c`, so without it a rule like `Bash(git push *)` would stop applying inside an aquaman project. A command no deny or ask rule matches is allowed by the hook without a prompt.
+- **PreToolUse** on Bash: emits `{ hookSpecificOutput: { permissionDecision: "allow", updatedInput: { command: "aquaman-coder exec -- sh -c '...'" } } }`. Claude Code runs the rewritten command in its child shell; the wrapper does the broker resolve. The rewritten text ends with `exit` and then your original command on its own lines. The shell stops at `exit` and never runs that tail; it is there because Claude Code (2.1.290+) matches your `deny` and `ask` permission rules against the rewritten command and does not look inside `sh -c`, so without it a rule like `Bash(git push *)` would stop applying inside an aquaman project.
 - **If the hook itself cannot run** (binary missing, timeout), Claude Code runs the command anyway, without credentials. `aquaman coder setup claude-code --fail-closed` (Claude Code 2.1.295+) makes it block the call instead; that also means an uninstalled `aquaman` blocks every tool call until you run `setup claude-code --uninstall`.
 - **Monitor commands are not wrapped.** Commands Claude starts with the Monitor tool run without injected credentials.
-- **PostToolUse**: runs the redactor over every tool's output and rewrites it via `updatedToolOutput` (v0.14.0+) before it reaches the transcript. That covers Read/Grep surfacing on-disk secrets, MCP tools, and unwrapped Bash. `aquaman-coder exec` still owns value-based redaction of what it injected. Set `AQUAMAN_DISABLE_OUTPUT_REWRITE=1` on Claude Code < 2.1.170 to fall back to a warning via `additionalContext`. Caveat from Claude Code's docs: OpenTelemetry tool spans record the original output before hooks run, so this redaction doesn't reach OTel exports.
+- **PostToolUse**: runs the redactor over every tool's output and rewrites it via `updatedToolOutput` (v0.14.0+) before it reaches the transcript. That covers Read/Grep surfacing on-disk secrets, MCP tools, and unwrapped Bash. `aquaman-coder exec` still owns value-based redaction of what it injected. Set `AQUAMAN_DISABLE_OUTPUT_REWRITE=1` on Claude Code < 2.1.170 to fall back to a warning via `additionalContext`.
 - Credentials are never passed through hook output. The hook contract has no env-injection field for PreToolUse, and we wouldn't use one: hook stdout transits Claude Code's process, which is what the broker + `exec` wrapper exists to avoid.
 
 ### Codex
@@ -184,7 +184,7 @@ The hook uses Claude Code's real protocol (verified against the live docs):
   unix_sockets = { "/Users/you/.aquaman/proxy.sock" = "allow" }
   ```
 
-  `network.enabled = true` is broader than the socket: on Codex 0.169 and 0.172 it gives sandboxed commands outbound network access and every Unix socket, whatever `unix_sockets` lists (older Codex needed the socket listed, so the snippet keeps it). Check it against your own network policy.
+  Older Codex needed the socket listed, so the snippet keeps `unix_sockets`.
 - **Output redaction happens inside the wrapper only.** Codex gives hooks no way to rewrite shell output, so `PostToolUse` only warns when it sees secret patterns. Commands run under `aquaman-coder exec` are still scrubbed before Codex sees them.
 
 Codex fails open on invalid hook output (the original command runs), so the rewrite sends only `permissionDecision` and `updatedInput.command`.

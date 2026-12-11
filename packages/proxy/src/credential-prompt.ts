@@ -23,6 +23,8 @@
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 
+import { polkitApprove, type PolkitAction, type PolkitCheckOptions, type PolkitOutcome } from './polkit.js';
+
 export interface PromptRequest {
   service: string;
   key: string;
@@ -54,7 +56,7 @@ export type PromptResult =
   | { outcome: 'approved' }
   | { outcome: 'declined' }
   | { outcome: 'timeout' }
-  | { outcome: 'unavailable'; reason: string };
+  | { outcome: 'unavailable'; reason: string; fix?: string };
 
 export interface CredentialPrompter {
   /** Ask the human to type the secret value. */
@@ -66,17 +68,114 @@ export interface CredentialPrompter {
    * nothing is typed, and the wording is fixed, with no text from the caller.
    */
   askLoginItem(request: LoginItemRequest): Promise<PromptResult>;
+  /**
+   * Ask the human whether aquaman may send credentials for a service that is
+   * not built in, to the address its definition names. An approval: nothing
+   * is typed.
+   */
+  askService(request: ServiceApprovalRequest): Promise<PromptResult>;
+  /**
+   * Ask the human whether the audit log is to be accepted as it is. An
+   * approval: nothing is typed, and the only things in the text that are not
+   * fixed are two sequence numbers aquaman read itself.
+   */
+  askAuditAccept(request: AuditAcceptRequest): Promise<PromptResult>;
+}
+
+export interface AuditAcceptRequest {
+  /** How many entries the log on disk holds. */
+  entries: number;
+  timeoutSeconds?: number;
+}
+
+/** The whole text of the dialog `aquaman audit accept` shows. */
+export function auditAcceptMessage(request: AuditAcceptRequest): string {
+  const n = (v: number): string => (Number.isSafeInteger(v) && v >= 0 ? String(v) : 'unknown');
+  return [
+    'A command is asking aquaman to accept its audit log as it is now.',
+    '',
+    'The log does not match the record of it that aquaman keeps in your vault. That happens after a restored backup or a deliberate deletion, and it also happens when entries were removed to hide something.',
+    '',
+    'Allow moves the record to the log as it is: entries that are missing are no longer reported by aquaman audit verify. Deny if you did not expect this.',
+    '',
+    `The log holds ${n(request.entries)} entries.`,
+  ].join('\n');
+}
+
+export interface ServiceApprovalRequest {
+  /** The service's name in services.yaml. */
+  service: string;
+  /** Where its credentials are sent: scheme, host and port. */
+  upstream: string;
+  /** For an oauth service: where its client secret is sent for a token. */
+  tokenUrl?: string;
+  timeoutSeconds?: number;
+}
+
+/**
+ * The text of the service dialog. The name and the addresses come from
+ * services.yaml, which any program running as the user can write, so they are
+ * treated like caller text: one bounded line each, after aquaman's own wording.
+ */
+export function serviceMessage(request: ServiceApprovalRequest): string {
+  return [
+    'A command is asking aquaman to send credentials to a service that is not built into aquaman.',
+    '',
+    'Allow lets aquaman add the credentials stored under this service\'s name to requests it forwards to the address below. Deny if you did not expect this, or if the address is not one you would give those credentials to.',
+    '',
+    'To take it back later, run: aquaman services revoke <name>',
+    '',
+    'aquaman never asks for your login, Apple ID or password-manager password.',
+    '',
+    `Service: ${displayText(request.service, 64)}`,
+    `Credentials are sent to: ${displayText(request.upstream, 200)}`,
+    ...(request.tokenUrl === undefined ? [] : [`Its client secret is sent to: ${displayText(request.tokenUrl, 200)}`]),
+  ].join('\n');
 }
 
 export interface LoginItemRequest {
   /** How long the dialog stays up. Defaults to PROMPT_TIMEOUT_SECONDS. */
   timeoutSeconds?: number;
+  /**
+   * What the login item will run: the program and config directory of the
+   * daemon that shows the dialog, never anything the requesting command sent.
+   */
+  unit?: LoginItemUnit;
+}
+
+/** The program a login item starts, as the daemon that is asked knows it of itself. */
+export interface LoginItemUnit {
+  /** Absolute path of the Node binary. */
+  node: string;
+  /** Absolute path of the aquaman CLI entry. */
+  cli: string;
+  /** The config directory the unit names, when it is not the default one. */
+  configDir?: string;
+}
+
+/** The command line of a login item, as it is shown to the person. */
+export function loginItemCommand(unit: LoginItemUnit): string {
+  return `${unit.node} ${unit.cli} daemon`;
+}
+
+/** The dialog text for a login item: the fixed wording, with what will run named when the daemon knows it. */
+export function loginItemMessage(request: LoginItemRequest): string {
+  if (!request.unit) return LOGIN_ITEM_MESSAGE;
+  const lines = LOGIN_ITEM_MESSAGE.split('\n');
+  // After the sentence that says what Allow does, before how to undo it.
+  lines.splice(3, 0,
+    '',
+    `It will run: ${displayText(loginItemCommand(request.unit), 400)}`,
+    `Config directory: ${request.unit.configDir === undefined ? 'the default (~/.aquaman)' : displayText(request.unit.configDir, 200)}`,
+  );
+  return lines.join('\n');
 }
 
 /**
- * The whole text of the login-item dialog. It says what agreeing does (the
+ * The fixed wording of the login-item dialog. It says what agreeing does (the
  * daemon starts at every login and keeps running) and how to undo it, and it
- * carries nothing the requesting command chose.
+ * carries nothing the requesting command chose. `loginItemMessage()` adds the
+ * program that will run, which is the asked daemon's own.
  */
 export const LOGIN_ITEM_MESSAGE = [
   'A command is asking aquaman to start at every login and keep running in the background.',
@@ -105,7 +204,7 @@ export function clampPromptTimeout(seconds: unknown): number {
 const MAX_VALUE_BYTES = 64 * 1024;
 
 const OSASCRIPT = '/usr/bin/osascript';
-const ZENITY_CANDIDATES = ['/usr/bin/zenity', '/usr/local/bin/zenity'];
+const ZENITY_CANDIDATES = ['/usr/bin/zenity'];
 
 /**
  * One line of caller-supplied text for the dialog. Whoever sends the request
@@ -117,7 +216,8 @@ const ZENITY_CANDIDATES = ['/usr/bin/zenity', '/usr/local/bin/zenity'];
  */
 export function displayText(text: string, max = 120): string {
   const clean = text
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+    // Marks that stack on the character before them, and letters that show as nothing, go too.
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{M}\u2800\u3164\u115F\u1160\uFFA0]/gu, ' ')
     .replace(/\\/g, '/')
     .replace(/\s+/gu, ' ')
     .trim();
@@ -137,13 +237,13 @@ const CONSEQUENCE = {
     routed: 'Type the value to store it in your vault. The app in this project gets a local token, not the key: aquaman adds the key to its requests on the way out. Cancel if you did not expect this.',
   },
   approval: {
-    declared: 'Allow lets any aquaman project on this machine be given the value. Deny if you did not expect this.',
+    declared: 'Allow lets any aquaman project on this machine be given the value, and other software running as you can ask aquaman for it. Deny if you did not expect this.',
     routed: 'Allow lets an app in this project send its requests through aquaman, which adds the key on the way out. The app gets a local token, not the key. Deny if you did not expect this.',
   },
   link: {
     declared: 'Allow makes aquaman read that item whenever this credential is used. aquaman does not change or delete the item. Commands the agent runs in this project will be given the value, and other software running as you can ask aquaman for it. Deny if you did not expect this, or if the item named below is not one you want used this way.',
     routed: 'Allow makes aquaman read that item whenever this credential is used. aquaman does not change or delete the item. The app in this project gets a local token, not the key: aquaman adds the key to its requests on the way out. Deny if you did not expect this, or if the item named below is not one you want used this way.',
-    only: 'Allow makes aquaman read that item whenever this credential is used. aquaman does not change or delete the item. The value is added to requests aquaman forwards for this service; it is not given to commands unless the credential is also declared (aquaman broker allow). Deny if you did not expect this, or if the item named below is not one you want used this way.',
+    only: 'Allow makes aquaman read that item whenever this credential is used. aquaman does not change or delete the item. The value is added to requests aquaman forwards for this service; it is not given to commands unless a person also approves that (aquaman request). Deny if you did not expect this, or if the item named below is not one you want used this way.',
   },
 } as const;
 
@@ -153,7 +253,10 @@ const CONSEQUENCE = {
  */
 const LOCATOR_DISPLAY_MAX = 220;
 
-export function promptMessage(request: PromptRequest, kind: 'value' | 'approval'): string {
+/** Linux, in the box a value is typed into: the system's own password prompt comes next, and the text must not say otherwise. */
+export const PASSWORD_FOLLOWS = 'After this, your system asks for your account password to confirm. That prompt is polkit\'s: aquaman does not see the password.';
+
+export function promptMessage(request: PromptRequest, kind: 'value' | 'approval', passwordFollows = false): string {
   // An approval that names a vault item is a different decision from one
   // about a stored credential, and is worded as such.
   const what = kind === 'approval' && request.from !== undefined ? 'link' : kind;
@@ -170,7 +273,7 @@ export function promptMessage(request: PromptRequest, kind: 'value' | 'approval'
       ? CONSEQUENCE.link.only
       : CONSEQUENCE[what][request.routed === true ? 'routed' : 'declared'],
     '',
-    'aquaman never asks for your login, Apple ID or password-manager password.',
+    passwordFollows ? PASSWORD_FOLLOWS : 'aquaman never asks for your login, Apple ID or password-manager password.',
   ];
   // Last, and one line each: everything above is aquaman's own wording.
   const reported: string[] = [];
@@ -251,14 +354,27 @@ function macPrompter(defaultSeconds: number): CredentialPrompter {
     },
     async askLoginItem(request) {
       const seconds = request.timeoutSeconds ?? defaultSeconds;
-      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds), LOGIN_ITEM_MESSAGE), seconds);
+      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds), loginItemMessage(request)), seconds);
+      if (r.code !== 0) return failed(r);
+      return r.stdout.trim() === 'Allow' ? { outcome: 'approved' } : { outcome: 'declined' };
+    },
+    async askService(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds), serviceMessage(request)), seconds);
+      if (r.code !== 0) return failed(r);
+      return r.stdout.trim() === 'Allow' ? { outcome: 'approved' } : { outcome: 'declined' };
+    },
+    async askAuditAccept(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds), auditAcceptMessage(request)), seconds);
       if (r.code !== 0) return failed(r);
       return r.stdout.trim() === 'Allow' ? { outcome: 'approved' } : { outcome: 'declined' };
     },
   };
 }
 
-function zenityPrompter(zenity: string, defaultSeconds: number): CredentialPrompter {
+/** The box a new value is typed into. An approval is never taken from zenity: it is on whatever display this process was started with. */
+function zenityValueBox(zenity: string, defaultSeconds: number): Pick<CredentialPrompter, 'askValue'> {
   const display: Record<string, string> = {};
   for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) {
     const v = process.env[name];
@@ -275,51 +391,81 @@ function zenityPrompter(zenity: string, defaultSeconds: number): CredentialPromp
   return {
     async askValue(request) {
       const seconds = request.timeoutSeconds ?? defaultSeconds;
-      const r = await run(zenity, ['--entry', '--hide-text', ...common(seconds), `--text=${entryText(promptMessage(request, 'value'))}`], seconds, display);
+      const r = await run(zenity, ['--entry', '--hide-text', ...common(seconds), `--text=${entryText(promptMessage(request, 'value', true))}`], seconds, display);
       return r.code === 0 ? entered(r.stdout) : failed(r);
     },
-    async askApproval(request) {
-      const seconds = request.timeoutSeconds ?? defaultSeconds;
-      const r = await run(
-        zenity,
-        ['--question', '--no-markup', ...common(seconds), '--ok-label=Allow', '--cancel-label=Deny', '--default-cancel', `--text=${promptMessage(request, 'approval')}`],
-        seconds,
-        display,
-      );
-      return r.code === 0 ? { outcome: 'approved' } : failed(r);
+  };
+}
+
+/**
+ * Linux: every approval is a polkit check of this process, which asks for the
+ * account's password (polkit.ts). A dialog this process draws is on whatever
+ * display it was started with, so no approval is taken from one.
+ *
+ * A new value is typed into a zenity box first, and the approval follows it:
+ * a value somebody else typed on a display of their own is stored only if the
+ * person then gives their password for that reference.
+ */
+export function polkitPrompter(
+  defaultSeconds: number,
+  valueBox: Pick<CredentialPrompter, 'askValue'> | undefined,
+  approve: (options: PolkitCheckOptions) => Promise<PolkitOutcome> = polkitApprove,
+): CredentialPrompter {
+  const ask = async (action: PolkitAction, details: Record<string, string>, seconds: number | undefined, internalAgent = false): Promise<PromptResult> =>
+    approve({ action, details, seconds: seconds ?? defaultSeconds, internalAgent });
+  const refAction = (request: PromptRequest): PolkitAction =>
+    request.from !== undefined
+      ? (request.linkOnly === true && request.routed !== true ? 'link-only' : request.routed === true ? 'link-route' : 'link')
+      : request.routed === true ? 'route' : 'hand-out';
+  const refDetails = (request: PromptRequest): Record<string, string> => ({
+    ref: `aquaman://${request.service}/${request.key}`,
+    ...(request.from === undefined ? {} : { item: request.from }),
+  });
+  return {
+    async askValue(request) {
+      if (!valueBox) {
+        return {
+          outcome: 'unavailable',
+          reason: 'a new value cannot be typed into a dialog here (no desktop session with zenity)',
+        };
+      }
+      const typed = await valueBox.askValue(request);
+      if (typed.outcome !== 'entered') return typed;
+      const approved = await ask(refAction(request), refDetails(request), request.timeoutSeconds);
+      return approved.outcome === 'approved' ? typed : approved;
     },
-    async askLoginItem(request) {
-      const seconds = request.timeoutSeconds ?? defaultSeconds;
-      const r = await run(
-        zenity,
-        ['--question', '--no-markup', ...common(seconds), '--ok-label=Allow', '--cancel-label=Deny', '--default-cancel', `--text=${LOGIN_ITEM_MESSAGE}`],
-        seconds,
-        display,
-      );
-      return r.code === 0 ? { outcome: 'approved' } : failed(r);
-    },
+    askApproval: (request) => ask(refAction(request), refDetails(request), request.timeoutSeconds),
+    askLoginItem: async (request) => request.unit === undefined
+      // The prompt names what will run; a daemon that was not told its own program has nothing true to put there.
+      ? { outcome: 'unavailable', reason: 'this proxy does not know the program a login item would run' }
+      : ask('login-item', { run: loginItemCommand(request.unit), config: request.unit.configDir ?? 'default' }, request.timeoutSeconds),
+    askService: (request) => request.tokenUrl === undefined
+      ? ask('service', { service: request.service, to: request.upstream }, request.timeoutSeconds)
+      : ask('service-oauth', { service: request.service, to: request.upstream, token: request.tokenUrl }, request.timeoutSeconds),
+    // Asked by the command itself, which has the terminal when there is one.
+    askAuditAccept: (request) => ask('audit-accept', { log: Number.isSafeInteger(request.entries) ? String(request.entries) : 'unknown' }, request.timeoutSeconds, process.stdin.isTTY === true),
   };
 }
 
 function unavailablePrompter(reason: string): CredentialPrompter {
   const result: PromptResult = { outcome: 'unavailable', reason };
-  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result };
+  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result, askService: async () => result, askAuditAccept: async () => result };
 }
 
 /** The dialog mechanism for this machine, or one that always answers `unavailable`. */
 export function createNativePrompter(
   platform: NodeJS.Platform = process.platform,
   timeoutSeconds: number = PROMPT_TIMEOUT_SECONDS,
+  approve: (options: PolkitCheckOptions) => Promise<PolkitOutcome> = polkitApprove,
 ): CredentialPrompter {
   if (platform === 'darwin') {
     return fs.existsSync(OSASCRIPT) ? macPrompter(timeoutSeconds) : unavailablePrompter('osascript is missing');
   }
   if (platform === 'linux') {
-    if (!process.env['DISPLAY'] && !process.env['WAYLAND_DISPLAY']) {
-      return unavailablePrompter('the daemon has no desktop session (no DISPLAY or WAYLAND_DISPLAY)');
-    }
-    const zenity = ZENITY_CANDIDATES.find((p) => fs.existsSync(p));
-    return zenity ? zenityPrompter(zenity, timeoutSeconds) : unavailablePrompter('zenity is not installed');
+    // An approval is the person's password, asked by polkit. zenity is left
+    // one job: the box a new value is typed into, where there is a display.
+    const zenity = process.env['DISPLAY'] || process.env['WAYLAND_DISPLAY'] ? ZENITY_CANDIDATES.find((p) => fs.existsSync(p)) : undefined;
+    return polkitPrompter(timeoutSeconds, zenity ? zenityValueBox(zenity, timeoutSeconds) : undefined, approve);
   }
   return unavailablePrompter(`no dialog support on ${platform}`);
 }

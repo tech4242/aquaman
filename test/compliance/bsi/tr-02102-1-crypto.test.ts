@@ -8,9 +8,8 @@
  * parameter off what the code produces, or re-derives it independently with
  * Node's own primitives, so a silent change to a parameter fails here.
  *
- * Where the recommendation is not met, there is no test here: the difference
- * is recorded in docs/compliance/bsi-tr-02102.md (password-based key
- * derivation uses PBKDF2, the guideline recommends Argon2id).
+ * The page docs/compliance/bsi-tr-02102.md sets the same parameters beside
+ * the guideline.
  *
  * A self-assessment, not a certification.
  */

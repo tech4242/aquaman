@@ -19,7 +19,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { clampPromptTimeout, type CredentialPrompter, type PromptResult } from './credential-prompt.js';
+import { clampPromptTimeout, type CredentialPrompter, type PromptResult, type LoginItemUnit } from './credential-prompt.js';
 
 /** Starts with `/_`, which no service name can, and which the route token is refused on. */
 export const SERVICE_CONSENT_PATH = '/_service/consent';
@@ -40,19 +40,29 @@ export interface PromptLimiter {
   times(): number[];
   setTimes(times: number[]): void;
   readonly declinedAt: Map<string, number>;
+  /** Called after a dialog was counted or a decline was noted, so the owner can keep the counters across a restart. */
+  saved?(): void;
 }
 
 export interface ServiceConsentContext {
-  fromLoopback: boolean;
+  /** Whether the caller is the operator, on the owner-only socket. Nobody else is asked. */
+  operator: boolean;
   /** Absent on a proxy that shows no dialogs (OpenClaw-hosted, or the broker switched off). */
   prompter: CredentialPrompter | undefined;
   limiter: PromptLimiter;
+  /**
+   * What a login item will run: this daemon's own Node binary, CLI entry and
+   * config directory. It is shown in the dialog and returned with an
+   * approval, and the installing command writes the unit from it, so what is
+   * approved does not depend on how that command was started.
+   */
+  unit?: LoginItemUnit;
   /** Record the outcome; `error` is absent for an approval. */
   audit(error?: string): void;
 }
 
 /**
- *   200 { status: "approved" }  the person allowed it
+ *   200 { status: "approved", unit }  the person allowed it; `unit` is what the dialog named (node, cli, config_dir)
  *   200 { status: "declined" }  the person said no (or did so recently); no `fix`
  *   200 { status: "pending" }   nobody could be asked; `fix` says what a person runs
  *   404 { code }                no dialogs on this proxy, or not the Unix socket
@@ -93,7 +103,7 @@ export async function handleServiceConsent(req: IncomingMessage, res: ServerResp
     });
     return;
   }
-  if (ctx.fromLoopback) {
+  if (!ctx.operator) {
     reply(404, {
       error: 'A login item is only approved over the Unix socket',
       fix: SERVICE_CONSENT_MANUAL,
@@ -123,9 +133,10 @@ export async function handleServiceConsent(req: IncomingMessage, res: ServerResp
 
   limiter.setOpen(true);
   limiter.times().push(now);
+  limiter.saved?.();
   let result: PromptResult;
   try {
-    result = await ctx.prompter.askLoginItem({ timeoutSeconds: clampPromptTimeout(body.timeout_seconds) });
+    result = await ctx.prompter.askLoginItem({ timeoutSeconds: clampPromptTimeout(body.timeout_seconds), ...(ctx.unit ? { unit: ctx.unit } : {}) });
   } catch (err) {
     result = { outcome: 'unavailable', reason: err instanceof Error ? err.message : String(err) };
   } finally {
@@ -134,11 +145,15 @@ export async function handleServiceConsent(req: IncomingMessage, res: ServerResp
 
   if (result.outcome === 'approved') {
     ctx.audit();
-    reply(200, { status: 'approved' });
+    reply(200, {
+      status: 'approved',
+      ...(ctx.unit ? { unit: { node: ctx.unit.node, cli: ctx.unit.cli, ...(ctx.unit.configDir === undefined ? {} : { config_dir: ctx.unit.configDir }) } } : {}),
+    });
     return;
   }
   if (result.outcome === 'declined') {
     limiter.declinedAt.set(LOGIN_ITEM_KEY, Date.now());
+    limiter.saved?.();
     // No `fix`: the command that does what the person just refused is not handed back.
     ctx.audit('declined: login item');
     reply(200, { status: 'declined', reason: 'the person at the dialog said no' });
@@ -151,6 +166,6 @@ export async function handleServiceConsent(req: IncomingMessage, res: ServerResp
     reason: result.outcome === 'timeout' ? 'nobody answered the dialog'
       : result.outcome === 'unavailable' ? result.reason
       : 'the dialog did not return an approval',
-    fix: SERVICE_CONSENT_MANUAL,
+    fix: result.outcome === 'unavailable' && result.fix ? result.fix : SERVICE_CONSENT_MANUAL,
   });
 }

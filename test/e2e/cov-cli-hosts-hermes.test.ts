@@ -421,7 +421,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.stdout).toContain(`✗ Hermes managed scope (${path.join(sb.managedDir, '.env')}) pins AQUAMAN_LOOPBACK_URL, OPENAI_BASE_URL`);
       expect(r.stdout).toContain('the proxy is BYPASSED for these keys');
       expect(r.stdout).toContain('✗ Secret-source binding(s) not declared to the broker, so the daemon refuses them: aquaman://github/token, aquaman://stripe/api_key');
-      expect(r.stdout).toContain('→ aquaman broker allow aquaman://github/token aquaman://stripe/api_key');
+      expect(r.stdout).toContain('→ aquaman request aquaman://github/token');
     }, T);
 
     it('fails when bindings exist but the broker is switched off', async () => {

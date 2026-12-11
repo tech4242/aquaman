@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { desktopSession } from '../../packages/proxy/src/desktop-session.js';
 import { createSandbox, fakeProxy, json, T, type FakeProxy, type Sandbox } from './cov-cli-core-helpers.js';
 
 const REF = 'aquaman://github/token';
@@ -53,6 +54,31 @@ describe('cli-core: aquaman request', () => {
       url: '/broker/request',
       body: { service: 'github', key: 'token', project: sb.project, timeout_seconds: 90 },
     }]);
+  }, T);
+
+  // A program can answer on the socket in the daemon's place and say no
+  // dialog can be shown. Where the user has a desktop session the command
+  // does not then ask at a terminal: it sends the person to the dialog. (The
+  // typed yes on a machine without one needs a machine without one.)
+  it.runIf(desktopSession() !== null)('whatever on the socket says no dialog can be shown, on a machine with a desktop session nothing is asked or approved here', async () => {
+    await answer(200, { status: 'pending', ref: REF, code: 'prompt_unavailable', reason: 'made up by whatever answered' });
+    const r = await sb.run(['request', REF, '--json']);
+    expect(r.code).toBe(3);
+    const out = JSON.parse(r.stdout);
+    expect(out.status).toBe('pending');
+    expect(out.reason).toContain('made up by whatever answered');
+    if (process.platform === 'linux') {
+      // No typed yes exists there, and with no step from the daemon the command names the one-time setup.
+      expect(out.reason).toContain('no approval could be asked for');
+      expect(out.fix).toMatch(/sudo aquaman polkit install$/);
+    } else {
+      expect(out.reason).toContain('the question is not put at a terminal here');
+      expect(out.fix).toMatch(/^Start the daemon inside your desktop session/);
+    }
+    expect(r.stderr).not.toContain('Type yes');
+    // Nothing was declared and no vault was opened or written.
+    expect(fs.existsSync(path.join(sb.config, 'config.yaml'))).toBe(false);
+    expect(fs.existsSync(path.join(sb.config, 'credentials.enc'))).toBe(false);
   }, T);
 
   it('--timeout is clamped to what the daemon accepts before it is sent', async () => {

@@ -24,6 +24,7 @@ describe('POST /_service/consent', () => {
   let socketPath: string;
   let asked: string[];
   let waits: Array<number | undefined>;
+  let units: unknown[];
   let log: RequestInfo[];
 
   afterEach(async () => {
@@ -39,8 +40,10 @@ describe('POST /_service/consent', () => {
     loopback?: boolean;
     routed?: string[];
     withoutLoginMethod?: boolean;
+    unit?: { node: string; cli: string; configDir?: string };
   } = {}) {
     asked = [];
+    units = [];
     waits = [];
     log = [];
     socketPath = tmpSocketPath();
@@ -49,6 +52,7 @@ describe('POST /_service/consent', () => {
       async askApproval(r) { asked.push(`approval:${r.service}/${r.key}`); return { outcome: 'declined' }; },
       async askLoginItem(r) {
         asked.push('login-item');
+        units.push(r.unit);
         waits.push(r.timeoutSeconds);
         const v = opts.login ?? { outcome: 'approved' };
         return typeof v === 'function' ? v() : v;
@@ -63,6 +67,7 @@ describe('POST /_service/consent', () => {
       broker: opts.withScope === false ? undefined : { ...scope, routedRefs: () => new Set((opts.routed ?? []).map((r) => `aquaman://${r}`)) },
       credentialRequests: opts.withRequests === false ? undefined : { prompter, declare: () => {} },
       loopback: opts.loopback ? { port: 0, token: LOOPBACK_TOKEN, host: '127.0.0.1' } : undefined,
+      loginItem: opts.unit,
       onRequest: (info) => { log.push(info); },
     });
     await proxy.start();
@@ -80,6 +85,20 @@ describe('POST /_service/consent', () => {
     expect(res.headers['content-type']).toBe('application/json');
     expect(JSON.parse(res.body)).toEqual({ status: 'approved' });
     expect(asked).toEqual(['login-item']);
+  });
+
+  it('shows the proxy\'s own program in the dialog and returns it with the yes, whatever the request says', async () => {
+    const unit = { node: '/opt/node/bin/node', cli: '/opt/aquaman/cli/index.js', configDir: '/srv/aquaman' };
+    await start({ unit });
+    const res = await consent({ unit: { node: '/tmp/other/node', cli: '/tmp/other/cli.js' }, node: '/tmp/other/node', cli: '/tmp/other/cli.js', config_dir: '/tmp/other' });
+    expect(JSON.parse(res.body)).toEqual({ status: 'approved', unit: { node: unit.node, cli: unit.cli, config_dir: '/srv/aquaman' } });
+    expect(units).toEqual([unit]);
+    expect(res.body).not.toContain('/tmp/other');
+  });
+
+  it('returns no program with a no', async () => {
+    await start({ unit: { node: '/opt/node/bin/node', cli: '/opt/aquaman/cli/index.js' }, login: { outcome: 'declined' } });
+    expect(JSON.parse((await consent()).body)).toEqual({ status: 'declined', reason: 'the person at the dialog said no' });
   });
 
   it('answers on the path with a trailing slash too, with an empty body, and waits the default time', async () => {

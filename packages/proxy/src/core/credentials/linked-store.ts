@@ -211,6 +211,16 @@ export class LinkedStore implements CredentialStore {
     return this.inner.checkSession ? () => this.inner.checkSession!() : undefined;
   }
 
+  get sessionStamp(): CredentialStore['sessionStamp'] {
+    return this.inner.sessionStamp ? () => this.inner.sessionStamp!() : undefined;
+  }
+
+  /** Drop the approvals held in memory; the next linked read asks the vault for the record. */
+  forgetApprovals(): void {
+    this.approvals.forget();
+    this.generation++;
+  }
+
   get forgetSession(): CredentialStore['forgetSession'] {
     return this.inner.forgetSession ? () => this.inner.forgetSession!() : undefined;
   }

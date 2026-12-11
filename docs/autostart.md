@@ -16,7 +16,7 @@ Each command takes `--json`. `aquaman service install --dry-run` prints the unit
 |---|---|---|
 | Kind | launchd agent, label `sh.aquaman.daemon` | systemd user unit `aquaman.service` |
 | File | `~/Library/LaunchAgents/sh.aquaman.daemon.plist` | `~/.config/systemd/user/aquaman.service` |
-| Runs | `<node> <aquaman cli> daemon`, both as absolute paths | the same |
+| Runs | `<node> <aquaman cli> daemon --wait-for-config`, both as absolute paths | the same |
 | Starts | at login (`RunAtLoad`) | with your user manager (`WantedBy=default.target`) |
 | Restarts | unless the daemon exits cleanly (`KeepAlive`, `SuccessfulExit` false) | when it fails (`Restart=on-failure`) |
 | Loaded with | `/bin/launchctl bootstrap gui/<uid> <plist>` | `systemctl --user daemon-reload`, then `systemctl --user enable --now aquaman.service` |
@@ -35,13 +35,13 @@ If a daemon is already running when you install, it is stopped so the service's 
 A login item starts at every login, and `aquaman service install` may be run by an AI agent. So the command only installs after a person said yes:
 
 - **At a terminal** it asks one y/N question.
-- **Without a terminal** it asks the running daemon to show an approval dialog on your screen. The dialog says that aquaman will start at every login and keep running, and how to remove it. Nothing is typed into it. It shares the limits of the credential dialog: one dialog at a time, at most six in ten minutes, and no repeat for ten minutes after a no. The outcome is written to the audit log.
+- **Without a terminal** it asks the running daemon to show an approval dialog on your screen. The dialog says that aquaman will start at every login and keep running, names the program it will run and its config directory, and says how to remove it. The program is the one the running daemon is: the login item is written from what the dialog named, whichever copy of aquaman the command was started with. Nothing is typed into it. It shares the limits of the credential dialog: one dialog at a time, at most six in ten minutes, and no repeat for ten minutes after a no. The outcome is written to the audit log.
 
 No flag and no environment variable skips the question.
 
 | Status | Exit code | Meaning |
 |---|---|---|
-| `installed` | 0 | The unit is installed and loaded |
+| `installed` | 0 | The unit is installed and loaded. `runs` is present when the login item runs another copy of aquaman than the one the command was started with, and says which |
 | `already_installed` | 0 | The same unit was already installed and loaded. Nobody was asked |
 | `dry_run` | 0 | `--dry-run`: nothing was changed |
 | `declined` | 2 | A person said no. The reply carries no `fix` |
@@ -51,7 +51,7 @@ No flag and no environment variable skips the question.
 
 `aquaman init --agent <agent> --service` asks for the same thing, through the dialog, after setup has succeeded, and reports the answer as `service` in its JSON. Without `--service`, `init` installs nothing and lists `aquaman service install` as a step for a person. See [Using aquaman from an AI agent](agent-setup.md).
 
-This is not a boundary against software running as you: such software can write a launch agent or a user unit itself. What it does is keep aquaman's own commands from adding a login item nobody saw.
+What this does is keep aquaman's own commands from adding a login item nobody saw. Software running as you is outside what it protects against.
 
 ## Bitwarden: unlock after you log in
 
@@ -67,7 +67,6 @@ aquaman unlock
 - **aquaman takes only the session that comes out** and hands it to the running daemon over its Unix socket. The daemon checks it with `bw status` before using it and keeps it in memory.
 - **The session is not written anywhere:** not to `config.yaml`, not to the keychain, not into the login item. It is not printed and is not put into any command's arguments. `bw` gets it in its environment, which is how `bw` takes a session.
 - **It lasts until the daemon stops,** until you run `aquaman lock`, or until Bitwarden ends the session. Bitwarden's documentation says a session key is valid until `bw lock` or `bw logout`, and the CLI's help for `bw unlock` says that unlocking ends earlier session keys. When that happens the daemon goes back to `vault_locked` and you run `aquaman unlock` again.
-- **What the session opens:** the whole Bitwarden vault `bw` is logged in to, not only the items aquaman made. The daemon holds it and passes it to each `bw` it starts, and it finds `bw` on the `PATH` it was started with. A daemon started by the login item has a fixed `PATH` (Node's own directory, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`); one started from a shell or by an agent has that shell's. Software that can put a program named `bw` earlier on that `PATH` receives the session.
 - **If your shell already has a `BW_SESSION` that `bw` accepts,** `aquaman unlock` hands that one over and does not ask for the password again.
 - **Commands that read the vault from your shell** (`aquaman setup`, `aquaman credentials add`, `list`, `delete`, `unlink` and `aquaman audit verify`) do not go through the daemon and need a session of their own. To use one session for both, unlock in the shell first (`export BW_SESSION="$(bw unlock --raw)"`) and then run `aquaman unlock` there. Unlocking a second time would end the first session, the daemon's with it.
 
@@ -89,9 +88,7 @@ While the vault is locked:
 
 - A coding agent's commands run without the project's credentials, under the host's own permission prompts, and the agent is told that a person has to run `aquaman unlock`. No command is blocked. A command you start yourself with `aquaman-coder exec` stops and says the same.
 - `aquaman request` answers `vault_locked` without showing a dialog.
-- The audit log is still written. The anchor that ties the log to your vault is read and written again once the vault is unlocked, so entries written while it was locked are not anchored until then.
-
-What this is not: a boundary against other software running as you. Such software can call the same socket. With a session it already holds it can make the daemon read the vault that `bw` is logged in to, which it could read itself; with anything else it is refused. It can also lock the daemon, which costs you another `aquaman unlock`.
+- The audit log is still written. The anchor that ties the log to your vault is read and written again once the vault is unlocked.
 
 ## Limits
 
@@ -99,7 +96,7 @@ What this is not: a boundary against other software running as you. Such softwar
 - **Settings that exist only in your shell do not reach the service.** The daemon started at login does not inherit your shell's environment. A `VAULT_TOKEN`, `BW_SESSION`, `OP_SERVICE_ACCOUNT_TOKEN` or `AQUAMAN_BACKEND` that you export before `aquaman daemon` is not there. `install` and `status` list the names of such variables that are set (`env_not_passed`), never their values. Put what can go in `~/.aquaman/config.yaml` there. For Bitwarden, `aquaman unlock` takes the place of `BW_SESSION` (see above). Any other backend that needs a secret in the environment has to be started by hand.
 - **Headless Linux needs lingering.** systemd starts your user units at boot only if your user lingers; otherwise they start when you log in and stop when you log out. aquaman does not change that itself. It reports the command as a step for a person: `loginctl enable-linger <user>`.
 - **Linux without a login session.** `systemctl --user` needs your user manager. Over SSH without one, `install` fails and says so; enable lingering first.
-- **No dialog on a headless machine.** Without a desktop session the daemon cannot show the approval dialog, so the command answers `pending`. Run it in a terminal.
+- **No dialog on a headless machine.** On a Mac without a desktop session the daemon cannot show the approval dialog, so the command answers `pending`. Run it in a terminal. On Linux, run without a terminal, the daemon asks for your account password through polkit, which needs `sudo aquaman polkit install` once ([Approvals on Linux](agent-setup.md#approvals-on-linux)).
 - **Only macOS and Linux.** Other platforms have no unit; start the daemon by hand.
 
 ## Remove it

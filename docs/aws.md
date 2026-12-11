@@ -8,7 +8,7 @@ How a request travels:
 2. aquaman reads the region and the service name from that signature, checks your request policy, and discards the signature.
 3. aquaman signs the request with the access key id and secret access key from your vault and sends it to that service's host under `amazonaws.com` over HTTPS.
 
-Requires aquaman 0.21.0 or later. This is the AWS form of [routing an app through the proxy](app-through-proxy.md); that page covers the listener, the route token and policies in general.
+Requires aquaman 1.0.0 or later. This is the AWS form of [routing an app through the proxy](app-through-proxy.md); that page covers the listener, the route token and policies in general.
 
 ## Set up
 
@@ -24,11 +24,11 @@ Then, in the project:
 
 ```bash
 aquaman init --agent claude-code --no-hooks --loopback        # or: --agent codex
-aquaman-coder bind AWS_ACCESS_KEY_ID=aquaman://aws/access_key_id --via-proxy AWS_ENDPOINT_URL
+aquaman request aquaman://aws/access_key_id --env AWS_ACCESS_KEY_ID --via-proxy AWS_ENDPOINT_URL   # you approve the route
 aquaman-coder exec -- node app.mjs
 ```
 
-`bind` records one route, by the access key id. The secret access key is not bound to anything: it stays in the vault and only the proxy reads it. A command started by `exec` for the project then has:
+`request` records one route, by the access key id, once you approved it. The secret access key is not bound to anything: it stays in the vault and only the proxy reads it. A command started by `exec` for the project then has:
 
 | Variable | Value |
 |---|---|
@@ -93,34 +93,42 @@ Two more things to know:
 
 ## Limit what the keys can do
 
-Request policy applies to the method and to the path AWS receives, which is the path after `/aws` and after a `_host/<prefix>` or `_global` marker:
+Request policy applies to the AWS service a request is signed for, the action it names where the API has actions, the method, and the path AWS receives (the path after `/aws` and after a `_host/<prefix>` or `_global` marker):
 
 ```yaml
 policy:
   aws:
-    defaultAction: allow
+    defaultAction: deny
     rules:
+      - { method: GET, path: "/reports/**", action: allow, awsService: s3 }
+      - { method: POST, path: "/", action: allow, awsService: dynamodb, awsActions: [GetItem, Query] }
       - { method: DELETE, path: "/reports-archive/**", action: deny }
 ```
 
-A denied request gets a 403 from the proxy before any key is read. The rule above holds whichever endpoint form the request uses.
+A denied request gets a 403 from the proxy before any key is read. A path rule holds whichever endpoint form the request uses.
 
-Policy sees the method and the path, with one addition: for an S3 copy (CopyObject, UploadPartCopy) the object named in `x-amz-copy-source` is checked as a read (`GET`), so a rule that stops reading a bucket also stops copying out of it, and a bucket your rules only allow reading can be copied from. The copy source has to begin with a plain bucket name: one given as an access point ARN, or with a `+` that is not percent-encoded, is refused when the service has rules, because it cannot be matched against a path. Beyond that, policy sees nothing else. A multi-object delete (`POST /<bucket>?delete`) names its keys in the body, so a `DELETE` rule on the bucket's path does not stop it: deny `POST` on the bucket's path as well. Many AWS APIs name the action in the `X-Amz-Target` header or in the body and use one path for everything (the DynamoDB and IAM calls in the runs below are all `POST /`), and the service is not in the path at all. So a path rule is useful where the path names the resource, as with S3 buckets, and it cannot tell `GetItem` from `DeleteTable`, or one service from another. What the keys may do is decided by the IAM policy attached to them: store keys for a user or role that has only the permissions this project needs.
+- **`awsService`** is the signing name (`s3`, `dynamodb`, `sts`, `bedrock`). Every AWS service answers on `/`, so an allow rule has to say which service it is for: one without `awsService` allows no AWS request. A deny rule without it denies the path for every service.
+- **`awsActions`** lists the actions a rule is for, `"*"` for all of them. Many AWS APIs use one path for every action and name the action in the `X-Amz-Target` header (DynamoDB, KMS) or in an `Action` parameter of the query or of a form body (STS, IAM, SQS). For a request that names an action, an allow rule applies only if it lists that action, and a deny rule without the field denies every action. An allow rule compares the name exactly; a deny rule ignores letter case. A request that names several actions needs all of them allowed, and one whose `X-Amz-Target` cannot be read as one name is refused when the service has rules.
+- **S3 copy.** For CopyObject and UploadPartCopy the object named in `x-amz-copy-source` is checked as a read (`GET`), so a rule that stops reading a bucket also stops copying out of it. The copy source has to begin with a plain bucket name: one given as an access point ARN, or with a `+` that is not percent-encoded, is refused when the service has rules.
+- **S3 multi-object delete.** `POST /<bucket>?delete` names its objects in the body. Each one is checked as the `DELETE` it is. A document the proxy cannot read with certainty (a comment, a CDATA section, a DOCTYPE, prefixed elements) and one sent with an unsigned payload, which the proxy does not read, are refused when the service has rules.
+- **A method named in the body.** Only with `methodInBody: true` in the policy, as for every other service: a form or JSON body is then checked for a `_method` field, and a compressed or multipart body is refused. AWS itself does not read such a field, so leave the setting off for `aws`.
 
-Each forwarded request is one entry in the audit log, and so is each request refused by policy or by the checks above.
+Policy reads the method, the path, the signing name and the action named in `X-Amz-Target` or in an `Action` parameter.
+
+Each forwarded request is written to the audit log twice, before it is sent and when the answer is known, and each request refused by policy or by the checks above once.
 
 ## What was run
 
 - The signer is checked against AWS's published Signature Version 4 test suite: ten of its cases, including the plain GET, three query-string cases, a POST with a body and the two session-token cases. The expected canonical request, string to sign and signature are the suite's own files.
-- An app using the AWS SDK for JavaScript v3 (`@aws-sdk/client-s3`, `client-dynamodb`, `client-iam` and `client-bedrock-runtime` 3.1175.0) is started by `aquaman-coder exec` from a binding made by `aquaman-coder bind`, and calls S3 (`PutObject` with a string and with a stream, `GetObject`, `ListObjectsV2`), DynamoDB (`GetItem`), IAM (`GetUser`) and Bedrock Runtime (`InvokeModel`) through a real proxy. A local server stands in for AWS. It checks every request with the stored secret using the SDK's own signer (`@smithy/signature-v4` 5.7.5), and also that the host and every `x-amz-*` header are signed, that the date is current and that the body hash is the hash of the body. All seven calls were accepted and returned their results to the app; the stand-in received the stored access key id and never the token, the placeholder or the AWS variables of the shell the command was started from.
+- An app using the AWS SDK for JavaScript v3 (`@aws-sdk/client-s3`, `client-dynamodb`, `client-iam` and `client-bedrock-runtime` 3.1189.0) is started by `aquaman-coder exec` from a binding made by `aquaman-coder bind`, and calls S3 (`PutObject` with a string and with a stream, `GetObject`, `ListObjectsV2`), DynamoDB (`GetItem`), IAM (`GetUser`) and Bedrock Runtime (`InvokeModel`) through a real proxy. A local server stands in for AWS. It checks every request with the stored secret using the SDK's own signer (`@smithy/signature-v4` 5.7.6), and also that the host and every `x-amz-*` header are signed, that the date is current and that the body hash is the hash of the body. All seven calls were accepted and returned their results to the app; the stand-in received the stored access key id and never the token, the placeholder or the AWS variables of the shell the command was started from.
 - A table of attacks is run against the same proxy and stand-in, one row each: steering the host through the region, the service, the `_host` prefix, the path, the request line and headers; sending the agent hosts' token in place of the route token; malformed and duplicated `Authorization` headers; header smuggling at the byte level; a client-supplied date, body hash or session token; tokens placed in other headers and in the URL; and bodies over the limit. In every row either nothing was sent, or what was sent verified and went to the AWS host the proxy chose.
 - With a real `aquaman daemon` and the encrypted-file vault: `init`, `bind`, the environment `exec` gives a command, `aquaman get` refusing both keys, a policy denial and several of the refusals in the table above.
 
 ## What this does and does not give you
 
 - The program, its dependencies and its logs hold a token and a placeholder. Neither is of use off your machine, and AWS accepts neither.
-- The proxy does not check the signature the program made, because the program has no key to make a meaningful one with. Whatever holds the route token can have requests signed, within your request policy and the IAM permissions of the stored keys. A process running as you can read the token or change the binding, so this keeps the keys from leaking through the program. It is not a boundary between programs running as you.
+- A request that carries the route token is signed within your request policy and the IAM permissions of the stored keys. This keeps the keys from leaking through the program. Software running as you is outside what it protects against.
 - The stored keys are used as they are. A session token in the vault is sent until you replace it, and the proxy does not renew temporary credentials.
-- The proxy looks for its tokens in headers as plain text and inside a `Basic` value, and in the URL. It does not look under other encodings or in the request body, so a program that copies its "access key id" there sends that local token to AWS.
+- The proxy looks for its tokens in headers and in the URL (as they are, percent-encoded, and inside base64) and in the request body (as they are and inside base64). A request that carries one in its URL or body is refused, and a header that carries one is not forwarded.
 - Only hosts under `amazonaws.com`, addressed as in the table above. An endpoint whose name has more than one label before the region, and an S3 bucket addressed by its own host name, cannot be reached this way.
 - It is for your machine. In CI and production leave the endpoint variables unset and supply credentials the way that platform does.

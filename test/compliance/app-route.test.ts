@@ -8,7 +8,7 @@
  * enforcement), AC-6 (least privilege), IA-5 (authenticator management).
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -87,6 +87,17 @@ describe('routing a program through the proxy', () => {
     expect(log.some((r) => r.path === '/broker/route' && r.statusCode === 200)).toBe(true);
   });
 
+  it('no route is given when its audit entry cannot be written: the answer carries a fix and no token', async () => {
+    await start();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    log = { push() { throw new Error('ENOSPC: no space left on device'); } } as unknown as RequestInfo[];
+    const res = await route('stripe', 'secret_key');
+    errors.mockRestore();
+    expect(res.status).toBe(500);
+    expect(JSON.parse(res.body)).toMatchObject({ code: 'audit_unavailable' });
+    expect(res.body).not.toContain('aqm_rt_');
+  });
+
   it('the token a routed program holds cannot be used to fetch a credential value, its own or anyone else\'s', async () => {
     await start();
     await store.set('github', 'token', 'ghp_another_projects_token');
@@ -123,7 +134,7 @@ describe('routing a program through the proxy', () => {
     expect(await overLoopback.text()).not.toContain(REAL_KEY);
     // The hook still learns that the project has something usable.
     const available = await udsFetch(socketPath, '/broker/available', { method: 'POST', body: JSON.stringify({ refs: [{ service: 'stripe', key: 'secret_key' }] }) });
-    expect(JSON.parse(available.body)).toEqual({ available: [true] });
+    expect(JSON.parse(available.body)).toEqual({ available: [true], unapproved: [] });
   });
 
   it('the route token forwards only to routed services, and the agent hosts\' token does not gain them', async () => {
@@ -180,6 +191,86 @@ describe('routing a program through the proxy', () => {
     });
     expect(status).toBe(403);
     expect(upstream.getRequestCount()).toBe(0);
+  });
+
+  it.each([
+    ['the route token in the query', (t: { route: string; lb: string }) => `/v1/charges?key=${t.route}`],
+    ['the route token in the path', (t: { route: string; lb: string }) => `/v1/charges/${t.route}`],
+    ['the agent hosts\' token in the query', (t: { route: string; lb: string }) => `/v1/charges?key=${t.lb}`],
+    ['the route token percent-encoded in the query', (t: { route: string; lb: string }) => `/v1/charges?key=${t.route.replace('_', '%5F')}`],
+    ['the route token inside a longer value', (t: { route: string; lb: string }) => `/v1/charges?next=x${t.route}y`],
+  ])('a URL carrying a local token is refused and not sent, and the token is not written to the log: %s', async (_name, path) => {
+    await start();
+    const { url, token } = JSON.parse((await route('stripe', 'secret_key')).body);
+    const before = upstream.requests.length;
+    log.length = 0;
+    const res = await fetch(`${url}${path({ route: token, lb: TOKEN })}`, { headers: { Authorization: `Bearer ${token}` } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'local_token_in_url', fix: expect.any(String) });
+    expect(upstream.requests.length).toBe(before);
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ statusCode: 400, error: 'local_token_in_url', path: '/stripe' });
+    expect(JSON.stringify(log)).not.toContain(token);
+    expect(JSON.stringify(log)).not.toContain(TOKEN);
+  });
+
+  it.each([
+    ['a path policy denies', (t: string) => `/v1/customers/${t}`, 'DELETE'],
+    ['a query beside a malformed escape', (t: string) => `/v1/charges?x=%ff&key=${t.replace('_', '%5F')}`, 'GET'],
+  ])('a local token in the URL is not written to the log when something else would refuse the request first: %s', async (_name, path, method) => {
+    // The policy this proxy runs with denies DELETE /v1/customers/**.
+    await start();
+    const { url, token } = JSON.parse((await route('stripe', 'secret_key')).body);
+    log.length = 0;
+    const before = upstream.requests.length;
+    const res = await fetch(`${url}${path(token)}`, { method, headers: { Authorization: `Bearer ${token}` } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'local_token_in_url' });
+    expect(upstream.requests.length).toBe(before);
+    expect(JSON.stringify(log)).not.toContain(token);
+  });
+
+  it.each([
+    ['encoded twice', (t: string) => `/v1/charges?key=${t.replace('_', '%255F')}`],
+    ['encoded three times', (t: string) => `/v1/charges?key=${t.replace('_', '%25255F')}`],
+    ['every character encoded twice', (t: string) => `/v1/charges?key=${[...t].map((c) => `%25${c.charCodeAt(0).toString(16)}`).join('')}`],
+    ['base64 in the query', (t: string) => `/v1/charges?key=${Buffer.from(t).toString('base64url')}`],
+    ['base64 with other text before it', (t: string) => `/v1/charges?key=${Buffer.from(`x:${t}`).toString('base64url')}`],
+    ['base64 in a path segment', (t: string) => `/v1/charges/${Buffer.from(`ab${t}`).toString('base64url')}`],
+  ])('a local token %s in a URL is recognised and the request is not sent', async (_name, path) => {
+    await start();
+    const { url, token } = JSON.parse((await route('stripe', 'secret_key')).body);
+    const before = upstream.requests.length;
+    const res = await fetch(`${url}${path(token)}`, { headers: { Authorization: `Bearer ${token}` } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'local_token_in_url' });
+    expect(upstream.requests.length).toBe(before);
+  });
+
+  it.each([
+    ['as it is', (t: string) => `note=${t}`],
+    ['in JSON', (t: string) => JSON.stringify({ meta: { k: t } })],
+    ['base64 at each byte offset', (t: string) => [0, 1, 2].map((n) => Buffer.from(`${'x'.repeat(n)}${t}`).toString('base64')).join('&')],
+    ['base64url', (t: string) => Buffer.from(`??>>${t}`).toString('base64url')],
+  ])('a local token in a request body (%s) is not sent', async (_name, body) => {
+    await start();
+    const { url, token } = JSON.parse((await route('stripe', 'secret_key')).body);
+    const before = upstream.requests.length;
+    const res = await fetch(`${url}/v1/charges`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: body(token) });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'local_token_in_body' });
+    expect(upstream.requests.slice(before).map((r) => r.body ?? '').join('')).not.toContain(token);
+    expect(JSON.stringify(log)).not.toContain(token);
+  });
+
+  it('a body without a token goes through unchanged, whatever its size and however it is cut into pieces', async () => {
+    await start();
+    const { url, token } = JSON.parse((await route('stripe', 'secret_key')).body);
+    // Ends with most of a token, which has to be held back and then released.
+    const body = 'a'.repeat(300_000) + token.slice(0, token.length - 1);
+    const res = await fetch(`${url}/v1/charges`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body });
+    expect(res.status).toBe(200);
+    expect(upstream.getLastRequest()!.body).toBe(body);
   });
 
   it('a program using that URL and token reaches the upstream with the real credential, which it never held', async () => {

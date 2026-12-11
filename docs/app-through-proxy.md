@@ -11,7 +11,7 @@ How a request travels:
 3. The request goes on to the API over HTTPS with the real key.
 
 
-Requires aquaman 0.18.1 or later, and an app that reads its API base URL from the environment. Services that use HTTP basic auth (Zendesk, Twilio) need 0.19.0. AWS, where the proxy signs each request, needs 0.21.0 and has [its own page](aws.md).
+Requires aquaman 1.0.0 or later, and an app that reads its API base URL from the environment. AWS, where the proxy signs each request, has [its own page](aws.md).
 
 ## Set up
 
@@ -59,11 +59,12 @@ aquaman request aquaman://stripe/secret_key  --env STRIPE_SECRET_KEY --via-proxy
 aquaman request aquaman://slack/bot_token    --env SLACK_BOT_TOKEN   --via-proxy SLACK_API_URL       # URL ends in /slack/api
 aquaman request aquaman://zendesk/api_token  --env ZENDESK_API_TOKEN --via-proxy ZENDESK_API_URL
 aquaman credentials add zendesk email        # the user name half: you@yourcompany.com/token
+aquaman services approve zendesk             # you confirm the address Zendesk's credentials go to
 
 aquaman-coder exec -- node support-agent.mjs
 ```
 
-Each `aquaman request` shows you a dialog to type the key into. The agent never sees it. Zendesk needs both halves of its pair in the vault: the routed one (`api_token`) and the user name, which you add yourself. `aquaman-coder exec` says which one is missing if either is.
+Each `aquaman request` shows you a dialog to type the key into. The agent never sees it. `aquaman services approve zendesk` shows one more dialog, with the address from `services.yaml`: a service you defined yourself gets its credentials only after you approved where they are sent. Zendesk needs both halves of its pair in the vault: the routed one (`api_token`) and the user name, which you add yourself. `aquaman-coder exec` says which one is missing if either is.
 
 Make Stripe read-only for the app in `~/.aquaman/config.yaml`, then restart the daemon (`aquaman stop`, then `aquaman init --agent claude-code --no-hooks --loopback`):
 
@@ -219,7 +220,7 @@ aquaman request aquaman://openai/api_key --env OPENAI_API_KEY --via-proxy OPENAI
 aquaman request aquaman://github/token --env GITHUB_TOKEN --via-proxy GITHUB_API_URL
 ```
 
-Every client in the table is run in aquaman's test suite as its own process against a real proxy and a local server in place of the vendor. Each test checks that the vendor received the real credential and never the token, and that the process's environment held no real credential. Versions run: `@anthropic-ai/sdk` 1.10.0, `openai` 7.59.0, `@octokit/rest` 22.0.1, `stripe` 23.1.0, `@slack/web-api` 8.4.0; Python `anthropic` 2.10.0, `slack_sdk` 3.47.0, `requests` 2.34.2, `httpx` 0.28.1.
+Every client in the table is run in aquaman's test suite as its own process against a real proxy and a local server in place of the vendor. Each test checks that the vendor received the real credential and never the token, and that the process's environment held no real credential. Versions run: `@anthropic-ai/sdk` 1.20.0, `openai` 7.72.0, `@octokit/rest` 22.0.1, `stripe` 23.2.0, `@slack/web-api` 8.8.0; Python `anthropic` 2.10.0, `slack_sdk` 3.47.0, `requests` 2.34.2, `httpx` 0.28.1.
 
 **Claude Agent SDK.** Bind it like the Anthropic SDK: `--env ANTHROPIC_API_KEY --via-proxy ANTHROPIC_BASE_URL`, no base path. The SDK starts the Claude Code program, which inherits the app's environment and takes both variables from it; if you pass the `env` option, which replaces the environment, include both. Run with `@anthropic-ai/claude-agent-sdk` 0.3.327 and aquaman 0.19.0: an app started with `aquaman-coder exec` had the route token in `ANTHROPIC_API_KEY`, the SDK reported `ANTHROPIC_API_KEY` as its key source, and its requests arrived at the proxy and were forwarded to Anthropic with the vault's key, each one an entry in `aquaman audit tail`. This is checked by hand at release time and is not part of the automated tests, which do not start Claude Code.
 
@@ -269,6 +270,14 @@ services:
 ```
 
 Then `aquaman request aquaman://linear/api_key --env LINEAR_API_KEY --via-proxy LINEAR_API_URL`. `aquaman services validate` checks the file: it refuses an `authMode` it does not know, and `additionalCredentialKeys` that are not a list of distinct key names. Only the origin of `upstream` is used; the path the app sends is the path the API receives. A built-in definition cannot be replaced from this file, so a changed config cannot send a built-in service's key to another host. Restart the daemon after editing it (`aquaman stop`, then `aquaman init --agent <agent> --loopback`).
+
+**A service from this file has to be approved by you once**, because a file on disk is not proof of a person, and a definition decides where a stored credential is sent:
+
+```bash
+aquaman services approve linear
+```
+
+The daemon shows a dialog with the service's name and the address its credentials go to (and, for an `oauth` service, the address its client secret goes to). Until you allow it, the proxy reads nothing from the vault for that service and answers `service_unapproved`. The approval is kept in your vault and is for the definition as you saw it: if the address, the keys or the way they are sent change, the service is refused until you approve it again. `aquaman services list --custom --approvals` shows where each one stands, `aquaman services revoke <name>` takes an approval back, and `aquaman doctor` names the ones that are waiting. The command exits 0 when approved, 2 when you said no, 3 when nobody answered, and 4 when the daemon is not running.
 
 Services that put the token in the URL path (Telegram), use an OAuth exchange (MS Teams, Feishu, Google Chat) or are stored only (Nostr, Tlon) cannot be routed this way.
 
@@ -320,20 +329,22 @@ Path patterns are matched segment by segment:
 - A trailing slash makes no difference.
 - A `deny` rule matches without regard to upper and lower case (`/api/v2/Users/me` is refused by the rule above). An `allow` rule matches exactly.
 
-A service with no entry under `policy` has no restriction. A request is refused if any way of reading it is denied: the proxy also evaluates the method named by an `X-HTTP-Method-Override` header or a `_method` query parameter, and the path named by `X-Original-URL`. A refused request never reaches the vault.
+A service with no entry under `policy` has no restriction. A request is refused if any way of reading it is denied: the proxy also evaluates the method named by an `X-HTTP-Method-Override` header or by a `_method` query parameter, and the path named by `X-Original-URL`. A request refused on its headers never reaches the vault.
+
+Some web frameworks (Rails and other Rack apps, Symfony, Laravel, Phoenix) also carry out a method named by a `_method` field in the request body. The proxy cannot know which upstreams do, so you say it: `methodInBody: true` beside `defaultAction` and `rules` in that service's policy. The proxy then reads form and JSON bodies for the field and checks the method it names like one named in a header. A body it cannot read with certainty is refused: a compressed body, and every multipart body, so a service with this setting takes no multipart uploads through the proxy. A request refused on a body longer than 8 MiB is cut off before its last byte, so the upstream never receives it whole. Without the setting no body is read for a method.
 
 `aquaman setup` writes a starting policy for Anthropic and OpenAI when it stores their keys and they have none: it denies their organisation admin endpoints, and `DELETE` for OpenAI. `aquaman policy list` prints what is in force, and `aquaman doctor` reports a rule whose path does not start with `/`. Restart the daemon after editing the file.
 
-`aquaman policy test <service> <METHOD> <path>` answers for one request and says whether a rule or the service's default decided it, for example `ALLOWED by rule: GET /v1/**` or `DENIED (no matching rule, default: deny)`.
+`aquaman policy test <service> <METHOD> <path>` answers for one request and says whether a rule or the service's default decided it, for example `ALLOWED by rule: GET /v1/** → allow` or `DENIED (no matching rule, default: deny)`.
 
 ## What this does and does not give you
 
 - The app, its dependencies and anything it logs hold a token that is useless off your machine and that the API rejects. The key is never in the app's memory or environment.
-- The route token is not a secret from other software on your machine. A local process that reads it can send requests to the routed services, within your policy; it cannot use it to obtain a key. A process running as you can also change the binding itself, so this keeps the key from leaking through the app. It is not a boundary between programs running as you.
+- The route token forwards requests to the routed services, within your policy, and is refused by every endpoint that hands out a key. A route written into `projects.yaml` forwards nothing until you approved that route in the dialog (`aquaman request <ref>`), and a service added to `services.yaml` gets no credential until you have approved it. This keeps the key from leaking through the app. Software running as you is outside what it protects against.
 - The listener is plain HTTP on a loopback address. aquaman refuses to start it on any other address, and refuses requests addressed to it by any name other than `127.0.0.1`, `localhost` or `[::1]`.
 - One route token covers every service your projects have routed, and nothing else. Policy rules narrow what it can do on each. A long-running app has to be started again after the daemon restarts, because the token changes.
-- The proxy does not forward a header that carries one of its own tokens, as plain text or inside a `Basic` value. It does not look for the token under other encodings, so an app that copies its "key" into another header in some other form sends that local token to the API. The token is of no use there.
+- The proxy looks for its tokens in headers and in the URL (as they are, percent-encoded, and inside base64) and in the request body (as they are and inside base64). A request that carries one in its URL or body is refused, and a header that carries one is not forwarded.
 - Only HTTP APIs with header or basic authentication, and AWS. For everything else the variable is set to the value, as before.
 - It is for your machine. In CI and production leave the URL variable unset and supply the key from that platform's secrets.
 
-Compared with a tool that intercepts all HTTPS traffic through a local certificate authority (fnox `proxy run`, Claude Code's sandbox masking): aquaman needs no certificate in your trust store and the app's TLS to the proxy is not terminated by anything, because the app talks plain HTTP to a local address and the proxy makes the HTTPS call. The cost is that the app has to accept a base URL.
+Compared with a tool that intercepts all HTTPS traffic through a local certificate authority: aquaman needs no certificate in your trust store and the app's TLS to the proxy is not terminated by anything, because the app talks plain HTTP to a local address and the proxy makes the HTTPS call. The cost is that the app has to accept a base URL.

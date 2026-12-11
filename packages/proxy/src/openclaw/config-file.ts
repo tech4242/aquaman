@@ -22,6 +22,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
+import { helperEnv } from '../core/credentials/vault-cli.js';
 
 export interface OpenClawPaths {
   stateDir: string;
@@ -224,7 +225,7 @@ export async function applyOpenClawPatch(
   if (!options.binary) return { status: 'manual', reason: 'no_cli', ...savePatch() };
 
   const r = await runWithStdin(
-    options.binary, [...profileArgs, 'config', 'patch', '--stdin'], JSON.stringify(patch), env, options.timeoutMs ?? 120_000,
+    options.binary, [...profileArgs, 'config', 'patch', '--stdin'], JSON.stringify(patch), helperEnv(env, 'openclaw'), options.timeoutMs ?? 120_000,
   );
   if (r.code === 0) {
     if (options.configPath) {

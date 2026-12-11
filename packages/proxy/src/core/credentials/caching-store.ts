@@ -27,14 +27,34 @@ interface CacheEntry {
   link: string;
 }
 
+/** How long a reference found missing is answered from memory, and how many such answers are kept. */
+export const MISS_TTL_MS = 5000;
+const MISS_MAX = 1000;
+
+/** How long a session confirmed by the vault's CLI is taken as still open while its stamp does not change. */
+export const SESSION_CONFIRMED_MS = 60_000;
+
 export class CachingStore implements CredentialStore {
   private inner: CredentialStore;
   private ttlMs: number;
   private cache = new Map<string, CacheEntry>();
+  /** When a reference was last found missing. Kept for a few seconds only, */
+  private misses = new Map<string, { at: number; link: string }>();
+  /** except for these, whose absence is remembered as long as a value would be. */
+  private longMisses = new Set<string>();
 
   constructor(inner: CredentialStore, ttlSeconds: number) {
     this.inner = inner;
     this.ttlMs = ttlSeconds * 1000;
+  }
+
+  /** Counts what makes a read that is under way out of date: a dropped cache, a write, a delete. */
+  private generation = 0;
+
+  private clearAll(): void {
+    this.generation++;
+    this.cache.clear();
+    this.misses.clear();
   }
 
   private cacheKey(service: string, key: string): string {
@@ -43,33 +63,76 @@ export class CachingStore implements CredentialStore {
     return `${service}\u0000${key}`;
   }
 
+  /** The stamp of the vault CLI's session state under which it last confirmed the session. */
+  private confirmedStamp: string | undefined;
+  private confirmedAt = 0;
+
+  /**
+   * Before anything is answered from memory on a vault a session opens: the
+   * session has to be the one the vault's CLI last confirmed. Its state on
+   * disk is looked at (a `stat`), and when that changed, or cannot be seen,
+   * the CLI is asked. A session ended outside this process (`bw lock`) is
+   * therefore found before a cached value is served, not at the next read
+   * that happens to reach the CLI. If the CLI cannot be asked the call
+   * fails: nothing is served on a session nobody confirmed.
+   */
+  private async confirmSession(): Promise<void> {
+    if (!this.inner.sessionStamp || !this.inner.checkSession) return;
+    if (this.inner.vaultState?.() === 'locked') return;
+    // Taken before the CLI is asked: a change after this point is seen next time.
+    const stamp = this.inner.sessionStamp();
+    // An unchanged stamp is believed for a minute and no longer: the file
+    // that was found may be one the CLI no longer keeps its session in.
+    if (stamp !== null && stamp === this.confirmedStamp && Date.now() - this.confirmedAt < SESSION_CONFIRMED_MS) return;
+    this.confirmedStamp = undefined;
+    if ((await this.inner.checkSession()) === 'locked') this.clearAll();
+    else if (stamp !== null) {
+      this.confirmedStamp = stamp;
+      this.confirmedAt = Date.now();
+    }
+  }
+
   async get(service: string, key: string): Promise<string | null> {
     const k = this.cacheKey(service, key);
+    if (this.cache.has(k) || this.misses.has(k)) await this.confirmSession();
     const entry = this.cache.get(k);
     // A value read through one link, or from aquaman's own item, is not the
     // value of the reference once its link is made, changed or removed.
     const link = this.inner.linkStamp?.(service, key) ?? '';
     // A vault known to be locked, by whichever call found out, serves
     // nothing that was read while it was open.
-    if (this.inner.vaultState?.() === 'locked') this.cache.clear();
+    if (this.inner.vaultState?.() === 'locked') this.clearAll();
     else if (entry && entry.link === link && Date.now() - entry.fetchedAt < this.ttlMs) {
       return entry.value;
     }
+    // A reference that was not there a moment ago is not asked for again at
+    // once: each ask starts the vault's tool, which on some vaults prompts a
+    // person, and a caller could otherwise make it do so without end.
+    const missed = this.misses.get(k);
+    if (missed && missed.link === link && Date.now() - missed.at < (this.longMisses.has(k) ? this.ttlMs : Math.min(MISS_TTL_MS, this.ttlMs))) return null;
     let value: string | null;
+    const generation = this.generation;
     try {
       value = await this.inner.get(service, key);
     } catch (err) {
       // The vault locked under this process. What was read while it was open
       // is not served past that point.
-      if ((err as { code?: unknown } | null)?.code === 'vault_locked') this.cache.clear();
+      if ((err as { code?: unknown } | null)?.code === 'vault_locked') this.clearAll();
       throw err;
     }
+    // A read that began before the cache was dropped, or before a write, may
+    // hold what was there before. It is answered and not kept.
+    if (generation !== this.generation) return value;
     if (value !== null) {
       this.cache.set(k, { value, fetchedAt: Date.now(), link });
+      this.misses.delete(k);
     } else {
-      // Never cache misses: a just-added credential must be visible on the
-      // next read, and a stale hit must not outlive a backend-side removal.
+      // A stale hit must not outlive a removal in the backend. The miss is
+      // remembered briefly; a credential added by another process is seen
+      // when that has passed, one added through this store at once.
       this.cache.delete(k);
+      this.misses.set(k, { at: Date.now(), link });
+      if (this.misses.size > MISS_MAX) this.misses.delete(this.misses.keys().next().value as string);
     }
     return value;
   }
@@ -80,17 +143,35 @@ export class CachingStore implements CredentialStore {
    * read it: the audit anchor.
    */
   async getFresh(service: string, key: string): Promise<string | null> {
+    this.generation++;
     this.cache.delete(this.cacheKey(service, key));
+    this.misses.delete(this.cacheKey(service, key));
+    return this.get(service, key);
+  }
+
+  /**
+   * `get` for a record of aquaman's own that is asked for on every request
+   * and may not exist yet: its absence is remembered for as long as a value
+   * would be, not for seconds, so that asking does not start the vault's tool
+   * (and on some vaults prompt a person) every few seconds until the record
+   * is first written. A write through this store, `getFresh` and a dropped
+   * cache all forget it.
+   */
+  async getKeepingMiss(service: string, key: string): Promise<string | null> {
+    this.longMisses.add(this.cacheKey(service, key));
     return this.get(service, key);
   }
 
   async set(service: string, key: string, value: string, metadata?: Record<string, string>): Promise<void> {
     await this.inner.set(service, key, value, metadata);
+    this.generation++;
     this.cache.delete(this.cacheKey(service, key));
+    this.misses.delete(this.cacheKey(service, key));
   }
 
   async delete(service: string, key: string): Promise<boolean> {
     const deleted = await this.inner.delete(service, key);
+    this.generation++;
     this.cache.delete(this.cacheKey(service, key));
     return deleted;
   }
@@ -148,22 +229,28 @@ export class CachingStore implements CredentialStore {
     if (!this.inner.checkSession) return undefined;
     return async () => {
       const state = await this.inner.checkSession!();
-      if (state === 'locked') this.cache.clear();
+      if (state === 'locked') this.clearAll();
       return state;
     };
+  }
+
+  get sessionStamp(): (() => string | null) | undefined {
+    return this.inner.sessionStamp ? () => this.inner.sessionStamp!() : undefined;
   }
 
   get forgetSession(): (() => void) | undefined {
     if (!this.inner.forgetSession) return undefined;
     return () => {
       this.inner.forgetSession!();
-      this.cache.clear();
+      this.clearAll();
     };
   }
 
   /** Drop every cached value (next reads go to the backend). */
   flush(): void {
-    this.cache.clear();
+    this.clearAll();
+    // What the store beneath remembers of a person's approvals goes too, so they are read from the vault again.
+    (this.inner as { forgetApprovals?: () => void }).forgetApprovals?.();
   }
 }
 

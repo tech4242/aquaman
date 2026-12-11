@@ -83,7 +83,7 @@ Nothing in `openclaw.json` changes: it holds the reference, not the key.
 - **Hand the setup to the person.** `openclaw aquaman setup` asks which vault to use and takes the keys from them. Give them the three commands above; never ask for a key in the conversation.
 - **You may run `aquaman openclaw doctor`** and report what it says. It checks and changes nothing.
 - **Where each credential ends up:** model provider keys and the Telegram bot token are not in the gateway process, its config or its environment. Tokens for other channels are stored in the vault and used by the gateway directly.
-- **What a plugin in the gateway can still do:** it runs as the user, so it can send requests through the proxy. Those requests are limited by the request policies and each one is in the audit log. It cannot read the routed keys from the gateway. aquaman is not a sandbox: for a harder boundary the gateway runs as a different OS user or in a sandbox.
+- **What a plugin in the gateway gets:** the routed keys are not in the gateway process. Requests sent through the proxy are limited by the request policies and each one is in the audit log. aquaman is not a sandbox, and software running as the same user is outside what it protects against: for a harder boundary the gateway runs as a different OS user or in a sandbox.
 - **Keys that were in `openclaw.json` or exported before setup** were readable by everything in the gateway until then. If the person is worried about a plugin that has already run, they rotate those keys at the provider.
 
 ## Good to know

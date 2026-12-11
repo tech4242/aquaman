@@ -27,9 +27,6 @@ enabled = true
 unix_sockets = { "/Users/you/.aquaman/proxy.sock" = "allow" }
 ```
 
-
-On Codex 0.169 and 0.172 `enabled = true` gives sandboxed commands outbound network access and every Unix socket, not only this one. Check that against your own policy.
-
 ## With the hooks, so commands need no prefix
 
 `aquaman init --agent codex` also writes hooks to `~/.codex/hooks.json` (user level; they act only in directories registered with aquaman). Start `codex` and approve the aquaman hooks in the startup hook review: Codex skips new hooks until you do. Every shell command in the project is then wrapped for you.
@@ -46,7 +43,7 @@ Your app does not change: it reads `GITHUB_TOKEN` from its environment as before
 
 ## Worked example: two tokens that are already in 1Password
 
-`GITHUB_TOKEN` for `npm test` and `NPM_TOKEN` for `npm publish --dry-run`, both already items in 1Password. Nothing is typed again and nothing is copied out of 1Password. Requires aquaman 0.19.0 or later.
+`GITHUB_TOKEN` for `npm test` and `NPM_TOKEN` for `npm publish --dry-run`, both already items in 1Password. No key is typed again and nothing is copied out of 1Password. Requires aquaman 0.19.0 or later.
 
 Once, in your own terminal, make 1Password aquaman's vault (the `op` CLI has to be signed in; the wizard also offers to store provider keys, press Enter to skip them):
 
@@ -65,7 +62,7 @@ aquaman-coder exec -- npm test
 aquaman-coder exec -- npm publish --dry-run
 ```
 
-- Each `request` opens an approval dialog that names the reference and the 1Password item. You allow it; nothing is typed. aquaman reads the item only after you agree, and the status is `linked`.
+- Each `request` opens an approval dialog that names the reference and the 1Password item. You allow it; no key is typed. aquaman reads the item only after you agree, and the status is `linked`.
 - The locators are yours to give: `op://<vault>/<item>/[<section>/]<field>`. Codex should not guess them, because the dialog shows you exactly what it wrote.
 - `aquaman-coder exec` sets both variables for that one command and scrubs their values from its output. npm uses `NPM_TOKEN` only where your `.npmrc` refers to it (`//registry.npmjs.org/:_authToken=${NPM_TOKEN}`).
 - aquaman only reads the two items. `aquaman credentials unlink github/token` removes a link and leaves the item as it was.
@@ -74,7 +71,7 @@ aquaman-coder exec -- npm publish --dry-run
 **Compared with `op run`.** For these two commands `op run --env-file` gives the same protection: the command holds the real value while it runs and its output is masked. If that is all you need and you use 1Password, it is the smaller tool. What aquaman adds:
 
 - Codex can ask for a credential it does not have and you approve it in a dialog, without editing a reference file.
-- One audit log of each read (`aquaman audit tail`), shared with the other hosts aquaman serves: Claude Code, Codex, OpenClaw, Hermes, Docker Sandboxes and NVIDIA OpenShell.
+- One audit log of each read (`aquaman audit tail`), shared with the other hosts aquaman serves: Claude Code, Codex, OpenClaw, Hermes, Docker Sandboxes and OpenShell.
 - The same commands with a different vault, if 1Password is not where every secret lives.
 
 What it does not add: the command still receives the real value, here as with `op run`. Only a binding made with `--via-proxy` keeps the value out of the program, and that needs an HTTP API whose client accepts a base URL ([guide](app-through-proxy.md)). 1Password in desktop-app mode can ask you to unlock when the daemon reads.

@@ -78,7 +78,7 @@ describe('OpenShell credential driver over gRPC', () => {
 
   it('maps an undeclared reference to FAILED_PRECONDITION with the fix', async () => {
     await expect(call('StoreCredential', { provider: 'gh', credential_key: 'GITHUB_TOKEN', value: 'aquaman://github/token' }))
-      .rejects.toMatchObject({ code: grpc.status.FAILED_PRECONDITION, details: expect.stringMatching(/aquaman broker allow aquaman:\/\/github\/token/) });
+      .rejects.toMatchObject({ code: grpc.status.FAILED_PRECONDITION, details: expect.stringMatching(/aquaman request aquaman:\/\/github\/token/) });
   });
 
   it('maps a foreign handle to INVALID_ARGUMENT', async () => {

@@ -98,6 +98,8 @@ export {
   getDefaultConfig,
   loadConfig,
   loadStoredConfig,
+  configFileProblem,
+  readServingConfig,
   ensureConfigDir,
   saveConfig,
   applyEnvOverrides,

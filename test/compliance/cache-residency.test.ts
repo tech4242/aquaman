@@ -8,7 +8,7 @@
  *
  *   - NIST AU-2 (Audit Events): audit is emitted per REQUEST, not per backend
  *     fetch — a cache hit still produces an audit event, so the cache is not
- *     an audit bypass. (Hash-chain integrity: nist/au-10-tamper-evident.)
+ *     an audit bypass. (Hash-chain integrity: nist/au-10-hash-chain.)
  *   - NIST AC-3 (Access Enforcement): policy denial happens BEFORE credential
  *     work — a denied request neither hits the backend nor populates the
  *     cache, cached or not.
@@ -90,15 +90,51 @@ describe('Credential cache — compliance (v0.13.1+)', () => {
   });
 
   describe('NIST AU-2 — cache hits stay on the audited path', () => {
-    it('N proxied requests produce N audit events but one backend fetch', async () => {
+    it('N proxied requests are each recorded, before sending and with the outcome, but make one backend fetch', async () => {
       await startProxy(cached);
       for (let i = 0; i < 3; i++) {
         expect((await proxiedRequest()).status).toBe(200);
       }
-      expect(requestLog).toHaveLength(3);
+      expect(requestLog.map(r => r.phase)).toEqual(['intent', 'outcome', 'intent', 'outcome', 'intent', 'outcome']);
       expect(requestLog.every(r => r.service === 'anthropic' && r.authenticated)).toBe(true);
       expect(counting.gets).toBe(1);
       expect(upstream.getRequestCount()).toBe(3); // every request still forwarded + audited
+    });
+
+    it('the operator can make the proxy drop what it cached, and the next use reads the vault again', async () => {
+      await startProxy(cached);
+      expect((await proxiedRequest()).status).toBe(200);
+      expect((await proxiedRequest()).status).toBe(200);
+      expect(counting.gets).toBe(1);
+      requestLog.length = 0;
+      const dropped = await udsFetch(socketPath, '/_cache/drop', { method: 'POST' });
+      expect(dropped.status).toBe(200);
+      expect(JSON.parse(dropped.body)).toEqual({ status: 'dropped' });
+      expect(requestLog).toHaveLength(1);
+      expect(requestLog[0]).toMatchObject({ method: 'CACHE_DROP', service: 'aquaman-vault', caller: 'operator', statusCode: 200 });
+      expect((await proxiedRequest()).status).toBe(200);
+      expect(counting.gets).toBe(2);
+    });
+
+    it('drops are bounded: past three in a minute the proxy refuses, drops nothing and writes no entry', async () => {
+      await startProxy(cached);
+      const drop = () => udsFetch(socketPath, '/_cache/drop', { method: 'POST' });
+      for (let i = 0; i < 3; i++) expect((await drop()).status).toBe(200);
+      expect((await proxiedRequest()).status).toBe(200);
+      const gets = counting.gets;
+      requestLog.length = 0;
+      const fourth = await drop();
+      expect(fourth.status).toBe(429);
+      expect(JSON.parse(fourth.body)).toMatchObject({ code: 'cache_drop_rate_limited', fix: expect.any(String) });
+      expect(requestLog).toHaveLength(0);
+      expect((await proxiedRequest()).status).toBe(200);
+      expect(counting.gets).toBe(gets);
+    });
+
+    it('a store with no cache says so', async () => {
+      await startProxy(counting);
+      const dropped = await udsFetch(socketPath, '/_cache/drop', { method: 'POST' });
+      expect(JSON.parse(dropped.body)).toEqual({ status: 'no_cache' });
     });
 
     it('broker resolves are audited per call while sharing the cache', async () => {
@@ -209,7 +245,7 @@ describe('Credential cache — compliance (v0.13.1+)', () => {
       await proxiedRequest();
       expect(counting.gets).toBe(2);
       expect(upstream.getRequestCount()).toBe(2);
-      expect(requestLog).toHaveLength(2);
+      expect(requestLog.map(r => r.phase)).toEqual(['intent', 'outcome', 'intent', 'outcome']);
     });
   });
 });

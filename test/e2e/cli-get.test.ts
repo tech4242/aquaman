@@ -12,6 +12,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { approveRefs } from '../helpers/approve-ref.js';
 import { EncryptedFileStore } from '../../packages/proxy/src/core/credentials/store.js';
 import { udsFetch } from '../helpers/uds-proxy.js';
 import { createTempEnv, type TempEnv } from '../helpers/temp-env.js';
@@ -29,6 +30,8 @@ describe('aquaman get', () => {
     env = createTempEnv({ withConfig: true });
     const store = new EncryptedFileStore(env.env.AQUAMAN_ENCRYPTION_PASSWORD, path.join(env.aquamanDir, 'credentials.enc'));
     await store.set('github', 'token', DECLARED);
+    // A person approved this one; the other is stored and neither declared nor approved.
+    await approveRefs(store, 'github/token');
     await store.set('anthropic', 'api_key', UNDECLARED);
   });
 
@@ -85,6 +88,7 @@ describe('aquaman get', () => {
     const res = await run(['get', 'aquaman://github/token']);
     expect(res.code).toBe(0);
     expect(res.stdout).toBe(DECLARED);
+    expect((await run(['doctor'])).stdout).toContain('Every declared reference the daemon serves has a person\'s approval');
 
     const auditDir = path.join(env.aquamanDir, 'audit');
     const audit = (fs.readdirSync(auditDir, { recursive: true }) as string[])
@@ -98,12 +102,52 @@ describe('aquaman get', () => {
     expect(audit).not.toContain(DECLARED);
   }, TIMEOUT);
 
+  it('refuses a ref that a program declared and no person approved, with the step a person takes, and prints nothing to stdout', async () => {
+    // `broker allow` is what any program running as the user can do, as is writing config.yaml.
+    const allowed = await run(['broker', 'allow', 'aquaman://anthropic/api_key']);
+    expect(allowed.code).toBe(0);
+    expect(allowed.stdout).toContain('aquaman request aquaman://anthropic/api_key');
+    await startDaemon();
+    const res = await run(['get', 'aquaman://anthropic/api_key']);
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe('');
+    expect(res.stderr).toContain('is declared, and no person has approved handing it out');
+    expect(res.stderr).toContain('aquaman request aquaman://anthropic/api_key');
+    expect(res.stderr).not.toContain(UNDECLARED);
+
+    // doctor asks the running daemon and names the reference and the step.
+    const doctor = await run(['doctor']);
+    expect(doctor.code).toBe(1);
+    expect(doctor.stdout).toContain('1 declared reference is refused until a person approves it');
+    expect(doctor.stdout).toContain('aquaman request aquaman://anthropic/api_key');
+    expect(doctor.stdout).not.toContain(UNDECLARED);
+  }, TIMEOUT * 2);
+
+  it('broker list --approvals says which declared refs a person approved, and revoke removes the approval with the declaration', async () => {
+    expect((await run(['broker', 'allow', 'aquaman://github/token', 'aquaman://anthropic/api_key'])).code).toBe(0);
+    const plain = await run(['broker', 'list']);
+    expect(plain.stdout).toContain('aquaman broker list --approvals');
+    const listed = await run(['broker', 'list', '--approvals']);
+    expect(listed.stdout).toMatch(/aquaman:\/\/github\/token {2}\(.*, approved\)/);
+    expect(listed.stdout).toMatch(/aquaman:\/\/anthropic\/api_key {2}\(.*, not approved yet: aquaman request aquaman:\/\/anthropic\/api_key\)/);
+
+    expect((await run(['broker', 'revoke', 'aquaman://github/token'])).code).toBe(0);
+    const store = new EncryptedFileStore(env.env.AQUAMAN_ENCRYPTION_PASSWORD, path.join(env.aquamanDir, 'credentials.enc'));
+    expect(JSON.parse((await store.get('aquaman_internal', 'ref_approvals'))!)).toEqual({ v: 1, refs: [] });
+    // Declared again by a program, it is not handed out on the strength of the old approval.
+    expect((await run(['broker', 'allow', 'aquaman://github/token'])).code).toBe(0);
+    await startDaemon();
+    const res = await run(['get', 'aquaman://github/token']);
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe('');
+  }, TIMEOUT * 2);
+
   it('refuses an undeclared ref with the allow fix and prints nothing to stdout', async () => {
     await startDaemon();
     const res = await run(['get', 'aquaman://anthropic/api_key']);
     expect(res.code).toBe(1);
     expect(res.stdout).toBe('');
-    expect(res.stderr).toContain('aquaman broker allow aquaman://anthropic/api_key');
+    expect(res.stderr).toContain('aquaman request aquaman://anthropic/api_key');
     expect(res.stderr).not.toContain(UNDECLARED);
   }, TIMEOUT);
 

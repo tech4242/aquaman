@@ -1,24 +1,20 @@
 /**
  * The stream redactor against `redact()` on the whole text.
  *
- * The claim: for the builtin patterns and literal values, the pieces a stream
- * redactor writes add up to exactly what `redact()` gives for the whole text,
- * however the text is cut into chunks, as long as the text stays inside what
- * the redactor holds for: a run of token characters or a match of at most
- * 1 MiB, a pattern in several parts that began within 256 characters of where
- * the text ends, and a key block of at most 64 KiB whose BEGIN line is
- * followed by key material only. In particular no 12 characters of a secret
- * are written that one-piece redaction would have removed.
+ * The claim: for the builtin patterns and the patterns of injected values,
+ * the pieces a stream redactor writes add up to exactly what `redact()` gives
+ * for the whole text, however the text is cut into chunks. In particular no
+ * 12 characters of a secret are written that one-piece redaction would have
+ * removed.
  *
  * Randomized, with a fixed seed so a run repeats: texts are put together
- * from whole secrets, beginnings and ends of secrets, and filler chosen to
- * sit badly (markers as input, loose BEGIN and END lines, pattern leads,
- * punctuation, injected values that are PEM keys), then cut at random places.
- * A text in which a BEGIN line is followed by something that is not key
- * material and by an END line later is outside the claim (the stream does
- * not wait for such a block) and is counted, not compared. One targeted row
- * per input class that was found to differ, rows that fail on time, and an
- * `it.fails` row for each thing outside the claim.
+ * from whole secrets, beginnings and ends of secrets, injected values in the
+ * forms tools print them in, and filler chosen to sit badly (markers as
+ * input, loose BEGIN and END lines, pattern leads, punctuation, injected
+ * values that are PEM keys), then cut at random places. Every text is
+ * compared. One targeted row per input class that was found to differ, rows
+ * that fail on time, and rows for what lies past each bound the redactor
+ * has: there the same thing is done to a whole text and to a stream.
  */
 import { describe, it, expect } from 'vitest';
 import { redact, BUILTIN_PATTERNS, buildValuePatterns, createStreamRedactor, type SecretPattern } from 'aquaman-core';
@@ -121,7 +117,24 @@ function buildText(rnd: () => number, shape: Shape, values: readonly string[]): 
   const n = 1 + Math.floor(rnd() * (shape.awkward ? 24 : 14));
   for (let i = 0; i < n; i++) {
     const r = rnd();
-    if (r < 0.28) parts.push(pick(values));
+    if (r < 0.04) {
+      // An injected value as a tool prints it, whole or cut short.
+      const v = pick(values);
+      const form = pick([
+        encodeURIComponent(v),
+        [...v].join('\u001b[01;31m\u001b[K'),
+        `${v.slice(0, 3)}\u001b[m${v.slice(3)}`,
+        Buffer.from(`user:${v}`).toString('base64'),
+        Buffer.from(v).toString('hex'),
+        // As tools write them: every reserved character encoded, a space as `+`; base64 wrapped; hexadecimal in groups and lines.
+        encodeURIComponent(v).replace(/[!'()*~]/g, (c) => `%${c.charCodeAt(0).toString(16)}`).replace(/%20/g, '+'),
+        Buffer.from(`user-name:${v}`).toString('base64').replace(/(.{20})/g, '$1\n'),
+        Buffer.from(`u:${v}`).toString('base64').replace(/(.{76})/g, '$1\r\n'),
+        Buffer.from(v).toString('hex').replace(/(..)/g, ' $1').replace(/((?: ..){16})/g, '$1\n'),
+        Buffer.from(v).toString('hex').toUpperCase().replace(/(.{60})/g, '$1\n'),
+      ]);
+      parts.push(rnd() < 0.5 ? form : form.slice(0, 1 + Math.floor(rnd() * (form.length - 1))));
+    } else if (r < 0.28) parts.push(pick(values));
     else if (r < 0.43) {
       const v = pick(values);
       parts.push(v.slice(0, 1 + Math.floor(rnd() * (v.length - 1))));
@@ -172,30 +185,6 @@ function stream(chunks: readonly string[], patterns: readonly SecretPattern[], v
   return chunks.map((c) => r.push(c)).join('') + r.end();
 }
 
-const KEY_KIND = '(?:RSA |OPENSSH |EC |DSA |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?';
-const BEGIN_LINE = new RegExp(`-----BEGIN ${KEY_KIND}-----`, 'g');
-const END_LINE = new RegExp(`-----END ${KEY_KIND}-----`);
-
-/**
- * Whether the text has a block the stream does not wait for: a BEGIN line,
- * an END line somewhere after it, and between the two anything but lines of
- * base64. Written here on its own, not taken from the redactor. Asked of the
- * text with each injected value replaced by one character that stands for
- * its marker: that is the text the key pattern is applied to, and a marker
- * the redactor put there is not the same as marker-shaped text that was in
- * the input, which arrives a few characters at a time like anything else.
- */
-function hasBlockThatIsNotKeyMaterial(text: string, values: readonly string[]): boolean {
-  let staged = text;
-  for (const value of values) staged = staged.split(value).join('\uE000');
-  for (const begin of staged.matchAll(BEGIN_LINE)) {
-    const rest = staged.slice(begin.index + begin[0].length);
-    const end = rest.search(END_LINE);
-    if (end >= 0 && !/^\n(?:[A-Za-z0-9+/=\uE000]*\n)*$/.test(rest.slice(0, end))) return true;
-  }
-  return false;
-}
-
 /** The seed the suite runs with. Another can be tried by hand: REDACTOR_FUZZ_SEED=7 npx vitest run test/unit/redactor-stream-fuzz.test.ts */
 const SEED = Number(process.env.REDACTOR_FUZZ_SEED ?? 20261123);
 const base = { keyBlocks: false, looseKeyLines: false, sep: false, awkward: false, pemValues: false, long: 0, chunk: 60, rounds: 3000 };
@@ -215,16 +204,12 @@ const CLASSES: Array<[string, Shape]> = [
   ['injected values that are PEM keys, with loose BEGIN and END lines and blocks cut short; separated', { ...base, keyBlocks: true, looseKeyLines: true, pemValues: true, sep: true }],
 ];
 
-/** How many of each class's texts are inside the claim, pinned so the table cannot empty out unnoticed. */
-const LEAST_COMPARED = 0.5;
-
 describe('stream redactor, randomized: what is written is what one-piece redaction gives', () => {
   it.each(CLASSES)('%s', (_name, shape) => {
     const rnd = mulberry32(SEED);
     const pool = [...VALUES, ...(shape.awkward ? AWKWARD_VALUES : []), ...(shape.pemValues ? PEM_VALUES : [])];
     let differ = 0;
     let leaks = 0;
-    let compared = 0;
     const examples: string[] = [];
     for (let round = 0; round < shape.rounds; round++) {
       const values = pool.filter(() => rnd() < 0.5);
@@ -233,8 +218,6 @@ describe('stream redactor, randomized: what is written is what one-piece redacti
       const expected = redact(text, patterns).output;
       const chunks = cuts(text, rnd, shape.chunk);
       const out = stream(chunks, patterns, values, rnd() < 0.8);
-      if (hasBlockThatIsNotKeyMaterial(text, values)) continue;
-      compared++;
       if (out !== expected) {
         differ++;
         const piece = leaked(out, expected, [...values, ...TOKENS, ...KEY_BLOCKS, ...SPREAD_TOKENS, ...PEM_VALUES]);
@@ -242,9 +225,7 @@ describe('stream redactor, randomized: what is written is what one-piece redacti
         if (examples.length < 3 && text.length < 1500) examples.push(JSON.stringify({ piece, values, chunks, expected, out }).slice(0, 2500));
       }
     }
-    console.log(`${_name}: ${compared} of ${shape.rounds} texts compared, ${differ} differ, ${leaks} leak`);
     expect({ differ, leaks, examples }).toEqual({ differ: 0, leaks: 0, examples: [] });
-    expect(compared).toBeGreaterThan(shape.rounds * LEAST_COMPARED);
   }, 120_000);
 });
 
@@ -254,6 +235,62 @@ describe('stream redactor, one row per input class that was found to differ', ()
     return { out: stream(chunks, patterns, values), expected: redact(chunks.join(''), patterns).output };
   };
   const AWS = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
+
+  it('a cut inside an escape sequence, before text that would then read as the value', () => {
+    const filler = 'x '.repeat(2500);
+    for (const [value, mid] of [['abcdefgh', '\u001b[ab\u001b[mcdefgh'], ['mAmA', '\u001b[mAm\u001b[KAmA']]) {
+      const text = `${filler}${mid} ${filler}\n`;
+      const at = text.indexOf('\u001b');
+      for (let cut = at; cut <= at + mid.length; cut++) {
+        const { out, expected } = run([text.slice(0, cut), text.slice(cut)], [value]);
+        expect(out, `${value} cut at ${cut - at}`).toBe(expected);
+      }
+      const { out, expected } = run([...text], [value]);
+      expect(out).toBe(expected);
+    }
+  });
+
+  it('a BEGIN line with blanks after the marker up to and past the length a line is read to', () => {
+    const begin = '-----BEGIN PRIVATE KEY-----';
+    const rest = '\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n';
+    for (const blanks of [4060, 4064, 4065, 4066, 4068, 4069, 4070, 4100]) {
+      for (const br of ['\n', '\r\n', '\\n', '\\r\\n']) {
+        const text = begin + ' '.repeat(blanks) + br + rest.slice(1);
+        for (const cut of [4095, 4096, 4097, begin.length + blanks, begin.length + blanks + 1]) {
+          const { out, expected } = run([text.slice(0, cut), text.slice(cut)]);
+          expect(out, `${blanks} blanks, ${JSON.stringify(br)}, cut at ${cut}`).toBe(expected);
+        }
+      }
+    }
+    const { expected } = run([begin + ' '.repeat(100) + rest]);
+    expect(expected).toBe('[REDACTED:private-key]\n');
+  });
+
+  it('the first character of a value and then escape sequences without end: a bounded amount is held', () => {
+    const value = 'sk-test-' + 'v'.repeat(24);
+    const patterns = [...buildValuePatterns([value]), ...BUILTIN_PATTERNS];
+    const redactor = createStreamRedactor(patterns, value.length, [value]);
+    let written = redactor.push('line\ns').length;
+    const piece = '\u001b[m'.repeat(20_000);
+    const started = Date.now();
+    for (let i = 0; i < 40; i++) written += redactor.push(piece).length;
+    expect(40 * piece.length + 6 - written).toBeLessThan(16_384);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('a value with more escape sequences between two of its characters than are read is not the value, in a stream or in a whole text', () => {
+    const value = 'abcdefghijkl';
+    for (const gap of [84, 85, 86, 87, 200]) {
+      const text = `x abcdef${'\u001b[m'.repeat(gap)}ghijkl y\n`;
+      for (const size of [1, 7, 50, 257, 4096]) {
+        const chunks: string[] = [];
+        for (let i = 0; i < text.length; i += size) chunks.push(text.slice(i, i + size));
+        const { out, expected } = run(chunks, [value]);
+        expect(out, `gap ${gap}, pieces of ${size}`).toBe(expected);
+      }
+    }
+    expect(run([`x abc\u001b[1mdefghijkl y`], [value]).expected).toBe('x [REDACTED:injected-value] y');
+  });
 
   it('a JWT that outgrows the line holdback before it first matches', () => {
     const jwt = `eyJhbGciOiJSUzI1NiJ9.${'A1b2'.repeat(1500)}.${'sig0'.repeat(20)}`;
@@ -543,26 +580,52 @@ describe('stream redactor, one row per input class that was found to differ', ()
     expect(written).toBeGreaterThan(0);
   }, 60_000);
 
-  describe('past the bounds', () => {
-    it.fails('LIMIT: a run of token characters longer than 1 MiB that becomes a match only at its end (a JWT with a payload that size) is written before it matches', () => {
+  describe('past the bounds: the same is done to a whole text and to a stream', () => {
+    it('a run of token characters longer than 1 MiB is replaced whole, so a token that matches only at its end (a JWT with a payload that size) is never written', () => {
       const jwt = `eyJhbGciOiJSUzI1NiJ9.${'A1b2'.repeat(280_000)}.${'sig0'.repeat(20)}`;
       const { out, expected } = run([`token=${jwt.slice(0, 1_100_000)}`, `${jwt.slice(1_100_000)}\n`]);
-      expect(expected).toBe('token=[REDACTED:jwt]\n');
+      // `=` is a token character, so the name is part of the run.
+      expect(expected).toBe('[REDACTED:long-token]\n');
       expect(out).toBe(expected);
     });
 
-    it.fails('LIMIT: a BEGIN line followed by text that is not key material is not waited for: with an END line later, one-piece redaction takes everything between as one block and the stream writes it', () => {
-      const { out, expected } = run([
+    it('a run of exactly 1 MiB is read as text, and one character more is not', () => {
+      const atBound = `x ${'a'.repeat(1024 * 1024)} y\n`;
+      const over = `x ${'a'.repeat(1024 * 1024 + 1)} y\n`;
+      for (const cut of [1, 2, 3, 500_000, 1024 * 1024 + 1, 1024 * 1024 + 2, 1024 * 1024 + 3]) {
+        expect(run([atBound.slice(0, cut), atBound.slice(cut)]).out).toBe(atBound);
+        expect(run([over.slice(0, cut), over.slice(cut)]).out).toBe('x [REDACTED:long-token] y\n');
+      }
+      expect(redact(atBound).output).toBe(atBound);
+      expect(redact(over).output).toBe('x [REDACTED:long-token] y\n');
+    });
+
+    it('holds no more than 1 MiB for a run that never ends', () => {
+      const r = createStreamRedactor(BUILTIN_PATTERNS, 0, []);
+      const chunk = 'A'.repeat(64 * 1024);
+      let written = r.push('k=sk-');
+      for (let i = 0; i < 64; i++) written += r.push(chunk); // 4 MiB
+      written += r.push(' after\n');
+      expect(written + r.end()).toBe('[REDACTED:long-token] after\n');
+    });
+
+    it('a block with a line of other text in it is not a key block: the first such line settles it, in one piece and in a stream', () => {
+      const chunks = [
         '-----BEGIN RSA PRIVATE KEY-----\n',
         '# exported by a tool that adds a comment line\n',
         'MIIEowIBAAKCAQEAxyzxyzxyzxyzxyzxyz\n',
         '-----END RSA PRIVATE KEY-----\n',
-      ]);
-      expect(expected).toBe('[REDACTED:private-key]\n');
+      ];
+      const { out, expected } = run(chunks);
+      expect(expected).toBe(chunks.join(''));
       expect(out).toBe(expected);
+      // Nothing is waited for past the line that settles it.
+      const r = createStreamRedactor(BUILTIN_PATTERNS, 0, []);
+      expect(r.push(chunks[0])).toBe('');
+      expect(r.push(chunks[1])).toBe(chunks[0] + chunks[1]);
     });
 
-    it.fails('LIMIT: BEGIN lines with one key line after each and no END line, a line per push, are read again on every push: slower than 0.1 MiB a second', () => {
+    it('BEGIN lines with one key line after each and no END line, a line per push, are not read again on every push', () => {
       const line = `${'Qm9keUxpbmVPZkFLZXk'.repeat(3)}ABCDEFG=\n`;
       const r = createStreamRedactor(BUILTIN_PATTERNS, 0, []);
       let fed = 0;
@@ -575,24 +638,111 @@ describe('stream redactor, one row per input class that was found to differ', ()
       expect(fed / 1048576 / ((performance.now() - started) / 1000)).toBeGreaterThan(0.1);
     }, 120_000);
 
-    it.fails('LIMIT: a private key block longer than 64 KiB has its first lines written before its END line arrives', () => {
+    it('a private key block longer than 64 KiB: its marker is written when it passes that, and none of it before or after', () => {
       const line = `${'MIIEowIBAAKCAQEAxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyz'}\n`;
       const { out, expected } = run(['-----BEGIN PRIVATE KEY-----\n', ...Array.from({ length: 1100 }, () => line), '-----END PRIVATE KEY-----\n']);
       expect(expected).toBe('[REDACTED:private-key]\n');
       expect(out).toBe(expected);
     });
 
-    it.fails('LIMIT: more than 256 characters of white space between the name and the value of a pattern in several parts, split there', () => {
-      const { out, expected } = run([`aws_secret_access_key =${'\n'.repeat(300)}`, `${AWS}\n`]);
-      expect(expected).toBe('[REDACTED:aws-secret-access-key]\n');
+    it('a block longer than 64 KiB that never gets an END line is a key block all the same, up to the first line that is not key material', () => {
+      const line = `${'MIIEowIBAAKCAQEAxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyzxyz'}\n`;
+      const lines = Array.from({ length: 1100 }, () => line);
+      const { out, expected } = run(['-----BEGIN PRIVATE KEY-----\n', ...lines, 'and then something else\n', line]);
+      expect(expected).toBe(`[REDACTED:private-key]and then something else\n${line}`);
       expect(out).toBe(expected);
+      const cutShort = run(['-----BEGIN PRIVATE KEY-----\n', ...lines, line.slice(0, 20)]);
+      expect(cutShort.expected).toBe('[REDACTED:private-key]');
+      expect(cutShort.out).toBe(cutShort.expected);
     });
 
-    it.fails('LIMIT: a pattern a caller adds that matches across lines is not held for; only the builtin patterns in several parts are', () => {
-      const custom: SecretPattern = { kind: 'custom', description: 'a caller\'s own pattern over two lines', regex: /passphrase is\nhunter[0-9]+/g };
-      const { out, expected } = run(['the passphrase is\n', 'hunter2222222222\n'], [], [custom]);
-      expect(expected).toBe('the [REDACTED:custom]\n');
+    it('white space between the name and the value of a pattern in several parts: 64 characters are followed at every cut, and more is not that pattern', () => {
+      const atBound = `aws_secret_access_key =${'\n'.repeat(64)}${AWS}\n`;
+      for (let cut = 1; cut < atBound.length; cut++) {
+        const { out, expected } = run([atBound.slice(0, cut), atBound.slice(cut)]);
+        expect(expected).toBe('[REDACTED:aws-secret-access-key]\n');
+        expect(out, `cut at ${cut}`).toBe(expected);
+      }
+      const over = [`aws_secret_access_key =${'\n'.repeat(300)}`, `${AWS}\n`];
+      const { out, expected } = run(over);
+      expect(expected).toBe(over.join(''));
       expect(out).toBe(expected);
+      const bearer = `Authorization${' '.repeat(64)}:${'\t'.repeat(64)}Bearer${'\n'.repeat(64)}abcdefghijklmnop0123456789\n`;
+      for (let cut = 1; cut < bearer.length; cut++) {
+        expect(run([bearer.slice(0, cut), bearer.slice(cut)]).out, `cut at ${cut}`).toBe('[REDACTED:bearer-token]\n');
+      }
     });
+
+    it('a pattern a caller adds is refused for a stream: what is held back is worked out for the builtin patterns and injected values only', () => {
+      const custom: SecretPattern = { kind: 'custom', description: 'a caller\'s own pattern over two lines', regex: /passphrase is\nhunter[0-9]+/g };
+      expect(() => createStreamRedactor([custom, ...BUILTIN_PATTERNS], 0, [])).toThrow(/builtin patterns/);
+      // On a whole text any pattern is applied.
+      expect(redact('the passphrase is\nhunter2222222222\n', [custom]).output).toBe('the [REDACTED:custom]\n');
+    });
+  });
+
+  describe('an injected value in the forms tools print it in, longer than a line is held for', () => {
+    const value = `vault-${'Zk9+/'.repeat(1400)}-end`;
+    const forms: Array<[string, string]> = [
+      ['percent-encoded', encodeURIComponent(value)],
+      ['percent-encoded by a strict encoder', encodeURIComponent(value).replace(/-/g, '%2d')],
+      ['as hexadecimal, sixteen bytes a line', Buffer.from(value).toString('hex').replace(/(..)/g, ' $1').replace(/((?: ..){16})/g, '$1\n')],
+      ['with a colour code after every hundredth character', value.replace(/(.{100})/g, '$1\u001b[01;31m\u001b[K')],
+      ['as it is', value],
+    ];
+    it.each(forms)('%s, on a line that does not end, cut at many places', (_name, form) => {
+      const text = `${'log text, '.repeat(900)}${form} and after`;
+      const patterns = [...buildValuePatterns([value]), ...BUILTIN_PATTERNS];
+      const expected = redact(text, patterns).output;
+      expect(expected).toMatch(/^(log text, )+ ?\[REDACTED:injected-value\]\n? and after$/);
+      for (let cut = 8990; cut < text.length; cut += 373) {
+        const r = createStreamRedactor(patterns, 0, [value]);
+        const first = r.push(text.slice(0, cut));
+        if (form.includes('Zk9')) expect(first, `cut at ${cut}`).not.toContain('Zk9');
+        expect(first + r.push(text.slice(cut)) + r.end(), `cut at ${cut}`).toBe(expected);
+      }
+    });
+  });
+});
+
+describe('several injected values in encoded forms on shared lines', () => {
+  it('none is left in any form, and a stream writes what redact() gives (4000 seeded texts)', () => {
+    let seed = 12345;
+    const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+    const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_=+/ :';
+    const word = (n: number) => Array.from({ length: n }, () => alphabet[rnd(alphabet.length)]).join('');
+    for (let i = 0; i < 4000; i++) {
+      const values = Array.from({ length: 1 + rnd(4) }, () => word(8 + rnd(30)));
+      const patterns = [...buildValuePatterns(values), ...BUILTIN_PATTERNS];
+      const shown: string[] = [];
+      let text = '';
+      for (let k = 0; k < 1 + rnd(5); k++) {
+        const value = values[rnd(values.length)];
+        const around = `${word(rnd(7))}${value}${word(rnd(7))}`;
+        const form = rnd(5);
+        text += form === 0 ? Buffer.from(around).toString('base64')
+          : form === 1 ? Buffer.from(around).toString('base64url')
+          : form === 2 ? Buffer.from(value).toString('hex')
+          : form === 3 ? encodeURIComponent(value) : value;
+        text += [' ', '', ',', '\n', '='][rnd(5)];
+        shown.push(value);
+      }
+      const whole = redact(text, patterns).output;
+      const readings = [whole];
+      for (const run of whole.match(/[A-Za-z0-9+/_-]{8,}/g) ?? []) {
+        for (let offset = 0; offset < 4; offset++) readings.push(Buffer.from(run.slice(offset), 'base64').toString('latin1'));
+        readings.push(Buffer.from(run, 'hex').toString('latin1'));
+      }
+      try { readings.push(decodeURIComponent(whole)); } catch { /* not percent-encoded text */ }
+      for (const value of shown) expect(readings.some((reading) => reading.includes(value)), `text ${i}: ${JSON.stringify(text)}`).toBe(false);
+      const stream = createStreamRedactor(patterns, 0, values);
+      let out = '';
+      for (let at = 0; at < text.length;) {
+        const n = 1 + rnd(12);
+        out += stream.push(text.slice(at, at + n));
+        at += n;
+      }
+      expect(out + stream.end(), `text ${i}: ${JSON.stringify(text)}`).toBe(whole);
+    }
   });
 });

@@ -44,7 +44,8 @@ export const UNLOCK_REFUSAL_WINDOW_MS = 60_000;
 const BODY_MAX = 2048;
 
 export interface VaultSessionContext {
-  fromLoopback: boolean;
+  /** Whether the caller is the operator, on the owner-only socket. Nobody else hands over or drops a session. */
+  operator: boolean;
   store: CredentialStore;
   /** When sessions were refused; owned by the proxy so it outlives one request. */
   refusals: number[];
@@ -86,7 +87,7 @@ const STATUS_BY_CODE: Record<string, number> = {
 export async function handleVaultUnlock(req: IncomingMessage, res: ServerResponse, ctx: VaultSessionContext): Promise<void> {
   const reply = replier(res);
   // Before the body is read: a session sent to the wrong listener is not even looked at.
-  if (ctx.fromLoopback) {
+  if (!ctx.operator) {
     req.resume();
     reply(404, {
       error: 'A vault session is only accepted over the Unix socket',
@@ -176,7 +177,7 @@ export async function handleVaultUnlock(req: IncomingMessage, res: ServerRespons
 export async function handleVaultLock(req: IncomingMessage, res: ServerResponse, ctx: VaultSessionContext): Promise<void> {
   const reply = replier(res);
   req.resume();
-  if (ctx.fromLoopback) {
+  if (!ctx.operator) {
     reply(404, {
       error: 'The vault is only locked over the Unix socket',
       fix: 'Run on the machine itself: aquaman lock',

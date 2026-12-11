@@ -63,7 +63,7 @@ export async function linkRequestPlan(
     ok: true,
     pending: true,
     locator: plan.locator,
-    manual: routed || !declares ? link : `${link} && aquaman broker allow aquaman://${service}/${key}`,
+    manual: routed || !declares ? link : `${link} && aquaman request aquaman://${service}/${key}`,
   };
 }
 

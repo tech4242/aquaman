@@ -13,11 +13,14 @@
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.3.10",
-    "@astrojs/sitemap": "^3.7.6",
+    "@astrojs/sitemap": "^3.7.7",
     "@fontsource-variable/instrument-sans": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource/press-start-2p": "^5.3.0",
-    "astro": "^7.4.13"
+    "astro": "^7.4.14"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "css-what": "^8.1.0"
+  }
 }

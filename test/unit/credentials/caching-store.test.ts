@@ -12,6 +12,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { CachingStore, wrapWithCache, MemoryStore } from 'aquaman-core';
 import type { CredentialStore } from 'aquaman-core';
 import { CountingStore } from '../../helpers/counting-store.js';
+import { MISS_TTL_MS } from '../../../packages/proxy/src/core/credentials/caching-store.js';
 
 const TTL = 900; // seconds
 
@@ -73,7 +74,11 @@ describe('CachingStore', () => {
       await memory.delete('anthropic', 'api_key');
       vi.advanceTimersByTime(TTL * 1000);
       expect(await store.get('anthropic', 'api_key')).toBeNull();
-      // The stale entry must be gone: another get goes to the backend again.
+      // The stale entry is gone and the old value is not served: the answer
+      // stays "missing", from memory for a few seconds and from the backend after.
+      expect(await store.get('anthropic', 'api_key')).toBeNull();
+      expect(inner.gets).toBe(2);
+      vi.advanceTimersByTime(MISS_TTL_MS + 1);
       expect(await store.get('anthropic', 'api_key')).toBeNull();
       expect(inner.gets).toBe(3);
     });
@@ -85,6 +90,24 @@ describe('CachingStore', () => {
       vi.advanceTimersByTime(1);                          // t=TTL
       await store.get('anthropic', 'api_key');           // expired → refetch
       expect(inner.gets).toBe(2);
+    });
+
+    it('a read that was under way when the cache was dropped is answered and not kept: what it holds may be from before', async () => {
+      // The backend answers with the old value after another process has written a new one.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const slow = {
+        get: async (service: string, key: string) => { const v = await memory.get(service, key); await held; return v; },
+      } as unknown as CredentialStore;
+      const cached = new CachingStore(slow, TTL);
+      const reading = cached.get('anthropic', 'api_key');
+      await Promise.resolve();
+      await memory.set('anthropic', 'api_key', 'sk-ant-after-the-drop');
+      cached.flush();
+      release();
+      expect(await reading).toBe('sk-ant-original');
+      (slow as { get: unknown }).get = (service: string, key: string) => memory.get(service, key);
+      expect(await cached.get('anthropic', 'api_key')).toBe('sk-ant-after-the-drop');
     });
 
     it('caches an empty-string value (falsy but valid)', async () => {
@@ -106,17 +129,42 @@ describe('CachingStore', () => {
     });
   });
 
-  describe('no negative caching', () => {
-    it('does not cache a miss — every get for a missing key hits the backend', async () => {
+  describe('a missing reference', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('is answered from memory for five seconds, so asking again does not start the vault\'s tool again', async () => {
+      vi.useFakeTimers();
       expect(await store.get('missing', 'key')).toBeNull();
+      for (let i = 0; i < 50; i++) expect(await store.get('missing', 'key')).toBeNull();
+      expect(inner.gets).toBe(1);
+      vi.advanceTimersByTime(MISS_TTL_MS + 1);
       expect(await store.get('missing', 'key')).toBeNull();
       expect(inner.gets).toBe(2);
     });
 
-    it('sees a just-added credential immediately (no stale miss)', async () => {
+    it('is seen at once when it is added through this store', async () => {
+      expect(await store.get('github', 'token')).toBeNull();
+      await store.set('github', 'token', 'ghp_fresh');
+      expect(await store.get('github', 'token')).toBe('ghp_fresh');
+    });
+
+    it('is seen when the five seconds have passed, or at once after a flush, when another process added it', async () => {
+      vi.useFakeTimers();
       expect(await store.get('github', 'token')).toBeNull();
       await memory.set('github', 'token', 'ghp_fresh');
+      expect(await store.get('github', 'token')).toBeNull();
+      store.flush();
       expect(await store.get('github', 'token')).toBe('ghp_fresh');
+      expect(await store.get('gitlab', 'token')).toBeNull();
+      await memory.set('gitlab', 'token', 'glpat_fresh');
+      vi.advanceTimersByTime(MISS_TTL_MS + 1);
+      expect(await store.get('gitlab', 'token')).toBe('glpat_fresh');
+    });
+
+    it('getFresh asks the backend whatever was remembered', async () => {
+      expect(await store.get('github', 'token')).toBeNull();
+      await memory.set('github', 'token', 'ghp_fresh');
+      expect(await store.getFresh('github', 'token')).toBe('ghp_fresh');
     });
   });
 

@@ -86,7 +86,7 @@ aquaman hermes doctor                      # verify`,
 aquaman setup                                        # pick your vault
 aquaman daemon &                                     # start the daemon
 aquaman credentials add github token                 # store the secret
-aquaman broker allow aquaman://github/token          # allow it to be handed out
+aquaman request aquaman://github/token        # a dialog asks you to allow handing it out
 sbx secret set github \\
   --command "$(command -v node) $(command -v aquaman) get aquaman://github/token" \\
   --refresh on-demand`,
@@ -95,11 +95,11 @@ sbx secret set github \\
   {
     id: 'openshell',
     group: 'sandbox',
-    name: 'NVIDIA OpenShell',
+    name: 'OpenShell',
     how: 'OpenShell injects the key outside the sandbox. aquaman is its credential driver, so the key comes from your vault by reference and OpenShell keeps no copy.',
     commands: `npm install -g aquaman-proxy @grpc/grpc-js @grpc/proto-loader
 aquaman setup                                        # pick your vault
-aquaman broker allow aquaman://anthropic/api_key     # allow the key to be handed to OpenShell
+aquaman request aquaman://anthropic/api_key   # a dialog asks you to allow handing it to OpenShell
 aquaman openshell setup                              # enable the driver, prints the gateway config
 aquaman daemon &                                     # start or restart the daemon`,
     guide: 'openshell',

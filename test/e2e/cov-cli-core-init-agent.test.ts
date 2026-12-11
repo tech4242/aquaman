@@ -9,6 +9,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { parsedWithoutApprovalStep as parsed, APPROVALS_READY, APPROVAL_STEP } from '../helpers/linux-approvals.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -51,7 +52,7 @@ describe('cli-core: aquaman init --agent', () => {
   it('refuses an agent it does not know, in JSON and in words, before creating anything', async () => {
     const r = await init(['cursor', '--json']);
     expect(r.code).toBe(1);
-    expect(JSON.parse(r.stdout)).toMatchObject({
+    expect(parsed(r.stdout)).toMatchObject({
       ok: false,
       agent: 'cursor',
       error: 'Unsupported agent "cursor". Supported: claude-code, codex',
@@ -71,7 +72,7 @@ describe('cli-core: aquaman init --agent', () => {
     sb.installRealCoder();
     const first = await init(['claude-code', '--no-hooks', '--json']);
     expect(first.code, first.stdout + first.stderr).toBe(0);
-    const out = JSON.parse(first.stdout);
+    const out = parsed(first.stdout);
     expect(out).toMatchObject({
       ok: true,
       agent: 'claude-code',
@@ -93,7 +94,7 @@ describe('cli-core: aquaman init --agent', () => {
     expect(rawConfig().loopback.enabled).toBe(false);
     expect(fs.existsSync(path.join(sb.home, '.claude', 'settings.json'))).toBe(false);
     const pid = daemonPid();
-    expect(JSON.parse((await udsGet(sb.socket, '/_health')).body).pid).toBe(pid);
+    expect(parsed((await udsGet(sb.socket, '/_health')).body).pid).toBe(pid);
 
     const second = await init(['claude-code', '--no-hooks']);
     expect(second.code).toBe(0);
@@ -123,7 +124,7 @@ describe('cli-core: aquaman init --agent', () => {
     sb.installFakeCoder('echo \'{"ok":true,"project":{"name":"app","path":"/x"},"mode":"exec","human_steps":["trust the hooks"]}\'');
     const noHooks = await init(['codex', '--no-hooks', '--json']);
     expect(noHooks.code).toBe(0);
-    expect(JSON.parse(noHooks.stdout)).toMatchObject({ ok: true, agent: 'codex', mode: 'exec', human_steps: ['trust the hooks'] });
+    expect(parsed(noHooks.stdout)).toMatchObject({ ok: true, agent: 'codex', mode: 'exec', human_steps: ['trust the hooks'] });
     const withHooks = await init(['codex', '--json']);
     expect(withHooks.code).toBe(0);
     expect(sb.coderCalls()).toEqual([
@@ -139,7 +140,7 @@ describe('cli-core: aquaman init --agent', () => {
 
     const first = await init(['claude-code', '--no-hooks', '--loopback', '--json']);
     expect(first.code, first.stdout + first.stderr).toBe(0);
-    const out = JSON.parse(first.stdout);
+    const out = parsed(first.stdout);
     expect(out.loopback).toEqual({ enabled: true, url: `http://127.0.0.1:${port}`, changed: true });
     expect(out.daemon).toMatchObject({ running: true, started: true });
     const lb = rawConfig().loopback;
@@ -172,7 +173,7 @@ describe('cli-core: aquaman init --agent', () => {
 
     const r = await init(['claude-code', '--no-hooks', '--loopback', '--json']);
     expect(r.code, r.stdout + r.stderr).toBe(0);
-    const out = JSON.parse(r.stdout);
+    const out = parsed(r.stdout);
     expect(out.loopback).toEqual({ enabled: true, url: `http://127.0.0.1:${port}`, changed: true, daemon_restarted: true });
     expect(out.daemon).toMatchObject({ running: true, started: true });
     // The old daemon was asked to stop, not killed: it ran its own shutdown.
@@ -189,7 +190,7 @@ describe('cli-core: aquaman init --agent', () => {
     proxy = await fakeProxy(sb.socket, (_req, res) => json(res, 200, { status: 'ok', vault }));
     const locked = await init(['claude-code', '--no-hooks', '--json']);
     expect(locked.code, locked.stdout + locked.stderr).toBe(0);
-    const out = JSON.parse(locked.stdout);
+    const out = parsed(locked.stdout);
     expect(out).toMatchObject({ ok: true, vault: 'locked', daemon: { running: true, started: false } });
     expect(out.human_steps).toEqual([expect.stringContaining('aquaman unlock')]);
     const text = await init(['claude-code', '--no-hooks']);
@@ -197,9 +198,28 @@ describe('cli-core: aquaman init --agent', () => {
     expect(text.stdout).toMatch(/→ A person needs to: .*aquaman unlock/);
 
     vault = 'unlocked';
-    const open = JSON.parse((await init(['claude-code', '--no-hooks', '--json'])).stdout);
+    const open = parsed((await init(['claude-code', '--no-hooks', '--json'])).stdout);
     expect(open).toMatchObject({ ok: true, vault: 'unlocked', human_steps: [] });
   }, T * 2);
+
+  it('on Linux says whether an approval can be asked for, and lists the root step for a person when it cannot', async () => {
+    sb.writeConfig('credentials:\n  backend: encrypted-file\n');
+    sb.installFakeCoder('echo \'{"ok":true,"project":{"name":"app","path":"/x"},"mode":"exec","human_steps":[]}\'');
+    proxy = await fakeProxy(sb.socket, (_req, res) => json(res, 200, { status: 'ok' }));
+    const out = JSON.parse((await init(['claude-code', '--no-hooks', '--json'])).stdout);
+    const steps = (out.human_steps as string[]).filter((s) => s.startsWith(APPROVAL_STEP));
+    if (process.platform !== 'linux') {
+      expect(out.approvals).toBeUndefined();
+      expect(steps).toEqual([]);
+    } else if (APPROVALS_READY) {
+      expect(out.approvals).toBe('ready');
+      expect(steps).toEqual([]);
+    } else {
+      expect(out.approvals).toBe('not_ready');
+      expect(steps).toHaveLength(1);
+      expect(steps[0]).toContain('an agent cannot do this step');
+    }
+  }, T);
 
   it('--loopback will not signal a proxy it cannot identify as its own daemon', async () => {
     const port = await freePort();
@@ -220,7 +240,7 @@ describe('cli-core: aquaman init --agent', () => {
       const configBefore = fs.readFileSync(configFile(), 'utf-8');
       const r = await init(['claude-code', '--loopback', '--json']);
       expect(r.code).toBe(1);
-      expect(JSON.parse(r.stdout)).toMatchObject({
+      expect(parsed(r.stdout)).toMatchObject({
         ok: false,
         loopback: { enabled: false, changed: false },
         error: 'A proxy is running without the loopback listener and this command cannot restart it',
@@ -288,7 +308,7 @@ describe('cli-core: aquaman init --agent', () => {
   it('without aquaman-coder: the daemon is up, and the answer is the install command', async () => {
     const r = await init(['claude-code', '--json']);
     expect(r.code).toBe(1);
-    expect(JSON.parse(r.stdout)).toMatchObject({
+    expect(parsed(r.stdout)).toMatchObject({
       ok: false,
       daemon: { running: true, started: true },
       error: 'aquaman-coder is not installed',
@@ -306,7 +326,7 @@ describe('cli-core: aquaman init --agent', () => {
     sb.installFakeCoder('echo "first line" >&2\necho "EACCES: projects.yaml" >&2\nexit 1');
     const crashed = await init(['claude-code', '--json']);
     expect(crashed.code).toBe(1);
-    expect(JSON.parse(crashed.stdout)).toMatchObject({ ok: false, error: 'aquaman-coder init failed: EACCES: projects.yaml' });
+    expect(parsed(crashed.stdout)).toMatchObject({ ok: false, error: 'aquaman-coder init failed: EACCES: projects.yaml' });
     const crashedText = await init(['claude-code']);
     expect(crashedText.code).toBe(1);
     expect(crashedText.stderr).toContain('✗ aquaman-coder init failed: EACCES: projects.yaml');
@@ -315,7 +335,7 @@ describe('cli-core: aquaman init --agent', () => {
     sb.installRealCoder();
     const refused = await init(['claude-code', '--no-hooks', '--json'], { cwd: sb.home });
     expect(refused.code).toBe(1);
-    const out = JSON.parse(refused.stdout);
+    const out = parsed(refused.stdout);
     expect(out.ok).toBe(false);
     expect(out.error).toContain('home directory');
     expect(fs.existsSync(path.join(sb.config, 'projects.yaml'))).toBe(false);

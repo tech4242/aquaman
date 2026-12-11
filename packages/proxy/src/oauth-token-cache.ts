@@ -94,12 +94,13 @@ export class OAuthTokenCache {
         const resolvedHost = new URL(tokenUrl).hostname;
         if (resolvedHost !== originalHost) {
           throw new Error(
-            `OAuth token URL hostname changed after template resolution for ${service}: expected "${originalHost}", got "${resolvedHost}"`
+            `OAuth token URL hostname changed after template resolution for ${service}: expected "${originalHost}"`
           );
         }
       } catch (e) {
         if (e instanceof TypeError) {
-          throw new Error(`OAuth token URL is not a valid URL after template resolution for ${service}: ${tokenUrl}`);
+          // The URL holds values from the vault by now, and this text is recorded.
+          throw new Error(`OAuth token URL is not a valid URL after template resolution for ${service}`);
         }
         throw e;
       }
@@ -122,10 +123,16 @@ export class OAuthTokenCache {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      // The body is the client secret: it goes to the token endpoint and nowhere a redirect names.
+      redirect: 'manual',
     });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`OAuth token exchange failed for ${service}: the token endpoint answered with a redirect (${response.status}), which is not followed`);
+    }
 
     if (!response.ok) {
-      const text = await response.text();
+      // What the endpoint says is another party's text: one bounded line of it.
+      const text = Array.from((await response.text()).slice(0, 400), (c) => (c < ' ' || (c >= '\u007f' && c <= '\u009f') ? ' ' : c)).join('').slice(0, 200);
       throw new Error(
         `OAuth token exchange failed for ${service}: ${response.status} ${text}`
       );
