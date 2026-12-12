@@ -92,6 +92,9 @@ export class CachingStore implements CredentialStore {
     }
   }
 
+  /** Reads of the backend that have not finished, by reference, link and cache generation. */
+  private readonly flights = new Map<string, Promise<string | null>>();
+
   async get(service: string, key: string): Promise<string | null> {
     const k = this.cacheKey(service, key);
     if (this.cache.has(k) || this.misses.has(k)) await this.confirmSession();
@@ -112,8 +115,17 @@ export class CachingStore implements CredentialStore {
     if (missed && missed.link === link && Date.now() - missed.at < (this.longMisses.has(k) ? this.ttlMs : Math.min(MISS_TTL_MS, this.ttlMs))) return null;
     let value: string | null;
     const generation = this.generation;
+    // Requests for one reference that arrive while it is being read wait for
+    // that read: the vault's tool is started once, not once per request. A
+    // read that began before a write or a dropped cache is not joined.
+    const flightKey = `${k}\u0000${link}\u0000${generation}`;
+    let flight = this.flights.get(flightKey);
+    if (!flight) {
+      flight = this.inner.get(service, key).finally(() => { this.flights.delete(flightKey); });
+      this.flights.set(flightKey, flight);
+    }
     try {
-      value = await this.inner.get(service, key);
+      value = await flight;
     } catch (err) {
       // The vault locked under this process. What was read while it was open
       // is not served past that point.

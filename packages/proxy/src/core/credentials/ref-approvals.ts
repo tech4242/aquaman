@@ -21,10 +21,14 @@
 
 import type { CredentialStore } from './store.js';
 import { RESERVED_SERVICE, REF_APPROVALS_KEY } from './reserved.js';
+import { OneAtATime } from './one-at-a-time.js';
 
 type Kind = 'refs' | 'routes';
 
 export class RefApprovals {
+  /** Changes to the record do not overlap: each reads what the one before it wrote. */
+  private readonly changes = new OneAtATime();
+
   constructor(private store: CredentialStore) {}
 
   private async load(fresh = false): Promise<Record<Kind, Set<string>>> {
@@ -72,7 +76,7 @@ export class RefApprovals {
   }
 
   async approve(service: string, key: string): Promise<void> {
-    await this.add('refs', service, key);
+    await this.changes.run(() => this.add('refs', service, key));
   }
 
   /**
@@ -87,11 +91,15 @@ export class RefApprovals {
 
   /** Records the narrower approval. It never makes the value available to `has`. */
   async approveRoute(service: string, key: string): Promise<void> {
-    await this.add('routes', service, key);
+    await this.changes.run(() => this.add('routes', service, key));
   }
 
   /** Removes both kinds. Returns whether there was an approval to remove. */
   async revoke(service: string, key: string): Promise<boolean> {
+    return this.changes.run(() => this.revokeNow(service, key));
+  }
+
+  private async revokeNow(service: string, key: string): Promise<boolean> {
     const sets = await this.load(true);
     const removed = [sets.refs.delete(`${service}/${key}`), sets.routes.delete(`${service}/${key}`)].some(Boolean);
     if (!removed) return false;

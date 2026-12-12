@@ -17,6 +17,9 @@ const cp = vi.hoisted(() => ({
   execFile: vi.fn(),
   execFileSync: vi.fn(),
 }));
+// The stores start their tool through the runner; it is answered by the same script as `spawnSync`.
+vi.mock('../../packages/proxy/src/core/credentials/vault-cli.js', async (original) =>
+  (await import('../../test/helpers/tool-runner.js')).withScriptedRunner(original));
 vi.mock('node:child_process', () => cp);
 
 import { BitwardenStore } from '../../packages/proxy/src/core/credentials/backends/bitwarden.js';
