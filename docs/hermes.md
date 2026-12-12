@@ -51,7 +51,7 @@ aquaman does not read the `.env` either, since the file holds your other keys to
 - **Without Hermes installed** setup turns the listener on and stores nothing in Hermes. Run it again once Hermes is there. `status` and `doctor` report the Hermes settings as not checked, because Hermes is the one they ask.
 - **On a Hermes before 0.21.4** `status` and `doctor` also report them as not checked: `hermes config get` has no `--raw` there (run on 0.19.0). Compare the `.env` with the lines `aquaman hermes configure` prints.
 - **File permissions:** Hermes creates its `.env` readable by you only and keeps the permissions of one that already exists. If other users of the machine can read it, setup says so and `aquaman hermes doctor` fails until you run `chmod 600` on it.
-- **What was run:** setup against Hermes 0.23.1 and 0.23.4 (the settings stored in the default and in a named profile and asked for again through `hermes config get`, a real key left alone, a key that is only exported in the shell not taken for a stored one, another key in the file kept and not shown) and against Hermes 0.19.0 (nothing run). CI repeats the 0.23.1 and 0.19.0 runs on every change.
+- **What was run:** setup against Hermes 1.0.2, 0.23.4 and 0.23.1 (the settings stored in the default and in a named profile and asked for again through `hermes config get`, a real key left alone, a key that is only exported in the shell not taken for a stored one, another key in the file kept and not shown) and against Hermes 0.19.0 (nothing run). CI repeats the 1.0.2 and 0.19.0 runs on every change. On Hermes 1.0.2 the plugin was also installed from the catalog, and the secret source resolved a bound reference through a running daemon while a bound provider key was refused.
 
 ## On Linux
 
@@ -71,7 +71,7 @@ aquaman does not read the `.env` either, since the file holds your other keys to
 
 ## The plugin
 
-`hermes plugins install aquaman --enable` installs the plugin from the [Hermes plugin catalog](https://hermes-agent.nousresearch.com/docs/plugins/aquaman), at the commit Hermes's maintainers reviewed, and enables it. `hermes plugins update aquaman` moves it to a newer reviewed commit when there is one, and `hermes plugins remove aquaman` takes it out. Run on Hermes 0.23.4.
+`hermes plugins install aquaman --enable` installs the plugin from the [Hermes plugin catalog](https://hermes-agent.nousresearch.com/marketplace/aquaman), at the commit Hermes's maintainers reviewed, and enables it. `hermes plugins update aquaman` moves it to a newer reviewed commit when there is one, and `hermes plugins remove aquaman` takes it out. Run on Hermes 0.23.4.
 
 The catalog entry can be a release behind: a new one is reviewed by Hermes before it is listed. The proxy is a separate install and is updated on its own, with `npm install -g aquaman-proxy`.
 
@@ -110,6 +110,6 @@ Store or link the secret (`aquaman credentials add github token`) and approve ea
 - A managed `/etc/hermes/.env` overrides `~/.hermes/.env` and bypasses the proxy; `aquaman hermes doctor` detects it.
 - With `gateway.multiplex_profiles`, set up each profile: `aquaman hermes setup --profile <name>`.
 - The plugin sends requests to `127.0.0.1`, `localhost` or `::1` only. A base URL or `AQUAMAN_LOOPBACK_URL` that names any other host is refused, no redirect is followed and proxy variables are not used.
-- The plugin runs under `plugins.isolation: host` (checked with `hermes plugins validate` on Hermes 0.23.1).
+- The plugin runs under `plugins.isolation: host` (checked with `hermes plugins validate` on Hermes 1.0.2).
 
 More: [aquaman-hermes README](../packages/hermes/README.md)

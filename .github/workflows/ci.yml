@@ -16,7 +16,7 @@ env:
   # so CI tests the last PyPI build and a pinned git tag. Tags are `v0.x.y`
   # since v0.21.6; the calendar scheme ended at v2026.9.24.
   HERMES_PYPI_VERSION: "0.19.0"
-  HERMES_REF: "v0.23.1"
+  HERMES_REF: "v1.0.2"
 
 jobs:
   lint:
@@ -323,7 +323,7 @@ jobs:
             # Pillow 13 over browser-harness's exact pin through
             # [tool.uv] override-dependencies, which only applies when Hermes
             # is the project: as a `--with-editable` dependency of ours the
-            # resolve fails (verified on v0.23.1).
+            # resolve fails.
             HOST=(--project ../../hermes-agent-src --frozen)
           else
             HOST=(--with "hermes-agent==${{ env.HERMES_PYPI_VERSION }}")
