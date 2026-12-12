@@ -533,19 +533,24 @@ export function redact(
     if (runs.count() > 0) findings.push({ kind: LONG_RUN_KIND, count: runs.count() });
   }
 
-  for (const pattern of patterns) {
+  for (let p = 0; p < patterns.length; p++) {
+    const pattern = patterns[p];
     let count = 0;
     if (pattern === PRIVATE_KEY_PATTERN) {
       ({ output, count } = replaceKeyBlocks(output, `[REDACTED:${pattern.kind}]`));
     } else if (pattern.find) {
+      const group = searchedRun(patterns, p);
+      p += group.length - 1;
+      const counts = new Map<string, number>();
       let text = '';
       let done = 0;
-      for (const [start, end] of pattern.find(output)) {
-        text += `${output.slice(done, start)}[REDACTED:${pattern.kind}]`;
+      for (const { start, end, kind } of unionOfRanges(output, group)) {
+        text += `${output.slice(done, start)}[REDACTED:${kind}]`;
         done = end;
-        count++;
+        counts.set(kind, (counts.get(kind) ?? 0) + 1);
       }
-      if (count > 0) output = text + output.slice(done);
+      if (counts.size > 0) output = text + output.slice(done);
+      for (const [kind, n] of counts) findings.push({ kind, count: n });
     } else {
       // Reset lastIndex defensively in case a caller passed a pre-used /g regex.
       pattern.regex.lastIndex = 0;
@@ -690,26 +695,63 @@ interface Tracked {
  * The patterns are applied one after another to the running result, exactly
  * as `redact()` applies them.
  */
+/** The patterns from `at` on that are searches (the injected values), up to the first that is an expression. */
+function searchedRun(patterns: readonly SecretPattern[], at: number): SecretPattern[] {
+  let end = at;
+  while (end < patterns.length && patterns[end].find && patterns[end] !== PRIVATE_KEY_PATTERN) end++;
+  return patterns.slice(at, end);
+}
+
+/**
+ * Where any of a run of searched patterns is found in one text, every
+ * pattern looked for in the text as it is, and ranges that overlap joined
+ * into one. Two values that overlap in the text are therefore replaced
+ * together, with nothing of the second left, and no value is found across a
+ * marker that another one's replacement put there. A joined range has the
+ * kind of the pattern that begins first, and of the earlier pattern (the
+ * longer value) when two begin together.
+ */
+function unionOfRanges(text: string, group: readonly SecretPattern[]): Array<{ start: number; end: number; kind: string }> {
+  const found: Array<{ start: number; end: number; kind: string; order: number }> = [];
+  group.forEach((pattern, order) => {
+    for (const [start, end] of pattern.find!(text)) if (end > start) found.push({ start, end, kind: pattern.kind, order });
+  });
+  found.sort((a, b) => a.start - b.start || a.order - b.order);
+  const out: Array<{ start: number; end: number; kind: string }> = [];
+  for (const range of found) {
+    const last = out[out.length - 1];
+    if (last && range.start < last.end) last.end = Math.max(last.end, range.end);
+    else out.push({ start: range.start, end: range.end, kind: range.kind });
+  }
+  return out;
+}
+
 function redactTracked(input: string, patterns: readonly SecretPattern[]): Tracked {
   let output = input;
   let from = Array.from({ length: input.length }, (_, i) => i);
   let to = Array.from({ length: input.length }, (_, i) => i + 1);
-  for (const pattern of patterns) {
+  for (let p = 0; p < patterns.length; p++) {
+    const pattern = patterns[p];
     pattern.regex.lastIndex = 0;
     let text = '';
     let nextFrom: number[] | undefined;
     let nextTo: number[] | undefined;
     let done = 0;
-    const ranges: Iterable<[number, number]> = pattern.find
-      ? pattern.find(output)
-      : Array.from(output.matchAll(pattern.regex), (match): [number, number] => [match.index, match.index + match[0].length]);
-    for (const [start, end] of ranges) {
+    let ranges: Iterable<{ start: number; end: number; kind: string }>;
+    if (pattern.find) {
+      const group = searchedRun(patterns, p);
+      p += group.length - 1;
+      ranges = unionOfRanges(output, group);
+    } else {
+      ranges = Array.from(output.matchAll(pattern.regex), (match) => ({ start: match.index, end: match.index + match[0].length, kind: pattern.kind }));
+    }
+    for (const { start, end, kind } of ranges) {
       if (end === start) continue;
       nextFrom ??= [];
       nextTo ??= [];
       text += output.slice(done, start);
       for (let i = done; i < start; i++) { nextFrom.push(from[i]); nextTo.push(to[i]); }
-      const marker = `[REDACTED:${pattern.kind}]`;
+      const marker = `[REDACTED:${kind}]`;
       text += marker;
       for (let i = 0; i < marker.length; i++) { nextFrom.push(from[start]); nextTo.push(to[end - 1]); }
       done = end;
