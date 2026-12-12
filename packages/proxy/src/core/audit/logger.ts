@@ -478,13 +478,24 @@ function summariseChains(logDir: string, ids: string[]): PrunedSummary {
   const text = (value: unknown, fallback: string): string => (typeof value === 'string' && value !== '' ? value.slice(0, 128) : fallback);
   const count = (value: unknown): number => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0);
 
-  for (const id of ids) {
-    let chain: ChainData | null;
+  const read = ids.map((id) => {
     try {
-      chain = id === LEGACY_CHAIN ? readLegacy(logDir) : readChain(id, path.join(logDir, CHAINS_DIR, `${id}.jsonl`));
+      return { id, chain: id === LEGACY_CHAIN ? readLegacy(logDir) : readChain(id, path.join(logDir, CHAINS_DIR, `${id}.jsonl`)) };
     } catch {
-      chain = null;
+      return { id, chain: null };
     }
+  });
+  // A chain that an entry in another of these chains already says was deleted
+  // (its file outlived that deletion) is in that entry's counts, and is not counted again.
+  const counted = new Set<string>();
+  for (const { chain } of read) {
+    for (const { entry } of chain?.lines ?? []) {
+      const earlier = entry?.type === 'credential_access' ? (entry.data as CredentialAccess).pruned : undefined;
+      for (const id of Array.isArray(earlier?.chains) ? earlier.chains : []) if (typeof id === 'string') counted.add(id);
+    }
+  }
+  for (const { id, chain } of read) {
+    if (counted.has(id)) continue;
     for (const { entry } of chain?.lines ?? []) {
       if (!entry) continue;
       const data = entry.data as CredentialAccess;
@@ -947,6 +958,9 @@ export class AuditLogger {
   }
 
   private pruning = false;
+  /** Chains this process wrote down as deleted whose files are still there. */
+  private readonly noted = new Set<string>();
+  private readonly unremoved = new Set<string>();
   /** The open file has reached its size: the next entry begins another chain. */
   private full = false;
 
@@ -969,29 +983,49 @@ export class AuditLogger {
     }
     if (going.length === 0 || this.pruning) return;
 
-    const summary = summariseChains(this.logDir, going.map((chain) => chain.id));
-    if (summary.entries > 0) {
+    // A chain this process wrote down before and could not delete then is not written down again.
+    const fresh = going.map((chain) => chain.id).filter((id) => !this.noted.has(id));
+    if (fresh.length > 0) {
+      const summary = summariseChains(this.logDir, fresh);
+      const before = { chain: this.chainId, seq: this.lastSeq };
       this.pruning = true;
       try {
         this.appendEntry('credential_access', 'system', 'system', {
           service: RESERVED_SERVICE,
           operation: 'rotate',
           success: true,
-          note: `${summary.entries} entries of ${summary.chains.length} chain(s) deleted to keep the log within its size`,
+          note: `${summary.chains.length} chain(s) deleted to keep the log within its size`,
           pruned: summary,
         }, true);
+      } catch (err) {
+        // The line can be in the file although it could not be flushed: then it stands, and is not written twice.
+        if (this.chainId !== before.chain || this.lastSeq !== before.seq) for (const id of fresh) this.noted.add(id);
+        throw err;
       } finally {
         this.pruning = false;
       }
+      for (const id of fresh) this.noted.add(id);
     }
 
     let removed = false;
-    for (const { files } of going) {
+    for (const { id, files } of going) {
+      let left = false;
       for (const file of files) {
         try {
           fs.unlinkSync(file);
           removed = true;
-        } catch { /* gone already, or not ours to remove */ }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          left = true;
+          if (!this.unremoved.has(id)) {
+            this.unremoved.add(id);
+            console.error(`aquaman: the audit chain ${id} is written down as deleted and could not be removed (${err instanceof Error ? err.message : String(err)}); it is tried again when old chains are next deleted.`);
+          }
+        }
+      }
+      if (!left) {
+        this.noted.delete(id);
+        this.unremoved.delete(id);
       }
     }
     if (removed) {

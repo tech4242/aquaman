@@ -4,7 +4,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { vaultCliEnv, pinnedPath, runTool, ToolQueue } from '../vault-cli.js';
+import { vaultCliEnv, pinnedPath, runTool, ToolQueue, isVaultToolError } from '../vault-cli.js';
 import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -120,12 +120,15 @@ export class OnePasswordStore implements CredentialStore {
   private async ensureVaultExists(): Promise<void> {
     try {
       await this.runOp(['vault', 'get', this.vault]);
-    } catch {
+    } catch (err) {
+      // A tool that was busy or did not answer says nothing about the vault: no second one is made on that.
+      if (isVaultToolError(err)) throw err;
       // Vault doesn't exist, create it
       try {
         await this.runOp(['vault', 'create', this.vault]);
         console.log(`Created 1Password vault: ${this.vault}`);
       } catch (createError) {
+        if (isVaultToolError(createError)) throw createError;
         throw new Error(`Failed to create vault "${this.vault}": ${createError}`);
       }
     }

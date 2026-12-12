@@ -150,6 +150,85 @@ describe('audit log: what a deletion takes is written down first', () => {
     expect((await open({ readOnly: true }).verifyChain()).valid).toBe(true);
   });
 
+  it('an entry that reached the file but could not be flushed stands: nothing is deleted then, and the chain is not written down twice', async () => {
+    const old = keeping();
+    for (let i = 0; i < 5; i++) await use(old, 'loopback', 'anthropic');
+    const gone = chainIds();
+    old.close();
+
+    let failing = true;
+    const logger = open({
+      maxLogSizeBytes: 1, maxArchives: 1,
+      flush: (fd: number) => { if (failing) throw new Error('EIO: i/o error, fsync'); nodeFs.fsyncSync(fd); },
+    } as never);
+    const told: string[][] = [];
+    logger.gatePruning((chains) => { told.push(chains); });
+    await use(logger, 'operator', 'github');
+    expect(() => logger.removeChains(gone)).toThrow('EIO');
+    expect(chainIds()).toContain(gone[0]);
+    expect(records()).toHaveLength(1);
+
+    failing = false;
+    logger.removeChains(gone);
+    expect(chainIds()).not.toContain(gone[0]);
+    expect(records()).toHaveLength(1);
+
+    // Later deletions carry the one entry on: five requests, not ten.
+    logger.gatePruning(null);
+    for (let i = 0; i < 3; i++) await use(logger, 'operator', 'github');
+    const last = records().pop()!;
+    expect(counted(last.data.pruned, 'loopback', 'anthropic')).toMatchObject({ requests: 5, ok: 5 });
+    expect((await open({ readOnly: true }).verifyChain()).valid).toBe(true);
+  });
+
+  it('a chain that is written down and cannot be removed is said so once, tried again, and not written down twice', async () => {
+    const old = keeping();
+    for (let i = 0; i < 5; i++) await use(old, 'loopback', 'anthropic');
+    const gone = chainIds();
+    old.close();
+    const logger = keeping();
+    await use(logger, 'operator', 'github');
+
+    const said: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((line: string) => { said.push(line); });
+    const unlink = nodeFs.unlinkSync;
+    vi.spyOn(nodeFs, 'unlinkSync').mockImplementation(() => { throw Object.assign(new Error('EPERM: operation not permitted, unlink'), { code: 'EPERM' }); });
+    syncBuiltinESMExports();
+    logger.removeChains(gone);
+    logger.removeChains(gone);
+    expect(chainIds()).toContain(gone[0]);
+    expect(records()).toHaveLength(1);
+    expect(said).toEqual([expect.stringContaining(`the audit chain ${gone[0]} is written down as deleted and could not be removed (EPERM`)]);
+
+    vi.spyOn(nodeFs, 'unlinkSync').mockImplementation(unlink);
+    syncBuiltinESMExports();
+    logger.removeChains(gone);
+    expect(chainIds()).not.toContain(gone[0]);
+    expect(records()).toHaveLength(1);
+    expect(counted(records()[0].data.pruned, 'loopback', 'anthropic')).toMatchObject({ requests: 5 });
+  });
+
+  it('a chain whose file outlived the entry that says it was deleted is not counted again when both go', async () => {
+    const old = keeping();
+    for (let i = 0; i < 5; i++) await use(old, 'loopback', 'anthropic');
+    const [first] = chainIds();
+    const kept = fs.readFileSync(chainFilesOf(dir)[0]);
+    old.close();
+
+    // A process writes the chain down and deletes it; the file is put back, as after a stop between the two.
+    const stopped = keeping();
+    await use(stopped, 'operator', 'github');
+    stopped.removeChains([first]);
+    stopped.close();
+    fs.writeFileSync(path.join(dir, 'chains', `${first}.jsonl`), kept);
+
+    const logger = pruning();
+    await use(logger, 'operator', 'github');
+    expect(chainIds()).toEqual([logger.getPosition().chain!]);
+    const last = records().pop()!;
+    expect(counted(last.data.pruned, 'loopback', 'anthropic')).toMatchObject({ requests: 5, ok: 5 });
+  });
+
   it('what an earlier deletion wrote down is carried on when its own chain goes', async () => {
     const first = keeping();
     await use(first, 'loopback', 'anthropic');
@@ -233,7 +312,7 @@ describe('audit log: what a deletion takes is written down first', () => {
     await use(logger, 'operator', 'github');
 
     const lines = formatAccess(records()[0].data).split('\n');
-    expect(lines[0]).toMatch(/^aquaman_internal rotate OK \(3 entries of 1 chain\(s\) deleted to keep the log within its size\)$/);
+    expect(lines[0]).toMatch(/^aquaman_internal rotate OK \(1 chain\(s\) deleted to keep the log within its size\)$/);
     expect(lines.slice(1)).toEqual([
       expect.stringMatching(/^ {4}pruned: loopback anthropic, 1 request, 1 ok, \d{4}-\d\d-\d\d \d\d:\d\d:\d\dZ to \d{4}-\d\d-\d\d \d\d:\d\d:\d\dZ$/),
       expect.stringMatching(/^ {4}pruned: route stripe, 1 request, 0 ok, /),

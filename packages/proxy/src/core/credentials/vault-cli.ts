@@ -230,8 +230,17 @@ export function runTool(command: string, args: readonly string[], opts: ToolRunO
     let settled = false;
     let failure: Error | undefined;
     let timedOut = false;
-    const stop = (): void => { if (pid !== undefined) stopGroup(pid); else child.kill('SIGKILL'); };
+    // The run ends here and now, not when the tool's output closes: something
+    // the tool started outside its group can hold that open for as long as it lives.
+    const stop = (): void => {
+      if (pid !== undefined) stopGroup(pid); else child.kill('SIGKILL');
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.stdin?.destroy();
+      finish(null);
+    };
     const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
+    timer.unref?.();
     const take = (into: Buffer[]) => (chunk: Buffer): void => {
       size += chunk.length;
       if (size > maxBuffer) {
@@ -241,9 +250,7 @@ export function runTool(command: string, args: readonly string[], opts: ToolRunO
       }
       into.push(chunk);
     };
-    child.stdout!.on('data', take(out));
-    child.stderr!.on('data', take(errOut));
-    const finish = (status: number | null, error?: Error): void => {
+    function finish(status: number | null, error?: Error): void {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -262,7 +269,9 @@ export function runTool(command: string, args: readonly string[], opts: ToolRunO
         stderr: Buffer.concat(errOut).toString('utf-8'),
         ...(error ?? failure ? { error: error ?? failure } : {}),
       });
-    };
+    }
+    child.stdout!.on('data', take(out));
+    child.stderr!.on('data', take(errOut));
     child.on('error', (err) => finish(null, err));
     child.on('close', (status) => finish(status));
     if (child.stdin) {

@@ -4,6 +4,9 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import {
   runTool, ToolQueue, VaultToolError, isVaultToolError, vaultToolTimeoutMs,
   VAULT_BUSY_CODE, VAULT_TOOL_TIMEOUT_CODE, VAULT_TOOL_TIMEOUT_MS,
@@ -180,4 +183,52 @@ describe('OneAtATime', () => {
     await Promise.all([all[0], all[2]]);
     expect(record).toEqual(['a', 'c']);
   });
+  it('a tool whose helper left its process group and holds its output open still ends at the timeout, and the queue goes on', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aq-runner-helper-'));
+    const pidFile = path.join(dir, 'pid');
+    const tool = path.join(dir, 'tool.js');
+    // The tool starts a helper in a session of its own that inherits its output, as a tool's background daemon does, and hangs.
+    fs.writeFileSync(tool, `
+      const { spawn } = require('node:child_process');
+      const c = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 20000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+      require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));
+      c.unref();
+      setTimeout(() => {}, 60000);
+    `);
+    const queue = new ToolQueue();
+    const started = Date.now();
+    const first = queue.run(() => runTool(process.execPath, [tool], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, timeoutMs: 700 }));
+    const second = queue.run(async () => 'ran');
+    try {
+      await expect(first).rejects.toMatchObject({ code: 'vault_tool_timeout' });
+      expect(Date.now() - started).toBeLessThan(5000);
+      await expect(second).resolves.toBe('ran');
+    } finally {
+      try { process.kill(Number(fs.readFileSync(pidFile, 'utf-8')), 'SIGKILL'); } catch { /* it never started */ }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it('a tool that prints more than is read ends at once although something else holds its output open', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aq-runner-flood-'));
+    const pidFile = path.join(dir, 'pid');
+    const tool = path.join(dir, 'tool.js');
+    fs.writeFileSync(tool, `
+      const { spawn } = require('node:child_process');
+      const c = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 20000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+      require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));
+      c.unref();
+      process.stdout.write('x'.repeat(4096));
+      setTimeout(() => {}, 60000);
+    `);
+    const started = Date.now();
+    try {
+      const result = await runTool(process.execPath, [tool], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, timeoutMs: 15_000, maxBuffer: 1024 });
+      expect(result.error?.message).toBe('the tool printed more than is read');
+      expect(Date.now() - started).toBeLessThan(5000);
+    } finally {
+      try { process.kill(Number(fs.readFileSync(pidFile, 'utf-8')), 'SIGKILL'); } catch { /* it never started */ }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

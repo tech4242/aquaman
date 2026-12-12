@@ -84,13 +84,35 @@ export class CachingStore implements CredentialStore {
     // An unchanged stamp is believed for a minute and no longer: the file
     // that was found may be one the CLI no longer keeps its session in.
     if (stamp !== null && stamp === this.confirmedStamp && Date.now() - this.confirmedAt < SESSION_CONFIRMED_MS) return;
-    this.confirmedStamp = undefined;
-    if ((await this.inner.checkSession()) === 'locked') this.clearAll();
-    else if (stamp !== null) {
-      this.confirmedStamp = stamp;
-      this.confirmedAt = Date.now();
+    // One question to the CLI at a time. Calls that arrive while it is being
+    // asked wait for that answer and then look again, together: with a stamp
+    // they find it confirmed, without one they share the one question that
+    // began after all of them arrived.
+    if (this.confirming) {
+      const settled = (): void => { /* the next look decides */ };
+      this.confirmNext ??= this.confirming.then(settled, settled).then(() => {
+        this.confirmNext = undefined;
+        return this.confirmSession();
+      });
+      return this.confirmNext;
     }
+    this.confirmedStamp = undefined;
+    const asked = (async (): Promise<void> => {
+      if ((await this.inner.checkSession!()) === 'locked') this.clearAll();
+      else if (stamp !== null) {
+        this.confirmedStamp = stamp;
+        this.confirmedAt = Date.now();
+      }
+    })();
+    this.confirming = asked;
+    const done = (): void => { if (this.confirming === asked) this.confirming = undefined; };
+    asked.then(done, done);
+    return asked;
   }
+
+  /** The question to the CLI that is under way, and the look that follows it for calls that arrived meanwhile. */
+  private confirming: Promise<void> | undefined;
+  private confirmNext: Promise<void> | undefined;
 
   /** Reads of the backend that have not finished, by reference, link and cache generation. */
   private readonly flights = new Map<string, Promise<string | null>>();
