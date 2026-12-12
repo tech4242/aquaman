@@ -371,6 +371,11 @@ program
         dst.on('error', () => {
           if (readerGone) return;
           readerGone = true;
+          // The command's output reaches this process over a socket pair, and
+          // one closed with output unread answers the next write with a reset
+          // and no signal on Linux: a shell prints an error of its own and
+          // goes on. The signal a closed pipe would have sent is sent first.
+          try { child.kill('SIGPIPE'); } catch { /* already gone */ }
           (src as NodeJS.ReadableStream & { destroy?: () => void }).destroy?.();
         });
         src.setEncoding('utf-8');
