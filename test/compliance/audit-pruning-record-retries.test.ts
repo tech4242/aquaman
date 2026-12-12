@@ -124,4 +124,69 @@ describe('audit log: a chain whose file outlived the entry that says it was dele
     p4.removeChains([a, b]);
     expect(total('loopback', 'anthropic').rec).toBe(8);
   });
+  const legacyLine = (i: number, seq?: number) => JSON.stringify({
+    id: `e${i}`, ...(seq ? { seq } : {}), timestamp: new Date(2026, 0, 1, 0, 0, i).toISOString(), type: 'credential_access',
+    sessionId: 's', agentId: 'a', data: { service: 'anthropic', operation: 'use', success: true, caller: 'loopback' }, previousHash: 'x', hash: 'y',
+  }) + '\n';
+
+  for (const [title, numbered] of [['entries written without a sequence number', false], ['numbered entries', true]] as const) {
+    it(`the log of an earlier version, ${title}: every entry is counted when it goes`, async () => {
+      fs.writeFileSync(path.join(dir, 'current.jsonl'), [1, 2, 3, 4].map((i) => legacyLine(i, numbered ? i : undefined)).join(''));
+      const l = keeping(); await use(l, 'operator', 'github');
+      l.removeChains(['legacy']);
+      expect(fs.existsSync(path.join(dir, 'current.jsonl'))).toBe(false);
+      expect(records()).toHaveLength(1);
+      expect(records()[0].data.pruned).toMatchObject({ chains: ['legacy'], entries: 4, upTo: { legacy: 4 } });
+      expect(total('loopback', 'anthropic').rec).toBe(4);
+    });
+  }
+
+  it('a chain left out of one deletion between two that name it is still counted once', async () => {
+    const p1 = keeping(); for (let i = 0; i < 5; i++) await use(p1, 'loopback', 'anthropic');
+    await wait();
+    const p2 = keeping(); for (let i = 0; i < 3; i++) await use(p2, 'loopback', 'openai');
+    await wait();
+    const [a, b] = ids();
+    const l = keeping(); await use(l, 'operator', 'github');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    eperm();
+    l.removeChains([a, b]);
+    l.removeChains([a]);
+    unmock();
+    l.removeChains([a, b]);
+    expect(ids()).toEqual([l.getPosition().chain!]);
+    expect(records()).toHaveLength(1);
+    expect(total('loopback', 'openai').rec).toBe(3);
+    expect(total('loopback', 'anthropic').rec).toBe(5);
+    expect((await open({ readOnly: true }).verifyChain()).valid).toBe(true);
+  });
+
+  it('a chain named twice in one deletion is counted once', async () => {
+    const p1 = keeping(); for (let i = 0; i < 5; i++) await use(p1, 'loopback', 'anthropic');
+    await wait();
+    const [a] = ids();
+    const l = keeping(); await use(l, 'operator', 'github');
+    l.removeChains([a, a]);
+    expect(records()[0].data.pruned).toMatchObject({ chains: [a], entries: 5, upTo: { [a]: 5 } });
+    expect(total('loopback', 'anthropic').rec).toBe(5);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a chain that grew and cannot be read at the retry is not deleted without an entry that says so', async () => {
+    const p1 = keeping(); for (let i = 0; i < 5; i++) await use(p1, 'loopback', 'anthropic');
+    await wait();
+    const [a] = ids();
+    const l = keeping(); await use(l, 'operator', 'github');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    eperm();
+    l.removeChains([a]);
+    unmock();
+    for (let i = 0; i < 3; i++) await use(p1, 'loopback', 'anthropic');
+    fs.chmodSync(path.join(dir, 'chains', `${a}.jsonl`), 0o000);
+    l.removeChains([a]);
+    expect(ids()).not.toContain(a);
+    // The first entry counted five; the second names the chain again and says how far it could count: no further.
+    expect(records()).toHaveLength(2);
+    expect(records()[1].data.pruned.chains).toEqual([a]);
+    expect(records()[1].data.pruned.upTo).toEqual({});
+  });
 });

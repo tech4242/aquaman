@@ -480,7 +480,10 @@ function summariseChains(logDir: string, ids: string[], known: ReadonlyMap<strin
 
   const read = ids.map((id) => {
     try {
-      return { id, chain: id === LEGACY_CHAIN ? readLegacy(logDir) : readChain(id, path.join(logDir, CHAINS_DIR, `${id}.jsonl`)) };
+      const chain = id === LEGACY_CHAIN ? readLegacy(logDir) : readChain(id, path.join(logDir, CHAINS_DIR, `${id}.jsonl`));
+      // A file that holds something of which nothing came back could not be read.
+      const unread = id !== LEGACY_CHAIN && chain !== null && chain.bytes === 0 && fs.statSync(path.join(logDir, CHAINS_DIR, `${id}.jsonl`)).size > 0;
+      return { id, chain: unread ? null : chain };
     } catch {
       return { id, chain: null };
     }
@@ -502,12 +505,13 @@ function summariseChains(logDir: string, ids: string[], known: ReadonlyMap<strin
   let news = false;
   for (const { id, chain } of read) {
     const from = reached.get(id) ?? 0;
-    // A chain nothing has counted yet is written down even when nothing in it could be read.
-    if (!reached.has(id)) news = true;
+    // A chain nothing has counted yet, or one that cannot be read now, is
+    // written down whatever could be counted of it.
+    if (!reached.has(id) || !chain) news = true;
     let last = from;
-    for (const { entry } of chain?.lines ?? []) {
+    // The sequence is the line's place in its chain, which an entry written without a number has too.
+    for (const { entry, seq } of chain?.lines ?? []) {
       if (!entry) continue;
-      const seq = seqOf(entry.seq);
       if (seq <= from) continue;
       last = Math.max(last, seq);
       news = true;
@@ -1004,7 +1008,7 @@ export class AuditLogger {
   removeChains(ids: string[]): void {
     if (this.readOnly) throw new Error('This audit log was opened for reading only; nothing is deleted through this logger');
     const going: Array<{ id: string; files: string[] }> = [];
-    for (const id of ids) {
+    for (const id of new Set(ids)) {
       if (this.chainId === null || !chainOlder(id, this.chainId)) continue;
       const files = id === LEGACY_CHAIN
         ? [...legacyFiles(this.logDir), ...['current.wal', 'write.lock', 'write.waiting'].map((name) => path.join(this.logDir, name)).filter(plainFile)]
@@ -1017,7 +1021,8 @@ export class AuditLogger {
     // there holds only while the entry itself is: in a chain file that is
     // still on disk, and flushed.
     for (const [id, note] of this.noted) {
-      if (!going.some((chain) => chain.id === id) || !this.holds(note.holder)) this.noted.delete(id);
+      const there = id === LEGACY_CHAIN ? legacyFiles(this.logDir).length > 0 : plainFile(path.join(this.logDir, CHAINS_DIR, `${id}.jsonl`));
+      if (!there || !this.holds(note.holder)) this.noted.delete(id);
     }
     for (const note of this.noted.values()) {
       if (note.flushed) continue;
