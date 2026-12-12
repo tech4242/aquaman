@@ -71,13 +71,14 @@ describe('audit anchor: CLI and serving processes', () => {
 
   /** A daemon run that leaves a chain of `count` entries behind, anchored at shutdown. Returns the chain's id. */
   async function loggedAndAnchored(count: number): Promise<string> {
-    const { child } = await startDaemon(sb);
+    const { child, output } = await startDaemon(sb);
     for (let i = 0; i < count; i++) await refusedRead();
     await stop(child);
     const id = idOf(logFile());
     expect(entriesOfFile(logFile())).toHaveLength(count);
     // The run's own chain, and nothing else: what was on disk before is sealed by it.
-    expect((await anchor())?.chains).toEqual({ [id]: { seq: count, hash: entriesOfFile(logFile())[count - 1].hash } });
+    // What the daemon printed goes with a failure here: it says why an anchor was not written.
+    expect((await anchor())?.chains, `the daemon exited with ${child.exitCode ?? child.signalCode} and printed: ${output()}`).toEqual({ [id]: { seq: count, hash: entriesOfFile(logFile())[count - 1].hash } });
     return id;
   }
 
