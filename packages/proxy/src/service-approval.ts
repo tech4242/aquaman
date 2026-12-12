@@ -19,6 +19,7 @@ import { clampPromptTimeout, type CredentialPrompter, type PromptResult } from '
 import type { PromptLimiter } from './service-consent.js';
 import { serviceDestinations, type ApprovableService } from './core/credentials/service-approvals.js';
 import { isVaultLocked } from './core/credentials/vault-lock.js';
+import { isVaultToolError } from './core/credentials/vault-cli.js';
 import { isReservedService } from './core/credentials/reserved.js';
 
 /** Starts with `/_`, which no service name can, and which the route token is refused on. */
@@ -115,7 +116,7 @@ export async function handleServiceApproval(req: IncomingMessage, res: ServerRes
       return;
     }
   } catch (err) {
-    if (isVaultLocked(err)) {
+    if (isVaultLocked(err) || isVaultToolError(err)) {
       reply(503, ctx.lockedBody(err));
       return;
     }
@@ -163,7 +164,7 @@ export async function handleServiceApproval(req: IncomingMessage, res: ServerRes
       await ctx.approvals.approve(def);
     } catch (err) {
       ctx.audit(name, `approval not recorded: service ${name}`);
-      if (isVaultLocked(err)) {
+      if (isVaultLocked(err) || isVaultToolError(err)) {
         reply(503, ctx.lockedBody(err));
         return;
       }

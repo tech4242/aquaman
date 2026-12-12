@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto';
 import type { CredentialStore } from './store.js';
 import { RESERVED_SERVICE, SERVICE_APPROVALS_KEY } from './reserved.js';
+import { OneAtATime } from './one-at-a-time.js';
 
 /** What of a service definition an approval is about. A `ServiceDefinition` is one. */
 export interface ApprovableService {
@@ -87,6 +88,9 @@ export function serviceDestinations(def: ApprovableService): { upstream: string;
 }
 
 export class ServiceApprovals {
+  /** Changes to the record do not overlap: each reads what the one before it wrote. */
+  private readonly changes = new OneAtATime();
+
   constructor(private store: CredentialStore) {}
 
   private async load(fresh = false): Promise<Map<string, string>> {
@@ -126,6 +130,10 @@ export class ServiceApprovals {
   }
 
   async approve(def: ApprovableService): Promise<void> {
+    return this.changes.run(() => this.approveNow(def));
+  }
+
+  private async approveNow(def: ApprovableService): Promise<void> {
     const map = await this.load(true);
     const fingerprint = serviceFingerprint(def);
     if (map.get(def.name) === fingerprint) return;
@@ -135,6 +143,10 @@ export class ServiceApprovals {
 
   /** Returns whether there was an approval to remove. */
   async revoke(name: string): Promise<boolean> {
+    return this.changes.run(() => this.revokeNow(name));
+  }
+
+  private async revokeNow(name: string): Promise<boolean> {
     const map = await this.load(true);
     if (!map.delete(name)) return false;
     await this.save(map);

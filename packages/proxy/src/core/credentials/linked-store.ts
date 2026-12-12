@@ -27,6 +27,7 @@ import type { CredentialBackend } from '../types.js';
 import type { CredentialStore } from './store.js';
 import { parseLocatorFor, writeCredentialLink, createLinkSource, type ParsedLocator, type LocatorResult } from './links.js';
 import { RESERVED_SERVICE, LINK_APPROVALS_KEY } from './reserved.js';
+import { OneAtATime } from './one-at-a-time.js';
 
 /**
  * The approvals a person gave for links, kept in the vault as one record:
@@ -35,6 +36,9 @@ import { RESERVED_SERVICE, LINK_APPROVALS_KEY } from './reserved.js';
  * confirmation where no dialog can be shown), never from config.yaml.
  */
 export class LinkApprovals {
+  /** Changes to the record do not overlap: each reads what the one before it wrote. */
+  private readonly changes = new OneAtATime();
+
   private cached: Map<string, string> | undefined;
 
   /** `store` is the backend itself: the record is aquaman's own item, not a linked one. */
@@ -78,6 +82,10 @@ export class LinkApprovals {
   }
 
   async approve(name: string, locator: string): Promise<void> {
+    return this.changes.run(() => this.approveNow(name, locator));
+  }
+
+  private async approveNow(name: string, locator: string): Promise<void> {
     const map = await this.load();
     map.set(name, locator);
     await this.save(map);
@@ -85,6 +93,10 @@ export class LinkApprovals {
 
   /** Returns whether there was an approval to remove. */
   async revoke(name: string): Promise<boolean> {
+    return this.changes.run(() => this.revokeNow(name));
+  }
+
+  private async revokeNow(name: string): Promise<boolean> {
     const map = await this.load();
     if (!map.delete(name)) return false;
     await this.save(map);

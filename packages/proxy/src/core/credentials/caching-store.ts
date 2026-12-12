@@ -84,13 +84,38 @@ export class CachingStore implements CredentialStore {
     // An unchanged stamp is believed for a minute and no longer: the file
     // that was found may be one the CLI no longer keeps its session in.
     if (stamp !== null && stamp === this.confirmedStamp && Date.now() - this.confirmedAt < SESSION_CONFIRMED_MS) return;
-    this.confirmedStamp = undefined;
-    if ((await this.inner.checkSession()) === 'locked') this.clearAll();
-    else if (stamp !== null) {
-      this.confirmedStamp = stamp;
-      this.confirmedAt = Date.now();
+    // One question to the CLI at a time. Calls that arrive while it is being
+    // asked wait for that answer and then look again, together: with a stamp
+    // they find it confirmed, without one they share the one question that
+    // began after all of them arrived.
+    if (this.confirming) {
+      const settled = (): void => { /* the next look decides */ };
+      this.confirmNext ??= this.confirming.then(settled, settled).then(() => {
+        this.confirmNext = undefined;
+        return this.confirmSession();
+      });
+      return this.confirmNext;
     }
+    this.confirmedStamp = undefined;
+    const asked = (async (): Promise<void> => {
+      if ((await this.inner.checkSession!()) === 'locked') this.clearAll();
+      else if (stamp !== null) {
+        this.confirmedStamp = stamp;
+        this.confirmedAt = Date.now();
+      }
+    })();
+    this.confirming = asked;
+    const done = (): void => { if (this.confirming === asked) this.confirming = undefined; };
+    asked.then(done, done);
+    return asked;
   }
+
+  /** The question to the CLI that is under way, and the look that follows it for calls that arrived meanwhile. */
+  private confirming: Promise<void> | undefined;
+  private confirmNext: Promise<void> | undefined;
+
+  /** Reads of the backend that have not finished, by reference, link and cache generation. */
+  private readonly flights = new Map<string, Promise<string | null>>();
 
   async get(service: string, key: string): Promise<string | null> {
     const k = this.cacheKey(service, key);
@@ -112,8 +137,17 @@ export class CachingStore implements CredentialStore {
     if (missed && missed.link === link && Date.now() - missed.at < (this.longMisses.has(k) ? this.ttlMs : Math.min(MISS_TTL_MS, this.ttlMs))) return null;
     let value: string | null;
     const generation = this.generation;
+    // Requests for one reference that arrive while it is being read wait for
+    // that read: the vault's tool is started once, not once per request. A
+    // read that began before a write or a dropped cache is not joined.
+    const flightKey = `${k}\u0000${link}\u0000${generation}`;
+    let flight = this.flights.get(flightKey);
+    if (!flight) {
+      flight = this.inner.get(service, key).finally(() => { this.flights.delete(flightKey); });
+      this.flights.set(flightKey, flight);
+    }
     try {
-      value = await this.inner.get(service, key);
+      value = await flight;
     } catch (err) {
       // The vault locked under this process. What was read while it was open
       // is not served past that point.

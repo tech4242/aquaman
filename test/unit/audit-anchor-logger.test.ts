@@ -473,7 +473,8 @@ describe('audit logger: positions, heads, seals and pruning', () => {
       expect(gone.length).toBeGreaterThanOrEqual(1);
       expect(kept).toEqual([...made.slice(gone.length), own]);
       expect(pruned).toBe(1);
-      expect(logger.pruneCandidates()).toEqual([]);
+      // The entry that says what was deleted takes room of its own, so the rule is asked about what is on disk now.
+      expect(logger.pruneCandidates()).toEqual(expected(logger.listChains(), options.maxLogSizeBytes * 1.1, own));
       const result = await verify();
       expect(result.valid).toBe(true);
       // The oldest kept chain sealed the newest deleted one.
@@ -560,7 +561,8 @@ describe('audit logger: positions, heads, seals and pruning', () => {
       await fill(logger, 1);
       const own = logger.endChain()!;
       logger.removeChains([a, own]);
-      expect(ids()).toEqual([own]);
+      // What went is written down, and after a chain ended that entry begins the next one.
+      expect(ids()).toEqual([own, logger.getPosition().chain!]);
     });
 
     it('a reader deletes nothing', async () => {
@@ -579,7 +581,8 @@ describe('audit logger: positions, heads, seals and pruning', () => {
       expect(ids()).toEqual([own[3]]);
       expect(read(own[3])[0].hash).toBe(written[3].hash);
       const result = await verify();
-      expect(result).toMatchObject({ valid: true, entries: 1, missing: [own[2]] });
+      // The entry written, and the one that says what was deleted.
+      expect(result).toMatchObject({ valid: true, entries: 2, missing: [own[2]] });
     });
 
     it.each([
@@ -803,7 +806,7 @@ describe('audit logger: positions, heads, seals and pruning', () => {
       expect(fs.readdirSync(dir).sort()).toEqual(['archive', 'chains', 'integrity']);
       expect(fs.readdirSync(path.join(dir, 'archive'))).toEqual(['notes.txt']);
       expect(logger.listChains().map((chain) => chain.id)).toEqual([a, logger.getPosition().chain!]);
-      expect(await verify()).toMatchObject({ valid: true, entries: 3, missing: [LEGACY_CHAIN] });
+      expect(await verify()).toMatchObject({ valid: true, entries: 4, missing: [LEGACY_CHAIN] });
     });
 
     it('a logger without a chain of its own does not delete it', async () => {

@@ -33,8 +33,11 @@ import type {
   AuditEntry,
   ToolCall,
   ToolResult,
-  CredentialAccess
+  CredentialAccess,
+  PrunedSummary,
+  PrunedUse
 } from '../types.js';
+import { RESERVED_SERVICE } from '../credentials/reserved.js';
 
 const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
 
@@ -444,6 +447,104 @@ function readLegacy(logDir: string): ChainData | null {
   };
 }
 
+/** How many callers, and how many services of one caller, are counted by name; the rest are counted together. */
+const PRUNED_CALLERS_MAX = 16;
+const PRUNED_SERVICES_MAX = 64;
+const PRUNED_OTHER = '(other)';
+
+/**
+ * What the given chains hold, counted per caller and service. An entry of
+ * this kind found in them is added in, so that what an earlier deletion
+ * wrote down is not lost with the chain it was written into. The number of
+ * names is bounded: a caller that makes up service names fills its own list
+ * and no one else's.
+ */
+function summariseChains(logDir: string, ids: string[], known: ReadonlyMap<string, number> = new Map()): { summary: PrunedSummary; news: boolean } {
+  const byCaller = new Map<string, Map<string, PrunedUse>>();
+  let entries = 0;
+  const use = (callerName: string, serviceName: string): PrunedUse => {
+    const caller = byCaller.has(callerName) || byCaller.size < PRUNED_CALLERS_MAX ? callerName : PRUNED_OTHER;
+    let services = byCaller.get(caller);
+    if (!services) byCaller.set(caller, services = new Map());
+    const service = services.has(serviceName) || services.size < PRUNED_SERVICES_MAX ? serviceName : PRUNED_OTHER;
+    let counted = services.get(service);
+    if (!counted) services.set(service, counted = { caller, service, requests: 0, ok: 0, first: '', last: '' });
+    return counted;
+  };
+  const span = (counted: PrunedUse, first: string, last: string): void => {
+    if (first !== '' && (counted.first === '' || first < counted.first)) counted.first = first;
+    if (last > counted.last) counted.last = last;
+  };
+  const text = (value: unknown, fallback: string): string => (typeof value === 'string' && value !== '' ? value.slice(0, 128) : fallback);
+  const count = (value: unknown): number => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0);
+
+  const read = ids.map((id) => {
+    try {
+      const chain = id === LEGACY_CHAIN ? readLegacy(logDir) : readChain(id, path.join(logDir, CHAINS_DIR, `${id}.jsonl`));
+      // A file that holds something of which nothing came back could not be read.
+      const unread = id !== LEGACY_CHAIN && chain !== null && chain.bytes === 0 && fs.statSync(path.join(logDir, CHAINS_DIR, `${id}.jsonl`)).size > 0;
+      return { id, chain: unread ? null : chain };
+    } catch {
+      return { id, chain: null };
+    }
+  });
+  // An entry of this kind says how far it counted each chain it names. A
+  // chain whose file outlived such an entry is counted from there on, never
+  // from its beginning again and never left out: what was added to it since
+  // (also an entry of this kind, carrying others) is still read.
+  const reached = new Map(known);
+  const seqOf = (value: unknown): number => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0);
+  for (const { chain } of read) {
+    for (const { entry } of chain?.lines ?? []) {
+      const earlier = entry?.type === 'credential_access' ? (entry.data as CredentialAccess).pruned : undefined;
+      if (!earlier?.upTo || typeof earlier.upTo !== 'object') continue;
+      for (const [id, seq] of Object.entries(earlier.upTo)) reached.set(id, Math.max(seqOf(seq), reached.get(id) ?? 0));
+    }
+  }
+  const upTo: Record<string, number> = {};
+  let news = false;
+  for (const { id, chain } of read) {
+    const from = reached.get(id) ?? 0;
+    // A chain nothing has counted yet, or one that cannot be read now, is
+    // written down whatever could be counted of it.
+    if (!reached.has(id) || !chain) news = true;
+    let last = from;
+    // The sequence is the line's place in its chain, which an entry written without a number has too.
+    for (const { entry, seq } of chain?.lines ?? []) {
+      if (!entry) continue;
+      if (seq <= from) continue;
+      last = Math.max(last, seq);
+      news = true;
+      const data = entry.data as CredentialAccess;
+      if (entry.type !== 'credential_access') {
+        entries++;
+        continue;
+      }
+      if (!data.pruned) entries++;
+      if (data.pruned) {
+        // What an earlier deletion wrote down: carried on, its own entries counted with the rest.
+        entries += count(data.pruned.entries);
+        for (const earlier of Array.isArray(data.pruned.uses) ? data.pruned.uses : []) {
+          const counted = use(text(earlier?.caller, '-'), text(earlier?.service, '-'));
+          counted.requests += count(earlier?.requests);
+          counted.ok += count(earlier?.ok);
+          span(counted, text(earlier?.first, ''), text(earlier?.last, ''));
+        }
+        continue;
+      }
+      const at = new Date(entry.timestamp as unknown as string);
+      const when = Number.isNaN(at.getTime()) ? '' : at.toISOString();
+      const counted = use(text(data.caller, '-'), text(data.service, '-'));
+      // A forwarded request has two entries: the first says it was sent, the second how it ended.
+      if (data.phase !== 'outcome') counted.requests++;
+      if (data.phase !== 'intent' && data.success === true) counted.ok++;
+      span(counted, when, when);
+    }
+    if (chain) upTo[id] = last;
+  }
+  return { summary: { chains: ids, entries, uses: [...byCaller.values()].flatMap((services) => [...services.values()]), upTo }, news };
+}
+
 /** Every chain in the audit directory, oldest first, read whole. */
 function readChains(logDir: string): ChainData[] {
   const legacy = readLegacy(logDir);
@@ -617,6 +718,17 @@ export class AuditLogger {
     data: AuditEntry['data'],
     durable = false
   ): Promise<AuditEntry> {
+    return this.appendEntry(type, sessionId, agentId, data, durable);
+  }
+
+  /** One entry, written before this returns. */
+  private appendEntry(
+    type: AuditEntry['type'],
+    sessionId: string,
+    agentId: string,
+    data: AuditEntry['data'],
+    durable = false
+  ): AuditEntry {
     if (this.readOnly) {
       throw new Error('This audit log was opened for reading only; nothing is written through this logger');
     }
@@ -626,6 +738,10 @@ export class AuditLogger {
       console.error(`aquaman: the audit file of this process (chain ${this.chainId}) is no longer in the audit directory; it goes on in a new chain. Run: aquaman audit verify`);
       this.closeFile();
     }
+    // A full file ends its chain at the next entry. What a deletion writes
+    // down is the one entry that still goes into it: the chain that deleted
+    // says so itself, and saying so begins no chain.
+    if (this.fd !== null && this.full && !this.pruning) this.closeFile();
     let start: AuditEntry['chain'] | undefined;
     const before = { chainId: this.chainId, lastSeq: this.lastSeq, lastHash: this.lastHash, size: this.size };
     if (this.fd === null) start = this.startChain();
@@ -689,7 +805,11 @@ export class AuditLogger {
       this.entryListener?.();
     } catch { /* a listener's trouble is not the write's */ }
 
-    if (this.maxLogSizeBytes > 0 && this.size >= this.maxLogSizeBytes) this.closeFile();
+    if (this.fd === fd && this.maxLogSizeBytes > 0 && this.size >= this.maxLogSizeBytes && !this.full) {
+      this.full = true;
+      // What an anchor or a seal says of this chain's end should be on the disk.
+      try { fs.fsyncSync(fd); } catch { /* the file may be gone */ }
+    }
     if (start) this.retain();
     return entry;
   }
@@ -714,6 +834,7 @@ export class AuditLogger {
     try { fs.fsyncSync(this.fd); } catch { /* the file may be gone */ }
     try { fs.closeSync(this.fd); } catch { /* already closed */ }
     this.fd = null;
+    this.full = false;
   }
 
   private flushDirectory(): void {
@@ -842,6 +963,8 @@ export class AuditLogger {
   }
 
   private retain(): void {
+    // A chain begun by the entry that says what is being deleted asks for nothing more to be deleted.
+    if (this.pruning) return;
     try {
       const chains = this.pruneCandidates();
       if (chains.length === 0) return;
@@ -852,20 +975,107 @@ export class AuditLogger {
     } catch { /* keeping too much is not a failed write */ }
   }
 
-  /** Delete these chains, each only if it is older than the one this logger writes. */
+  private pruning = false;
+  /** Chains this process wrote down whose files are still there: how far, in which of its chains, and whether that entry was flushed. */
+  private readonly noted = new Map<string, { seq: number; holder: string; flushed: boolean }>();
+
+  /** Whether the chain file that holds an entry of this process is still the one on disk. */
+  private holds(holder: string): boolean {
+    if (holder === this.chainId && this.fd !== null) return !this.fileGone();
+    return this.started.includes(holder) && plainFile(path.join(this.logDir, CHAINS_DIR, `${holder}.jsonl`));
+  }
+
+  /** Flush a chain file of this process; throws when it cannot be. */
+  private flushHolder(holder: string): void {
+    if (holder === this.chainId && this.fd !== null) {
+      this.flush(this.fd);
+      return;
+    }
+    const fd = fs.openSync(path.join(this.logDir, CHAINS_DIR, `${holder}.jsonl`), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try { this.flush(fd); } finally { fs.closeSync(fd); }
+  }
+  private readonly unremoved = new Set<string>();
+  /** The open file has reached its size: the next entry begins another chain. */
+  private full = false;
+
+  /**
+   * Delete these chains, each only if it is older than the one this logger
+   * writes. What goes with them is written down first, in one entry of this
+   * logger's own chain: per caller and service, how many requests, how many
+   * ended well, and when the first and the last were. If that entry cannot
+   * be written nothing is deleted.
+   */
   removeChains(ids: string[]): void {
     if (this.readOnly) throw new Error('This audit log was opened for reading only; nothing is deleted through this logger');
-    let removed = false;
-    for (const id of ids) {
+    const going: Array<{ id: string; files: string[] }> = [];
+    for (const id of new Set(ids)) {
       if (this.chainId === null || !chainOlder(id, this.chainId)) continue;
       const files = id === LEGACY_CHAIN
         ? [...legacyFiles(this.logDir), ...['current.wal', 'write.lock', 'write.waiting'].map((name) => path.join(this.logDir, name)).filter(plainFile)]
         : chainTime(id) !== null ? [path.join(this.logDir, CHAINS_DIR, `${id}.jsonl`)].filter(plainFile) : [];
+      if (files.length > 0) going.push({ id, files });
+    }
+    if (going.length === 0 || this.pruning) return;
+
+    // What this process wrote down before of a chain whose file is still
+    // there holds only while the entry itself is: in a chain file that is
+    // still on disk, and flushed.
+    for (const [id, note] of this.noted) {
+      const there = id === LEGACY_CHAIN ? legacyFiles(this.logDir).length > 0 : plainFile(path.join(this.logDir, CHAINS_DIR, `${id}.jsonl`));
+      if (!there || !this.holds(note.holder)) this.noted.delete(id);
+    }
+    for (const note of this.noted.values()) {
+      if (note.flushed) continue;
+      this.flushHolder(note.holder);
+      for (const other of this.noted.values()) if (other.holder === note.holder) other.flushed = true;
+    }
+
+    const known = new Map([...this.noted].map(([id, note]) => [id, note.seq] as const));
+    const { summary, news } = summariseChains(this.logDir, going.map((chain) => chain.id), known);
+    if (news) {
+      const before = { chain: this.chainId, seq: this.lastSeq };
+      const note = (flushed: boolean): void => {
+        for (const [id, seq] of Object.entries(summary.upTo ?? {})) this.noted.set(id, { seq, holder: this.chainId!, flushed });
+      };
+      this.pruning = true;
+      try {
+        this.appendEntry('credential_access', 'system', 'system', {
+          service: RESERVED_SERVICE,
+          operation: 'rotate',
+          success: true,
+          note: `${summary.chains.length} chain(s) deleted to keep the log within its size`,
+          pruned: summary,
+        }, true);
+      } catch (err) {
+        // The line can be in the file although it could not be flushed: it
+        // stands, and nothing is deleted on it until it has been flushed.
+        if (this.chainId !== before.chain || this.lastSeq !== before.seq) note(false);
+        throw err;
+      } finally {
+        this.pruning = false;
+      }
+      note(true);
+    }
+
+    let removed = false;
+    for (const { id, files } of going) {
+      let left = false;
       for (const file of files) {
         try {
           fs.unlinkSync(file);
           removed = true;
-        } catch { /* gone already, or not ours to remove */ }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          left = true;
+          if (!this.unremoved.has(id)) {
+            this.unremoved.add(id);
+            console.error(`aquaman: the audit chain ${id} is written down as deleted and could not be removed (${err instanceof Error ? err.message : String(err)}); it is tried again when old chains are next deleted.`);
+          }
+        }
+      }
+      if (!left) {
+        this.noted.delete(id);
+        this.unremoved.delete(id);
       }
     }
     if (removed) {

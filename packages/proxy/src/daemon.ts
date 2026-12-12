@@ -51,7 +51,8 @@ import {
 } from './sigv4.js';
 import type { CredentialLinker } from './core/credentials/linked-store.js';
 import { linkRequestPlan, linkUnreadableReply } from './link-request.js';
-import { isVaultLocked, VAULT_LOCKED_CODE, VAULT_UNLOCK_FIX } from './core/credentials/vault-lock.js';
+import { isVaultLocked as isLockedVault, VAULT_LOCKED_CODE, VAULT_UNLOCK_FIX } from './core/credentials/vault-lock.js';
+import { isVaultToolError } from './core/credentials/vault-cli.js';
 import { handleVaultUnlock, handleVaultLock, VAULT_UNLOCK_PATH, VAULT_LOCK_PATH } from './vault-session.js';
 import { type Caller, type Endpoint, CACHE_DROP_PATH, callerLabel, endpointFor, isOperator, mayCall } from './caller.js';
 
@@ -60,12 +61,30 @@ import { type Caller, type Endpoint, CACHE_DROP_PATH, callerLabel, endpointFor, 
  * one command, not a missing credential and not a broken backend. 503
  * because it passes; the code and the fix are the same on every endpoint.
  */
-function vaultLockedBody(err: unknown): { error: string; fix: string; code: string } {
+/** How many requests one token holder may have under way at once, unless the config says otherwise. */
+export const IN_FLIGHT_MAX = 64;
+
+/**
+ * The vault could not be asked: it is locked, too many reads are waiting for
+ * its tool, or the tool did not finish and was stopped. Each is answered 503
+ * with its own code and fix, and never as "not found": a consumer must not
+ * carry on without the credential.
+ */
+function vaultUnavailable(err: unknown): err is Error & { code: string; fix?: string } {
+  return isLockedVault(err) || isVaultToolError(err);
+}
+
+function vaultUnavailableBody(err: unknown): { error: string; fix: string; code: string } {
   return {
     error: err instanceof Error ? err.message : 'The vault is locked',
     fix: (err as { fix?: string } | null)?.fix ?? VAULT_UNLOCK_FIX,
-    code: VAULT_LOCKED_CODE,
+    code: isVaultToolError(err) ? err.code : VAULT_LOCKED_CODE,
   };
+}
+
+/** The code an audit entry names for a vault that could not be asked. */
+function vaultCode(err: unknown): string {
+  return isVaultToolError(err) ? err.code : VAULT_LOCKED_CODE;
 }
 
 // Service name validation: lowercase alphanum, dots, hyphens, underscores
@@ -174,7 +193,7 @@ export interface CredentialProxyOptions {
    * that listener to present `token` — as `x-api-key`, `Authorization: Bearer`,
    * or `x-aquaman-token`. Requests on the UDS are unaffected (file-perm gated).
    */
-  loopback?: { port: number; token: string; host?: string };
+  loopback?: { port: number; token: string; host?: string; /** Requests one token holder may have under way at once (`IN_FLIGHT_MAX` when unset). */ maxRequestsInFlight?: number };
   /**
    * Credential broker (`POST /broker/resolve`) scope. When omitted the broker
    * is OFF: the endpoint refuses every request without touching the vault.
@@ -661,8 +680,48 @@ export class CredentialProxy {
       res.end(JSON.stringify({ error: 'This caller may not use this endpoint', code: 'caller_not_allowed' }));
       return;
     }
+    // A token holder has a bounded number of requests under way at once, so
+    // one of them cannot keep the proxy's connections, held bodies and vault
+    // queue to itself. The operator's socket is not counted: it is the person,
+    // and the commands that set things right arrive there.
+    if (caller.kind !== 'operator' && caller.kind !== 'anonymous') {
+      const name = callerLabel(caller);
+      const max = this.options.loopback?.maxRequestsInFlight ?? IN_FLIGHT_MAX;
+      const under = this.inFlight.get(name) ?? 0;
+      if (under >= max) {
+        this.emitRequest({
+          id: requestId, service: 'aquaman-proxy', method: 'CALLER_BUSY', path: '/', caller: name,
+          timestamp: new Date(), authenticated: true, statusCode: 429,
+          error: `caller_busy: ${max} requests of this caller are already under way`,
+        });
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Retry-After', '1');
+        res.statusCode = 429;
+        res.end(JSON.stringify({
+          error: `${max} requests with this token are already under way`,
+          fix: 'Wait for one to finish and send the request again. The limit is loopback.maxRequestsInFlight in config.yaml',
+          code: 'caller_busy',
+        }));
+        return;
+      }
+      this.inFlight.set(name, under + 1);
+      // Under way until the answer is finished or the connection is gone, not until the handler returns: a response may still be streaming.
+      let counted = true;
+      const done = (): void => {
+        if (!counted) return;
+        counted = false;
+        const left = (this.inFlight.get(name) ?? 1) - 1;
+        if (left > 0) this.inFlight.set(name, left);
+        else this.inFlight.delete(name);
+      };
+      res.once('close', done);
+      res.once('finish', done);
+    }
     await this.callers.run(caller, () => this.handleFor(req, res, caller, endpoint, requestId, url));
   }
+
+  /** Requests under way, by caller. */
+  private readonly inFlight = new Map<string, number>();
 
   private async handleFor(req: IncomingMessage, res: ServerResponse, caller: Caller, endpoint: Endpoint, requestId: string, url: string): Promise<void> {
     const operator = isOperator(caller);
@@ -752,7 +811,7 @@ export class CredentialProxy {
           id: requestId, service, method: 'SERVICE_APPROVAL', path: SERVICE_APPROVE_PATH,
           timestamp: new Date(), authenticated: false, statusCode: 200, error,
         }),
-        lockedBody: vaultLockedBody,
+        lockedBody: vaultUnavailableBody,
       });
       return;
     }
@@ -1178,15 +1237,15 @@ export class CredentialProxy {
       await this.proxyRequest(req, res, upstreamUrl, serviceDef, credential, requestInfo);
 
     } catch (error) {
-      if (isVaultLocked(error)) {
+      if (vaultUnavailable(error)) {
         // Nothing was sent upstream: the credential could not be read.
-        requestInfo.error = `${VAULT_LOCKED_CODE}: ${service}/${config.credentialKey}`;
+        requestInfo.error = `${vaultCode(error)}: ${service}/${config.credentialKey}`;
         requestInfo.statusCode = 503;
         this.emitRequest(requestInfo);
         if (!res.headersSent) {
           res.setHeader('Content-Type', 'application/json');
           res.statusCode = 503;
-          res.end(JSON.stringify(vaultLockedBody(error)));
+          res.end(JSON.stringify(vaultUnavailableBody(error)));
         }
         return;
       }
@@ -1682,13 +1741,13 @@ export class CredentialProxy {
       secretAccessKey = accessKeyId === null ? null : await this.options.store.get(service, secretKeyName);
       sessionToken = secretAccessKey === null || !tokenKeyName ? null : await this.options.store.get(service, tokenKeyName);
     } catch (error) {
-      if (isVaultLocked(error)) {
-        requestInfo.error = `${VAULT_LOCKED_CODE}: ${service}/${serviceDef.credentialKey}`;
+      if (vaultUnavailable(error)) {
+        requestInfo.error = `${vaultCode(error)}: ${service}/${serviceDef.credentialKey}`;
         requestInfo.statusCode = 503;
         this.emitRequest(requestInfo);
         res.statusCode = 503;
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify(vaultLockedBody(error)));
+        res.end(JSON.stringify(vaultUnavailableBody(error)));
         return;
       }
       requestInfo.error = error instanceof Error ? error.message : String(error);
@@ -1928,7 +1987,7 @@ export class CredentialProxy {
     try {
       if (await approvals.has(def)) return null;
     } catch (err) {
-      if (isVaultLocked(err)) return { status: 503, record: `${VAULT_LOCKED_CODE}: service ${service}`, body: vaultLockedBody(err) };
+      if (vaultUnavailable(err)) return { status: 503, record: `${vaultCode(err)}: service ${service}`, body: vaultUnavailableBody(err) };
       return {
         status: 500,
         record: `approvals_unreadable: service ${service}`,
@@ -1961,7 +2020,7 @@ export class CredentialProxy {
     try {
       for (const key of keys) if (await approvals.hasRoute(service, key)) return null;
     } catch (err) {
-      if (isVaultLocked(err)) return { status: 503, record: `${VAULT_LOCKED_CODE}: route ${service}`, body: vaultLockedBody(err) };
+      if (vaultUnavailable(err)) return { status: 503, record: `${vaultCode(err)}: route ${service}`, body: vaultUnavailableBody(err) };
       return {
         status: 500,
         record: `approvals_unreadable: route ${service}`,
@@ -2222,7 +2281,7 @@ export class CredentialProxy {
       try {
         approved = await this.options.refApprovals.hasRoute(service, key);
       } catch (err) {
-        if (isVaultLocked(err)) reply(503, vaultLockedBody(err));
+        if (vaultUnavailable(err)) reply(503, vaultUnavailableBody(err));
         else reply(500, { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor', code: 'approval_unreadable' });
         return;
       }
@@ -2285,12 +2344,12 @@ export class CredentialProxy {
       try {
         stored = (await this.options.store.get(service, needed)) !== null;
       } catch (err) {
-        if (isVaultLocked(err)) {
+        if (vaultUnavailable(err)) {
           // Not "not found": the fix is to unlock, not to add the credential again.
-          reply(503, vaultLockedBody(err));
+          reply(503, vaultUnavailableBody(err));
           this.emitRequest({
             id: crypto.randomUUID(), service, method: 'BROKER', path: '/broker/route', timestamp: new Date(),
-            authenticated: false, statusCode: 503, error: `${VAULT_LOCKED_CODE}: ${service}/${needed}`,
+            authenticated: false, statusCode: 503, error: `${vaultCode(err)}: ${service}/${needed}`,
           });
           return;
         }
@@ -2384,7 +2443,13 @@ export class CredentialProxy {
           }
           ok = (await this.options.store.get(service, key)) !== null;
         } catch (err) {
-          if (isVaultLocked(err)) locked = err;
+          // The question could not be put to the vault at all. That is not "nothing resolves":
+          // the caller is told so and decides as for a proxy that cannot answer.
+          if (isVaultToolError(err)) {
+            reply(503, vaultUnavailableBody(err));
+            return;
+          }
+          if (isLockedVault(err)) locked = err;
           ok = false;
         }
       }
@@ -2394,7 +2459,7 @@ export class CredentialProxy {
     // from "nothing is stored", which have different fixes.
     // `unapproved` is always there, so that its absence means a proxy that does not check approvals.
     const waiting = unapproved.length === 0 ? { unapproved } : { unapproved, approve: `A person runs once, on this machine: ${unapproved.map((r) => `aquaman request ${r}`).join(' && ')}` };
-    reply(200, locked === undefined ? { available, ...waiting } : { available, ...waiting, locked: true, code: VAULT_LOCKED_CODE, fix: vaultLockedBody(locked).fix });
+    reply(200, locked === undefined ? { available, ...waiting } : { available, ...waiting, locked: true, code: VAULT_LOCKED_CODE, fix: vaultUnavailableBody(locked).fix });
   }
 
   private async handleBrokerRequest(
@@ -2514,8 +2579,8 @@ export class CredentialProxy {
     try {
       link = await linkRequestPlan(requests.links, service, key, body.from, routed, !linkOnly);
     } catch (err) {
-      if (!isVaultLocked(err)) throw err;
-      reply(503, vaultLockedBody(err));
+      if (!vaultUnavailable(err)) throw err;
+      reply(503, vaultUnavailableBody(err));
       return;
     }
     if (link && !link.ok) {
@@ -2542,7 +2607,7 @@ export class CredentialProxy {
       try {
         approved = routed ? await approvals.hasRoute(service, key) : await approvals.has(service, key);
       } catch (err) {
-        if (isVaultLocked(err)) reply(503, vaultLockedBody(err));
+        if (vaultUnavailable(err)) reply(503, vaultUnavailableBody(err));
         else reply(500, { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor' });
         return;
       }
@@ -2574,8 +2639,8 @@ export class CredentialProxy {
         ? (await this.options.store.get(service, key)) !== null
         : await this.options.store.exists(service, key));
     } catch (err) {
-      if (isVaultLocked(err)) {
-        reply(503, vaultLockedBody(err));
+      if (vaultUnavailable(err)) {
+        reply(503, vaultUnavailableBody(err));
         return;
       }
       reply(500, {
@@ -2678,9 +2743,9 @@ export class CredentialProxy {
       if (!declared && !routed && !linkOnly) await requests.declare(service, key);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      audit(isVaultLocked(err) ? `${VAULT_LOCKED_CODE}: ${service}/${key}` : message);
+      audit(vaultUnavailable(err) ? `${vaultCode(err)}: ${service}/${key}` : message);
       // The vault locked while the dialog was open: nothing was stored.
-      if (isVaultLocked(err)) reply(503, vaultLockedBody(err));
+      if (vaultUnavailable(err)) reply(503, vaultUnavailableBody(err));
       else reply(500, { error: `Could not store ${service}/${key}: ${message}`, fix: 'Run: aquaman doctor' });
       return;
     }
@@ -2797,12 +2862,12 @@ export class CredentialProxy {
       try {
         approved = await approvals.has(service, key);
       } catch (err) {
-        const locked = isVaultLocked(err);
+        const locked = vaultUnavailable(err);
         res.statusCode = locked ? 503 : 500;
-        res.end(JSON.stringify(locked ? vaultLockedBody(err) : { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor' }));
+        res.end(JSON.stringify(locked ? vaultUnavailableBody(err) : { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor' }));
         this.emitRequest({
           id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
-          authenticated: false, statusCode: res.statusCode, error: `${locked ? VAULT_LOCKED_CODE : 'approvals_unreadable'}: ${service}/${key}`,
+          authenticated: false, statusCode: res.statusCode, error: `${locked ? vaultCode(err) : 'approvals_unreadable'}: ${service}/${key}`,
         });
         return;
       }
@@ -2826,14 +2891,14 @@ export class CredentialProxy {
     try {
       value = await this.options.store.get(service, key);
     } catch (err) {
-      if (isVaultLocked(err)) {
+      if (vaultUnavailable(err)) {
         // 503, not 404: a consumer must not treat a locked vault as one
         // missing credential and carry on without it.
         res.statusCode = 503;
-        res.end(JSON.stringify(vaultLockedBody(err)));
+        res.end(JSON.stringify(vaultUnavailableBody(err)));
         this.emitRequest({
           id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
-          authenticated: false, statusCode: 503, error: `${VAULT_LOCKED_CODE}: ${service}/${key}`,
+          authenticated: false, statusCode: 503, error: `${vaultCode(err)}: ${service}/${key}`,
         });
         return;
       }

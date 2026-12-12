@@ -52,6 +52,19 @@ const AWKWARD_VALUES = [
   'aws_secret_access_key',
 ];
 
+/** Values that could be read across a marker and the text beside it, and values that overlap one another in a text. */
+const BRACKET_VALUES = [
+  ']tail-after-a-marker',
+  'head-before-a-marker[',
+  'value]tail-of-a-value',
+  ':injected-value]abcdefghijklmnopq',
+  'abcdefghijklmnopq[REDACTED:inj',
+  '[REDACTED',
+  'injected-value',
+  'nopqrstuvwxyz0123456789ABCDEFGH[x]', // begins inside the first value
+  'tuvwxyzAB]and-on[', // begins inside the GitHub one
+];
+
 /** Injected values that are PEM keys: their BEGIN and END lines are gone before the key pattern is applied. */
 const PEM_VALUES = [
   `-----BEGIN PRIVATE KEY-----\n${'INJ0Qm9keUxpbmVPZkFLZXk'.repeat(2)}\n${'INJ1Qm9keUxpbmVPZkFLZXk'.repeat(2)}\n-----END PRIVATE KEY-----`,
@@ -101,6 +114,8 @@ interface Shape {
   awkward: boolean;
   /** Injected values that are PEM keys as well. */
   pemValues: boolean;
+  /** Values with brackets and parts of markers, and values that overlap others, as well. */
+  brackets?: boolean;
   /** Up to this many characters of one kind of text in a part, so lines outgrow the line holdback. 0 for none. */
   long: number;
   /** The largest chunk. */
@@ -202,12 +217,14 @@ const CLASSES: Array<[string, Shape]> = [
   ['injected values that are PEM keys, among whole key blocks; separated', { ...base, keyBlocks: true, pemValues: true, sep: true }],
   ['injected values that are PEM keys, with loose BEGIN and END lines and blocks cut short; joined directly', { ...base, keyBlocks: true, looseKeyLines: true, pemValues: true }],
   ['injected values that are PEM keys, with loose BEGIN and END lines and blocks cut short; separated', { ...base, keyBlocks: true, looseKeyLines: true, pemValues: true, sep: true }],
+  ['values with brackets and parts of markers, and values that overlap in the text; joined directly', { ...base, brackets: true }],
+  ['values with brackets and parts of markers, and values that overlap in the text; separated, with key blocks', { ...base, brackets: true, keyBlocks: true, looseKeyLines: true, sep: true }],
 ];
 
 describe('stream redactor, randomized: what is written is what one-piece redaction gives', () => {
   it.each(CLASSES)('%s', (_name, shape) => {
     const rnd = mulberry32(SEED);
-    const pool = [...VALUES, ...(shape.awkward ? AWKWARD_VALUES : []), ...(shape.pemValues ? PEM_VALUES : [])];
+    const pool = [...VALUES, ...(shape.awkward ? AWKWARD_VALUES : []), ...(shape.pemValues ? PEM_VALUES : []), ...(shape.brackets ? BRACKET_VALUES : [])];
     let differ = 0;
     let leaks = 0;
     const examples: string[] = [];
@@ -235,6 +252,54 @@ describe('stream redactor, one row per input class that was found to differ', ()
     return { out: stream(chunks, patterns, values), expected: redact(chunks.join(''), patterns).output };
   };
   const AWS = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
+
+  it('two values that overlap in the text are replaced together, at every cut, and nothing of either is left', () => {
+    const long = 'abcdefghijklmnopqrstuvwxyz';
+    const short = 'uvwxyz0123456789';
+    const text = `before ${long}0123456789 after\n`;
+    const whole = redact(text, buildValuePatterns([long, short])).output;
+    expect(whole).toBe('before [REDACTED:injected-value] after\n');
+    for (let cut = 1; cut < text.length; cut++) {
+      const { out, expected } = run([text.slice(0, cut), text.slice(cut)], [long, short]);
+      expect(out, `cut at ${cut}`).toBe(expected);
+      expect(out).not.toContain('0123456789');
+    }
+  });
+
+  it('three values in a chain of overlaps, the middle one bridging the other two', () => {
+    const values = ['first-value-AAAA', 'AAAA-bridge-BBBB', 'BBBB-last-value'];
+    const text = 'x first-value-AAAA-bridge-BBBB-last-value y\n';
+    expect(redact(text, buildValuePatterns(values)).output).toBe('x [REDACTED:injected-value] y\n');
+    for (let cut = 1; cut < text.length; cut++) {
+      const { out, expected } = run([text.slice(0, cut), text.slice(cut)], values);
+      expect(out, `cut at ${cut}`).toBe(expected);
+    }
+  });
+
+  it('two values side by side, not overlapping, keep a marker each', () => {
+    const values = ['left-value-0001', 'right-value-0002'];
+    expect(redact('left-value-0001right-value-0002', buildValuePatterns(values)).output).toBe('[REDACTED:injected-value][REDACTED:injected-value]');
+  });
+
+  it.each([
+    [']tail-after-a-marker', 'secret-value-one'],
+    ['head-before-a-marker[', 'secret-value-one'],
+    ['injected-value', 'secret-value-one'],
+    ['[REDACTED', 'secret-value-one'],
+    [':injected-value]abc', 'secret-value-one'],
+  ])('a value (%j) that could be read across the marker of another is looked for in the text as it is, at every cut', (bracketed, other) => {
+    const values = [bracketed, other];
+    // The second value sits where its marker, once written, would complete the first.
+    const text = `a ${other}tail-after-a-marker b head-before-a-marker${other} c ${other}abc d\n`;
+    const whole = redact(text, buildValuePatterns(values)).output;
+    // No marker is taken apart: each one in the output is whole.
+    expect(whole.replace(/\[REDACTED:injected-value\]/g, '')).not.toMatch(/REDACTED|injected-value/);
+    expect(whole).not.toContain(other);
+    for (let cut = 1; cut < text.length; cut++) {
+      const { out, expected } = run([text.slice(0, cut), text.slice(cut)], values);
+      expect(out, `cut at ${cut}`).toBe(expected);
+    }
+  });
 
   it('a cut inside an escape sequence, before text that would then read as the value', () => {
     const filler = 'x '.repeat(2500);

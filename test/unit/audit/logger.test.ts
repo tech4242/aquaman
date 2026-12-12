@@ -348,7 +348,8 @@ describe('AuditLogger', () => {
         expect(pruneLogger.ownChains().length).toBeGreaterThan(files.length);
 
         // What is kept is the end of what was written, with nothing left out in between.
-        const kept = (await pruneLogger.getEntries()).map((e) => e.id);
+        // The entries in which the logger wrote down what it deleted are its own, not ones written here.
+        const kept = (await pruneLogger.getEntries()).filter((e) => e.sessionId !== 'system').map((e) => e.id);
         expect(kept.length).toBeGreaterThan(0);
         expect(kept).toEqual(written.slice(-kept.length));
         const result = await pruneLogger.verifyChain();

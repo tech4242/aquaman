@@ -364,9 +364,24 @@ program
       const longestValue = injectedValues.reduce((n, v) => Math.max(n, v.length), 0);
       const pipeRedacted = (src: NodeJS.ReadableStream, dst: NodeJS.WritableStream) => {
         const redactor = createStreamRedactor(patterns, longestValue, injectedValues);
+        // The reader went away (`exec ... | head -1`). That is not an error of
+        // this process: the command's own pipe is closed, so it ends the way it
+        // would without the wrapper, and its status is passed on.
+        let readerGone = false;
+        dst.on('error', () => {
+          if (readerGone) return;
+          readerGone = true;
+          // The command's output reaches this process over a socket pair, and
+          // one closed with output unread answers the next write with a reset
+          // and no signal on Linux: a shell prints an error of its own and
+          // goes on. The signal a closed pipe would have sent is sent first.
+          try { child.kill('SIGPIPE'); } catch { /* already gone */ }
+          (src as NodeJS.ReadableStream & { destroy?: () => void }).destroy?.();
+        });
         src.setEncoding('utf-8');
         src.on('data', (chunk: string) => {
           const out = redactor.push(chunk);
+          if (readerGone) return;
           // A reader slower than the command: the command waits, so nothing
           // piles up here and nothing is lost when this process exits.
           if (out && !dst.write(out)) {
@@ -376,7 +391,7 @@ program
         });
         src.on('end', () => {
           const out = redactor.end();
-          if (out) dst.write(out);
+          if (out && !readerGone) dst.write(out);
         });
       };
       if (child.stdout) pipeRedacted(child.stdout, process.stdout);
@@ -411,10 +426,17 @@ program
       const status = statusOf(code, signal);
       // What was written is on its way to the reader, not yet with it: exit once both streams took it.
       let open = 2;
-      const done = () => { if (--open === 0) process.exit(status); };
       for (const stream of [process.stdout, process.stderr]) {
+        // A stream whose reader is gone reports that more than once; it counts once.
+        let counted = false;
+        const done = () => {
+          if (counted) return;
+          counted = true;
+          if (--open === 0) process.exit(status);
+        };
         stream.on('error', done);
-        stream.write('', done);
+        if (stream.destroyed || stream.writableEnded) done();
+        else stream.write('', done);
       }
     });
     child.on('error', (err) => {

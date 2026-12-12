@@ -171,7 +171,8 @@ describe('audit anchor on a locked vault', () => {
     // The next one finds the record beginning after them, and only then they go.
     await pass();
     expect(chainFilesOf(dir).map((file) => path.basename(file, '.jsonl'))).toEqual([chain()]);
-    expect(await stored()).toMatchObject({ chains: { [chain()]: { seq: 1 } }, from: chain() });
+    // The chain's second entry says what was deleted, and the anchor holds it.
+    expect(await stored()).toMatchObject({ chains: { [chain()]: { seq: 2 } }, from: chain() });
     expect(failures()).toEqual([]);
     await w.stop();
   });
