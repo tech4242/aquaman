@@ -32,8 +32,15 @@ describe('runTool', () => {
   });
 
   it('gives the tool the listed environment and nothing else', async () => {
-    const result = await runTool('/usr/bin/env', [], { env: { PATH: '/usr/bin:/bin', ONLY: 'this' } });
-    expect(result.stdout.split('\n').filter(Boolean).sort()).toEqual(['ONLY=this', 'PATH=/usr/bin:/bin']);
+    process.env['AQ_RUNNER_NOT_LISTED'] = 'from the parent';
+    try {
+      const result = await runTool('/usr/bin/env', [], { env: { PATH: '/usr/bin:/bin', ONLY: 'this' } });
+      // Node adds NODE_V8_COVERAGE to every child by itself while the coverage of child processes is collected.
+      const given = result.stdout.split('\n').filter((line) => line !== '' && !line.startsWith('NODE_V8_COVERAGE=')).sort();
+      expect(given).toEqual(['ONLY=this', 'PATH=/usr/bin:/bin']);
+    } finally {
+      delete process.env['AQ_RUNNER_NOT_LISTED'];
+    }
   });
 
   it('a tool that cannot be started is an error in the result, not a thrown one', async () => {
