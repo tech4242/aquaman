@@ -46,6 +46,9 @@ export async function writeTemplateAndRun<T>(template: string, fn: (path: string
   }
 }
 
+/** `op` could not be started or its answer could not be read: that says nothing about what the vault holds. */
+class OpDidNotRun extends Error {}
+
 export class OnePasswordStore implements CredentialStore {
   private vault: string;
   private account?: string;
@@ -87,7 +90,7 @@ export class OnePasswordStore implements CredentialStore {
   private async runOp(args: string[], input?: string): Promise<string> {
     const accountArgs = this.account ? ['--account', this.account] : [];
     const result = await this.tools.run(() => runTool(this.opPath!, [...args, ...accountArgs], { env: vaultCliEnv('op'), input }));
-    if (result.error) throw new Error(`Failed to run op command: ${result.error}`);
+    if (result.error) throw new OpDidNotRun(`Failed to run op command: ${result.error}`);
     if (result.status !== 0) {
       throw new Error(`op command failed: ${result.stderr || result.stdout || 'Unknown error'}`);
     }
@@ -122,7 +125,7 @@ export class OnePasswordStore implements CredentialStore {
       await this.runOp(['vault', 'get', this.vault]);
     } catch (err) {
       // A tool that was busy or did not answer says nothing about the vault: no second one is made on that.
-      if (isVaultToolError(err)) throw err;
+      if (isVaultToolError(err) || err instanceof OpDidNotRun) throw err;
       // Vault doesn't exist, create it
       try {
         await this.runOp(['vault', 'create', this.vault]);

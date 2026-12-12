@@ -459,7 +459,7 @@ const PRUNED_OTHER = '(other)';
  * names is bounded: a caller that makes up service names fills its own list
  * and no one else's.
  */
-function summariseChains(logDir: string, ids: string[]): PrunedSummary {
+function summariseChains(logDir: string, ids: string[], known: ReadonlyMap<string, number> = new Map()): { summary: PrunedSummary; news: boolean } {
   const byCaller = new Map<string, Map<string, PrunedUse>>();
   let entries = 0;
   const use = (callerName: string, serviceName: string): PrunedUse => {
@@ -485,19 +485,32 @@ function summariseChains(logDir: string, ids: string[]): PrunedSummary {
       return { id, chain: null };
     }
   });
-  // A chain that an entry in another of these chains already says was deleted
-  // (its file outlived that deletion) is in that entry's counts, and is not counted again.
-  const counted = new Set<string>();
+  // An entry of this kind says how far it counted each chain it names. A
+  // chain whose file outlived such an entry is counted from there on, never
+  // from its beginning again and never left out: what was added to it since
+  // (also an entry of this kind, carrying others) is still read.
+  const reached = new Map(known);
+  const seqOf = (value: unknown): number => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0);
   for (const { chain } of read) {
     for (const { entry } of chain?.lines ?? []) {
       const earlier = entry?.type === 'credential_access' ? (entry.data as CredentialAccess).pruned : undefined;
-      for (const id of Array.isArray(earlier?.chains) ? earlier.chains : []) if (typeof id === 'string') counted.add(id);
+      if (!earlier?.upTo || typeof earlier.upTo !== 'object') continue;
+      for (const [id, seq] of Object.entries(earlier.upTo)) reached.set(id, Math.max(seqOf(seq), reached.get(id) ?? 0));
     }
   }
+  const upTo: Record<string, number> = {};
+  let news = false;
   for (const { id, chain } of read) {
-    if (counted.has(id)) continue;
+    const from = reached.get(id) ?? 0;
+    // A chain nothing has counted yet is written down even when nothing in it could be read.
+    if (!reached.has(id)) news = true;
+    let last = from;
     for (const { entry } of chain?.lines ?? []) {
       if (!entry) continue;
+      const seq = seqOf(entry.seq);
+      if (seq <= from) continue;
+      last = Math.max(last, seq);
+      news = true;
       const data = entry.data as CredentialAccess;
       if (entry.type !== 'credential_access') {
         entries++;
@@ -523,8 +536,9 @@ function summariseChains(logDir: string, ids: string[]): PrunedSummary {
       if (data.phase !== 'intent' && data.success === true) counted.ok++;
       span(counted, when, when);
     }
+    if (chain) upTo[id] = last;
   }
-  return { chains: ids, entries, uses: [...byCaller.values()].flatMap((services) => [...services.values()]) };
+  return { summary: { chains: ids, entries, uses: [...byCaller.values()].flatMap((services) => [...services.values()]), upTo }, news };
 }
 
 /** Every chain in the audit directory, oldest first, read whole. */
@@ -958,8 +972,24 @@ export class AuditLogger {
   }
 
   private pruning = false;
-  /** Chains this process wrote down as deleted whose files are still there. */
-  private readonly noted = new Set<string>();
+  /** Chains this process wrote down whose files are still there: how far, in which of its chains, and whether that entry was flushed. */
+  private readonly noted = new Map<string, { seq: number; holder: string; flushed: boolean }>();
+
+  /** Whether the chain file that holds an entry of this process is still the one on disk. */
+  private holds(holder: string): boolean {
+    if (holder === this.chainId && this.fd !== null) return !this.fileGone();
+    return this.started.includes(holder) && plainFile(path.join(this.logDir, CHAINS_DIR, `${holder}.jsonl`));
+  }
+
+  /** Flush a chain file of this process; throws when it cannot be. */
+  private flushHolder(holder: string): void {
+    if (holder === this.chainId && this.fd !== null) {
+      this.flush(this.fd);
+      return;
+    }
+    const fd = fs.openSync(path.join(this.logDir, CHAINS_DIR, `${holder}.jsonl`), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try { this.flush(fd); } finally { fs.closeSync(fd); }
+  }
   private readonly unremoved = new Set<string>();
   /** The open file has reached its size: the next entry begins another chain. */
   private full = false;
@@ -983,11 +1013,25 @@ export class AuditLogger {
     }
     if (going.length === 0 || this.pruning) return;
 
-    // A chain this process wrote down before and could not delete then is not written down again.
-    const fresh = going.map((chain) => chain.id).filter((id) => !this.noted.has(id));
-    if (fresh.length > 0) {
-      const summary = summariseChains(this.logDir, fresh);
+    // What this process wrote down before of a chain whose file is still
+    // there holds only while the entry itself is: in a chain file that is
+    // still on disk, and flushed.
+    for (const [id, note] of this.noted) {
+      if (!going.some((chain) => chain.id === id) || !this.holds(note.holder)) this.noted.delete(id);
+    }
+    for (const note of this.noted.values()) {
+      if (note.flushed) continue;
+      this.flushHolder(note.holder);
+      for (const other of this.noted.values()) if (other.holder === note.holder) other.flushed = true;
+    }
+
+    const known = new Map([...this.noted].map(([id, note]) => [id, note.seq] as const));
+    const { summary, news } = summariseChains(this.logDir, going.map((chain) => chain.id), known);
+    if (news) {
       const before = { chain: this.chainId, seq: this.lastSeq };
+      const note = (flushed: boolean): void => {
+        for (const [id, seq] of Object.entries(summary.upTo ?? {})) this.noted.set(id, { seq, holder: this.chainId!, flushed });
+      };
       this.pruning = true;
       try {
         this.appendEntry('credential_access', 'system', 'system', {
@@ -998,13 +1042,14 @@ export class AuditLogger {
           pruned: summary,
         }, true);
       } catch (err) {
-        // The line can be in the file although it could not be flushed: then it stands, and is not written twice.
-        if (this.chainId !== before.chain || this.lastSeq !== before.seq) for (const id of fresh) this.noted.add(id);
+        // The line can be in the file although it could not be flushed: it
+        // stands, and nothing is deleted on it until it has been flushed.
+        if (this.chainId !== before.chain || this.lastSeq !== before.seq) note(false);
         throw err;
       } finally {
         this.pruning = false;
       }
-      for (const id of fresh) this.noted.add(id);
+      note(true);
     }
 
     let removed = false;

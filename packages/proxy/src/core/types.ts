@@ -105,6 +105,8 @@ export interface PrunedSummary {
   /** Entries in them, of every kind. */
   entries: number;
   uses: PrunedUse[];
+  /** How far each of the chains was counted: the sequence of its last entry that is in these counts. */
+  upTo?: Record<string, number>;
 }
 
 export interface ServiceConfig {
