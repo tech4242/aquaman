@@ -180,7 +180,7 @@ SecretRef is OpenClaw's canonical credential surface (#82326); auth-profiles.jso
 - Capability consent gates third-party install/enable: `--accept-capabilities`, plus `--force` for npm/local specs (`clawhub:` specs need only the consent flag). Setup uses the `clawhub:` source, lets OpenClaw prompt interactively, and passes the flag only with `--non-interactive`.
 - `plugins.installs` in openclaw.json is rejected on 9.x; install records moved to `state/openclaw.sqlite`.
 - `plugins.allow` governs OpenClaw's own plugins too, so a list containing only `aquaman-plugin` blocks the stock `anthropic`/`openai` providers ("Unknown model"). Setup only appends to an existing list and never creates one; doctor flags lists that exclude the configured providers.
-- CI lanes: 2026.10.33 (the `extended-stable` dist-tag) and 2026.11.5 (`latest`). OpenClaw supports one extended-stable line at a time, so 2026.7.33 and 2026.9.37 are retired. CI still installs `@openclaw/ai` alongside when a shrinkwrap omits it (openclaw#151657, seen on 2026.7.33). Both lines declare Node ≥ 24.16.
+- CI lanes: 2026.10.35 (the `extended-stable` dist-tag) and 2026.12.10 (`latest`). OpenClaw supports one extended-stable line at a time, so 2026.7.33 and 2026.9.37 are retired. CI still installs `@openclaw/ai` alongside when a shrinkwrap omits it (openclaw#151657, seen on 2026.7.33). Both lines declare Node ≥ 24.16.
 - 2026.6.10 is still 73% of OpenClaw's npm downloads (2026-11-14) and is not a CI lane; the plugin e2e suite passed against it (35/35) when run by hand for v0.17.1.
 
 ## Coding agents (aquaman-coder)
@@ -229,7 +229,7 @@ A finished line is written at once unless it ends like the start of an injected 
 - 2.1.300 validates `updatedInput` like native input (unknown keys dropped, rejected input denies the call). The hook spreads `tool_input` and replaces `command`, which passes.
 - `onFailure: "block"` (2.1.295+) makes a hook that cannot start, times out or prints invalid JSON block the call; unset, the call goes ahead. `coder setup claude-code --fail-closed` sets it on the PreToolUse handler only (PostToolUse runs after the tool, so blocking there withholds nothing). Opt-in, because with it an uninstalled `aquaman` blocks every tool call, and a hook that fails open runs the command without credentials rather than leaking any. The hook's own errors already exit 2.
 - Monitor-tool commands (2.1.314+): with our `*` matcher the hook receives the Monitor call's own input (`tool_name: "Monitor"`), which the handler ignores, so they run unwrapped and without credentials.
-- `scripts/e2e-claude-code.sh` drives the real CLI with a real model and passed on 2.1.345 (2026-12-11): the value injected, the output redacted, the exit status kept, a `deny` and an `ask` rule on the original command, `onFailure: block`.
+- `scripts/e2e-claude-code.sh` drives the real CLI with a real model and passed on 2.1.346 (2026-12-12): the value injected, the output redacted, the exit status kept, a `deny` and an `ask` rule on the original command, `onFailure: block`.
 - Verify against the live docs when extending, not from memory.
 
 ### Codex hook contract (verified live 2026-11-27 at 0.172.0, with a stand-in API as the model)
@@ -244,6 +244,7 @@ A finished line is written at once unless it ends like the start of an injected 
   - `codexSandboxStatus()` (`adapters/codex/setup.ts`) reads `config.toml` with `smol-toml` and `coder doctor` reports it: anything it cannot read, parse or recognise fails rather than passing. It sees the file only, not `-c`, `-p` or `--permission-profile`.
   - 0.172.0 (2026-11-27), through `codex exec` with the hook: the same as 0.169.0 for a permissions profile, and legacy `sandbox_mode = "workspace-write"` with `network_access = true` and `danger-full-access` both reached the socket.
   - Hook trust and the loop from tool call to redacted tool result were run on 0.172.0 with a stand-in API returning the tool call, not with a real model.
+  - 0.177.3 (2026-12-12), through `codex exec` with the hook and a stand-in API: the same as 0.172.0. The hook is told `tool_name: "Bash"` for `exec_command`, the rewrite is applied, the tool result sent back to the model holds the marker and the command's exit status, stdout that is not JSON and an unknown key in `hookSpecificOutput` both ran the original command, and without `--dangerously-bypass-hook-trust` the hook is skipped without a message. Sandbox: default blocked the socket, a profile with `network.enabled = true` (with or without `unix_sockets`) reached it, `unix_sockets` alone did not, legacy `workspace-write` with `network_access = true` and `danger-full-access` reached it. `--strict-config` accepted all of these keys. Not run: the interactive trust review, PostToolUse rewrite fields.
 
 ### Claude Code sandbox
 
