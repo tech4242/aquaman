@@ -33,8 +33,11 @@ import type {
   AuditEntry,
   ToolCall,
   ToolResult,
-  CredentialAccess
+  CredentialAccess,
+  PrunedSummary,
+  PrunedUse
 } from '../types.js';
+import { RESERVED_SERVICE } from '../credentials/reserved.js';
 
 const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
 
@@ -444,6 +447,75 @@ function readLegacy(logDir: string): ChainData | null {
   };
 }
 
+/** How many callers, and how many services of one caller, are counted by name; the rest are counted together. */
+const PRUNED_CALLERS_MAX = 16;
+const PRUNED_SERVICES_MAX = 64;
+const PRUNED_OTHER = '(other)';
+
+/**
+ * What the given chains hold, counted per caller and service. An entry of
+ * this kind found in them is added in, so that what an earlier deletion
+ * wrote down is not lost with the chain it was written into. The number of
+ * names is bounded: a caller that makes up service names fills its own list
+ * and no one else's.
+ */
+function summariseChains(logDir: string, ids: string[]): PrunedSummary {
+  const byCaller = new Map<string, Map<string, PrunedUse>>();
+  let entries = 0;
+  const use = (callerName: string, serviceName: string): PrunedUse => {
+    const caller = byCaller.has(callerName) || byCaller.size < PRUNED_CALLERS_MAX ? callerName : PRUNED_OTHER;
+    let services = byCaller.get(caller);
+    if (!services) byCaller.set(caller, services = new Map());
+    const service = services.has(serviceName) || services.size < PRUNED_SERVICES_MAX ? serviceName : PRUNED_OTHER;
+    let counted = services.get(service);
+    if (!counted) services.set(service, counted = { caller, service, requests: 0, ok: 0, first: '', last: '' });
+    return counted;
+  };
+  const span = (counted: PrunedUse, first: string, last: string): void => {
+    if (first !== '' && (counted.first === '' || first < counted.first)) counted.first = first;
+    if (last > counted.last) counted.last = last;
+  };
+  const text = (value: unknown, fallback: string): string => (typeof value === 'string' && value !== '' ? value.slice(0, 128) : fallback);
+  const count = (value: unknown): number => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0);
+
+  for (const id of ids) {
+    let chain: ChainData | null;
+    try {
+      chain = id === LEGACY_CHAIN ? readLegacy(logDir) : readChain(id, path.join(logDir, CHAINS_DIR, `${id}.jsonl`));
+    } catch {
+      chain = null;
+    }
+    for (const { entry } of chain?.lines ?? []) {
+      if (!entry) continue;
+      const data = entry.data as CredentialAccess;
+      if (entry.type !== 'credential_access') {
+        entries++;
+        continue;
+      }
+      if (!data.pruned) entries++;
+      if (data.pruned) {
+        // What an earlier deletion wrote down: carried on, its own entries counted with the rest.
+        entries += count(data.pruned.entries);
+        for (const earlier of Array.isArray(data.pruned.uses) ? data.pruned.uses : []) {
+          const counted = use(text(earlier?.caller, '-'), text(earlier?.service, '-'));
+          counted.requests += count(earlier?.requests);
+          counted.ok += count(earlier?.ok);
+          span(counted, text(earlier?.first, ''), text(earlier?.last, ''));
+        }
+        continue;
+      }
+      const at = new Date(entry.timestamp as unknown as string);
+      const when = Number.isNaN(at.getTime()) ? '' : at.toISOString();
+      const counted = use(text(data.caller, '-'), text(data.service, '-'));
+      // A forwarded request has two entries: the first says it was sent, the second how it ended.
+      if (data.phase !== 'outcome') counted.requests++;
+      if (data.phase !== 'intent' && data.success === true) counted.ok++;
+      span(counted, when, when);
+    }
+  }
+  return { chains: ids, entries, uses: [...byCaller.values()].flatMap((services) => [...services.values()]) };
+}
+
 /** Every chain in the audit directory, oldest first, read whole. */
 function readChains(logDir: string): ChainData[] {
   const legacy = readLegacy(logDir);
@@ -617,6 +689,17 @@ export class AuditLogger {
     data: AuditEntry['data'],
     durable = false
   ): Promise<AuditEntry> {
+    return this.appendEntry(type, sessionId, agentId, data, durable);
+  }
+
+  /** One entry, written before this returns. */
+  private appendEntry(
+    type: AuditEntry['type'],
+    sessionId: string,
+    agentId: string,
+    data: AuditEntry['data'],
+    durable = false
+  ): AuditEntry {
     if (this.readOnly) {
       throw new Error('This audit log was opened for reading only; nothing is written through this logger');
     }
@@ -626,6 +709,10 @@ export class AuditLogger {
       console.error(`aquaman: the audit file of this process (chain ${this.chainId}) is no longer in the audit directory; it goes on in a new chain. Run: aquaman audit verify`);
       this.closeFile();
     }
+    // A full file ends its chain at the next entry. What a deletion writes
+    // down is the one entry that still goes into it: the chain that deleted
+    // says so itself, and saying so begins no chain.
+    if (this.fd !== null && this.full && !this.pruning) this.closeFile();
     let start: AuditEntry['chain'] | undefined;
     const before = { chainId: this.chainId, lastSeq: this.lastSeq, lastHash: this.lastHash, size: this.size };
     if (this.fd === null) start = this.startChain();
@@ -689,7 +776,11 @@ export class AuditLogger {
       this.entryListener?.();
     } catch { /* a listener's trouble is not the write's */ }
 
-    if (this.maxLogSizeBytes > 0 && this.size >= this.maxLogSizeBytes) this.closeFile();
+    if (this.fd === fd && this.maxLogSizeBytes > 0 && this.size >= this.maxLogSizeBytes && !this.full) {
+      this.full = true;
+      // What an anchor or a seal says of this chain's end should be on the disk.
+      try { fs.fsyncSync(fd); } catch { /* the file may be gone */ }
+    }
     if (start) this.retain();
     return entry;
   }
@@ -714,6 +805,7 @@ export class AuditLogger {
     try { fs.fsyncSync(this.fd); } catch { /* the file may be gone */ }
     try { fs.closeSync(this.fd); } catch { /* already closed */ }
     this.fd = null;
+    this.full = false;
   }
 
   private flushDirectory(): void {
@@ -842,6 +934,8 @@ export class AuditLogger {
   }
 
   private retain(): void {
+    // A chain begun by the entry that says what is being deleted asks for nothing more to be deleted.
+    if (this.pruning) return;
     try {
       const chains = this.pruneCandidates();
       if (chains.length === 0) return;
@@ -852,15 +946,47 @@ export class AuditLogger {
     } catch { /* keeping too much is not a failed write */ }
   }
 
-  /** Delete these chains, each only if it is older than the one this logger writes. */
+  private pruning = false;
+  /** The open file has reached its size: the next entry begins another chain. */
+  private full = false;
+
+  /**
+   * Delete these chains, each only if it is older than the one this logger
+   * writes. What goes with them is written down first, in one entry of this
+   * logger's own chain: per caller and service, how many requests, how many
+   * ended well, and when the first and the last were. If that entry cannot
+   * be written nothing is deleted.
+   */
   removeChains(ids: string[]): void {
     if (this.readOnly) throw new Error('This audit log was opened for reading only; nothing is deleted through this logger');
-    let removed = false;
+    const going: Array<{ id: string; files: string[] }> = [];
     for (const id of ids) {
       if (this.chainId === null || !chainOlder(id, this.chainId)) continue;
       const files = id === LEGACY_CHAIN
         ? [...legacyFiles(this.logDir), ...['current.wal', 'write.lock', 'write.waiting'].map((name) => path.join(this.logDir, name)).filter(plainFile)]
         : chainTime(id) !== null ? [path.join(this.logDir, CHAINS_DIR, `${id}.jsonl`)].filter(plainFile) : [];
+      if (files.length > 0) going.push({ id, files });
+    }
+    if (going.length === 0 || this.pruning) return;
+
+    const summary = summariseChains(this.logDir, going.map((chain) => chain.id));
+    if (summary.entries > 0) {
+      this.pruning = true;
+      try {
+        this.appendEntry('credential_access', 'system', 'system', {
+          service: RESERVED_SERVICE,
+          operation: 'rotate',
+          success: true,
+          note: `${summary.entries} entries of ${summary.chains.length} chain(s) deleted to keep the log within its size`,
+          pruned: summary,
+        }, true);
+      } finally {
+        this.pruning = false;
+      }
+    }
+
+    let removed = false;
+    for (const { files } of going) {
       for (const file of files) {
         try {
           fs.unlinkSync(file);
