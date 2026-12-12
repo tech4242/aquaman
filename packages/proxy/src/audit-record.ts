@@ -14,7 +14,7 @@ export function auditOperation(method: string): 'read' | 'rotate' | 'use' {
   return 'use';
 }
 
-const INTERNAL_METHODS = new Set(['BROKER', 'BROKER_ROUTE', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'SERVICE_APPROVAL', 'VAULT_UNLOCK', 'VAULT_LOCK', 'CACHE_DROP', 'REFUSED']);
+const INTERNAL_METHODS = new Set(['BROKER', 'BROKER_ROUTE', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'SERVICE_APPROVAL', 'VAULT_UNLOCK', 'VAULT_LOCK', 'CACHE_DROP', 'REFUSED', 'CALLER_BUSY']);
 const AUDIT_PATH_MAX = 512;
 /** An error text can repeat the path and what an upstream answered; neither may set the size of an entry. */
 const AUDIT_ERROR_MAX = 1024;

@@ -61,6 +61,9 @@ import { type Caller, type Endpoint, CACHE_DROP_PATH, callerLabel, endpointFor, 
  * one command, not a missing credential and not a broken backend. 503
  * because it passes; the code and the fix are the same on every endpoint.
  */
+/** How many requests one token holder may have under way at once, unless the config says otherwise. */
+export const IN_FLIGHT_MAX = 64;
+
 /**
  * The vault could not be asked: it is locked, too many reads are waiting for
  * its tool, or the tool did not finish and was stopped. Each is answered 503
@@ -190,7 +193,7 @@ export interface CredentialProxyOptions {
    * that listener to present `token` — as `x-api-key`, `Authorization: Bearer`,
    * or `x-aquaman-token`. Requests on the UDS are unaffected (file-perm gated).
    */
-  loopback?: { port: number; token: string; host?: string };
+  loopback?: { port: number; token: string; host?: string; /** Requests one token holder may have under way at once (`IN_FLIGHT_MAX` when unset). */ maxRequestsInFlight?: number };
   /**
    * Credential broker (`POST /broker/resolve`) scope. When omitted the broker
    * is OFF: the endpoint refuses every request without touching the vault.
@@ -677,8 +680,48 @@ export class CredentialProxy {
       res.end(JSON.stringify({ error: 'This caller may not use this endpoint', code: 'caller_not_allowed' }));
       return;
     }
+    // A token holder has a bounded number of requests under way at once, so
+    // one of them cannot keep the proxy's connections, held bodies and vault
+    // queue to itself. The operator's socket is not counted: it is the person,
+    // and the commands that set things right arrive there.
+    if (caller.kind !== 'operator' && caller.kind !== 'anonymous') {
+      const name = callerLabel(caller);
+      const max = this.options.loopback?.maxRequestsInFlight ?? IN_FLIGHT_MAX;
+      const under = this.inFlight.get(name) ?? 0;
+      if (under >= max) {
+        this.emitRequest({
+          id: requestId, service: 'aquaman-proxy', method: 'CALLER_BUSY', path: '/', caller: name,
+          timestamp: new Date(), authenticated: true, statusCode: 429,
+          error: `caller_busy: ${max} requests of this caller are already under way`,
+        });
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Retry-After', '1');
+        res.statusCode = 429;
+        res.end(JSON.stringify({
+          error: `${max} requests with this token are already under way`,
+          fix: 'Wait for one to finish and send the request again. The limit is loopback.maxRequestsInFlight in config.yaml',
+          code: 'caller_busy',
+        }));
+        return;
+      }
+      this.inFlight.set(name, under + 1);
+      // Under way until the answer is finished or the connection is gone, not until the handler returns: a response may still be streaming.
+      let counted = true;
+      const done = (): void => {
+        if (!counted) return;
+        counted = false;
+        const left = (this.inFlight.get(name) ?? 1) - 1;
+        if (left > 0) this.inFlight.set(name, left);
+        else this.inFlight.delete(name);
+      };
+      res.once('close', done);
+      res.once('finish', done);
+    }
     await this.callers.run(caller, () => this.handleFor(req, res, caller, endpoint, requestId, url));
   }
+
+  /** Requests under way, by caller. */
+  private readonly inFlight = new Map<string, number>();
 
   private async handleFor(req: IncomingMessage, res: ServerResponse, caller: Caller, endpoint: Endpoint, requestId: string, url: string): Promise<void> {
     const operator = isOperator(caller);

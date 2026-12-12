@@ -203,7 +203,7 @@ function reportVaultState(store: { vaultState?(): string }): void {
  */
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
-function loadLoopbackOptions(config: WrapperConfig): { port: number; token: string; host?: string } | undefined {
+function loadLoopbackOptions(config: WrapperConfig): { port: number; token: string; host?: string; maxRequestsInFlight?: number } | undefined {
   const lb = config.loopback;
   if (!lb?.enabled) return undefined;
   if (!lb.token) {
@@ -217,7 +217,7 @@ function loadLoopbackOptions(config: WrapperConfig): { port: number; token: stri
     console.error('Fix: set loopback.host to 127.0.0.1 in config.yaml.');
     return undefined;
   }
-  return { port: lb.port || DEFAULT_LOOPBACK_PORT, token: lb.token, host };
+  return { port: lb.port || DEFAULT_LOOPBACK_PORT, token: lb.token, host, ...(lb.maxRequestsInFlight ? { maxRequestsInFlight: lb.maxRequestsInFlight } : {}) };
 }
 
 /**

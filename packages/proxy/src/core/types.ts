@@ -175,6 +175,8 @@ export interface LoopbackConfig {
   token?: string;
   /** Bind address — always loopback. Defaults to 127.0.0.1; never bind 0.0.0.0. */
   host?: string;
+  /** How many requests one token holder may have under way at once. Default 64. */
+  maxRequestsInFlight?: number;
 }
 
 export interface HermesConfig {
