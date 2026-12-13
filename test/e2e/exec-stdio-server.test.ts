@@ -171,4 +171,24 @@ describe('aquaman-coder exec around a stdio server', () => {
     for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 100));
     expect(alive(pid)).toBe(false);
   }, T);
+
+  it('a reader that goes away (exec ... | head -1) ends the command quietly: no stack trace, and the status of a command its pipe was closed on', async () => {
+    child = spawn(process.execPath, [TSX, CLI_PATH, 'exec', '--', '/bin/sh', '-c', 'while :; do echo a line of output; done'], {
+      cwd: proj,
+      env: { ...process.env, HOME: path.join(base, 'h'), AQUAMAN_CONFIG_DIR: cfg, PATH: '/usr/bin:/bin', NO_COLOR: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }) as ChildProcessWithoutNullStreams;
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => child!.on('close', (code, signal) => r({ code, signal })));
+    // Read one chunk, as `head -1` reads one line, and stop reading.
+    await new Promise<void>((r) => child!.stdout.once('data', () => r()));
+    child.stdout.destroy();
+    const end = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 30_000))]);
+    expect(end, 'the wrapper is still running 30 seconds after its reader went away').not.toBeNull();
+    expect(err).not.toMatch(/EPIPE|\n\s+at /);
+    expect(err).toBe('');
+    // The shell was ended by its closed pipe, as it is without the wrapper.
+    expect(end!.code).toBe(141);
+  }, T);
 });

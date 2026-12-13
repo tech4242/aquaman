@@ -57,6 +57,21 @@ describe('a switch that is neither true nor false', () => {
     expect(problem(`policy:\n  github:\n    defaultAction: allow\n    methodInBody: ${value}\n`)).toBeNull();
   });
 
+  it.each([
+    ['zero', '0'],
+    ['a negative number', '-1'],
+    ['a fraction', '1.5'],
+    ['text', '"64"'],
+    ['a word', 'unlimited'],
+    ['a list', '[64]'],
+  ])('a loopback.maxRequestsInFlight that is %s is refused: it would be no limit, or one nothing passes', (_name, value) => {
+    expect(problem(`loopback:\n  enabled: false\n  maxRequestsInFlight: ${value}\n`)).toContain('"loopback.maxRequestsInFlight" is not a whole number of 1 or more');
+  });
+
+  it.each(['1', '64', '500'])('loopback.maxRequestsInFlight: %s is accepted', (value) => {
+    expect(problem(`loopback:\n  enabled: false\n  maxRequestsInFlight: ${value}\n`)).toBeNull();
+  });
+
   it('a driver section that is not a map is refused', () => {
     expect(problem('openshell:\n  driver: on\n')).toContain('"openshell.driver" is not a map of settings');
   });

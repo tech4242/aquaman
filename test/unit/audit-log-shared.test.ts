@@ -285,9 +285,10 @@ describe('one audit directory, several loggers', () => {
       expect(steady.ownChains()).toEqual([first, steady.getPosition().chain!]);
       expect(reported()).toEqual([expect.stringContaining(`chain ${first}) is no longer in the audit directory`)]);
       expect(ids()).toEqual([busy.getPosition().chain!, steady.getPosition().chain!]);
-      expect(read(busy.getPosition().chain!).map((e) => e.sessionId)).toEqual(['busy']);
+      // The busy writer's entry, and its own note of what it deleted.
+      expect(read(busy.getPosition().chain!).map((e) => e.sessionId)).toEqual(['busy', 'system']);
       expect(read(steady.getPosition().chain!).map((e) => e.sessionId)).toEqual(['steady', 'steady']);
-      expect(await verify()).toMatchObject({ valid: true, entries: 3 });
+      expect(await verify()).toMatchObject({ valid: true, entries: 4 });
     });
 
     it('entries of all chains are listed in the order of their times, and entries of one chain keep their order', async () => {

@@ -10,6 +10,41 @@ openclaw plugins install clawhub:aquaman-plugin   # OpenClaw users
 pip install -U aquaman-hermes                     # Hermes users
 ```
 
+## 1.1.0
+
+The daemon keeps answering while a vault's command-line tool runs, a token holder has a bounded number of requests under way, and the audit log writes down what goes with the old entries it deletes. Nothing to do when you update.
+
+### Vault tools no longer hold the daemon up (1Password, Bitwarden, Keeper)
+
+- **Other requests are answered while `op`, `bw` or Keeper Commander runs.** Until now the daemon stood still for as long as the tool took, which with a fingerprint prompt or a slow sign-in could be many seconds: a request for a key that was already cached, a health check and `aquaman status` all waited behind it.
+- **Requests for the same key share one run of the tool.** Ten commands that start together and need the same key cause one prompt, not ten.
+- **One tool process per vault at a time, and a bounded line behind it.** At most 64 reads wait; the next is answered `503` with code `vault_busy` and what to do.
+- **A tool that does not finish is stopped.** After two minutes (`AQUAMAN_VAULT_TOOL_TIMEOUT_MS`) the tool and whatever it started are ended and the request is answered `503` with code `vault_tool_timeout`. A tool that hung used to hang the daemon with it.
+- **Bitwarden: reads of cached keys that arrive together ask `bw` about its session once,** not once each.
+- **1Password: a run of `op` that did not answer is no longer taken to mean the vault is missing,** so no second vault of the same name is created on it.
+- A failure of this kind is never remembered as "no such key". `aquaman-coder exec` stops with the reason, as it does for a locked vault, instead of running the command without its key.
+
+### Callers and the audit log
+
+- **A token holder has at most 64 requests under way at once.** The next one is answered `429` with code `caller_busy`, and the refusal is in the audit log. Each token has its own count, so an app at its limit does not hold up your agent host, and commands on the Unix socket are not counted. Change it with `loopback.maxRequestsInFlight` in `~/.aquaman/config.yaml`.
+- **What goes with deleted audit entries is written down first.** The log is kept within a total size by deleting its oldest files. Before one goes, the daemon now adds an entry that says, per caller and service, how many requests there were, how many ended well, and when the first and the last were. These counts are carried on each time, so they cover everything that was ever deleted. `aquaman audit tail` prints them:
+
+  ```
+  aquaman_internal rotate OK (1 chain(s) deleted to keep the log within its size)
+      pruned: loopback anthropic, 412 requests, 409 ok, 2026-12-01 08:14:02Z to 2026-12-09 17:40:11Z
+  ```
+
+  If that entry cannot be written, nothing is deleted.
+
+### Fixes
+
+- **Redaction: two injected values that overlap in a command's output are replaced together,** with nothing of the second left behind, and a value that contains `[` or `]` is no longer matched across a `[REDACTED]` marker that another value's replacement put there.
+- **`aquaman-coder exec -- <command> | head -1` ends quietly.** When the reader goes away the wrapper stops reading and the command ends on its closed pipe, as it would without the wrapper. It used to print a stack trace.
+
+### Hosts this release was run with
+
+Claude Code 2.1.346 (the real CLI with a real model), Codex 0.177.3 (the real CLI with a stand-in for the model's API), Hermes 1.0.2, and OpenClaw 2026.10.35 and 2026.12.10 in CI.
+
 ## 1.0.0
 
 The daemon now decides once per request who is calling and what that caller may reach, records who asked in the audit entries it writes, hands a credential's value out only for a reference a person approved, and sends credentials for a service you defined yourself only after you approved where they go. These are the last planned changes to what people build on (the CLI and its exit codes, the JSON of `aquaman init --agent`, `config.yaml`, `projects.yaml`, `aquaman://` references, the audit log's format), which is why this release is 1.0.

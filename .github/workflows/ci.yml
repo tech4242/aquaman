@@ -144,7 +144,7 @@ jobs:
         # (npm dist-tag `extended-stable`) and `latest`. 2026.7.33 was retired
         # upstream. Bumps are manual compat events, see .github/dependabot.yml.
         # Both lines declare Node >= 24.16; `node-version: 24` floats past it.
-        openclaw: ['2026.10.33', '2026.11.5']
+        openclaw: ['2026.10.35', '2026.12.10']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

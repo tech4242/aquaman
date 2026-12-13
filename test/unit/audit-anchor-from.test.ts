@@ -245,12 +245,14 @@ describe('audit anchor: where the log begins', () => {
       expect(await stored()).toMatchObject({ chains: { [chainOf(logger)]: headOf(logger) }, from: chainOf(logger) });
       expect(legacyFilesOnDisk()).toEqual(['current.jsonl', 'audit-2026-06-01T00-00-00-000Z.jsonl']);
       expect(await verify()).toMatchObject({ valid: true, chain: { missing: [], entries: 7 }, anchor: { status: 'matches' } });
-      // The next write finds the record saying so, and then the earlier log goes, whole, with nothing more stored.
+      // The next write finds the record saying so, and then the earlier log goes, whole. What went is written
+      // down in the logger's chain, and the anchor moves on to that entry.
       await w.flush();
-      expect(seen).toHaveLength(1);
+      expect(seen).toEqual([['current.jsonl', 'audit-2026-06-01T00-00-00-000Z.jsonl'], []]);
       expect(legacyFilesOnDisk()).toEqual([]);
       expect(await stored()).toMatchObject({ chains: { [chainOf(logger)]: headOf(logger) }, from: chainOf(logger) });
-      expect(await verify()).toMatchObject({ valid: true, chain: { missing: ['legacy'], entries: 1 }, anchor: { status: 'matches' } });
+      // The logger's one entry, and the one that says what was deleted.
+      expect(await verify()).toMatchObject({ valid: true, chain: { missing: ['legacy'], entries: 2 }, anchor: { status: 'matches' } });
       await w.stop();
       expect(reports).toEqual([]);
     });
@@ -287,9 +289,9 @@ describe('audit anchor: where the log begins', () => {
       expect(chainsOnDisk()).toEqual([first, second]);
       expect(await verify()).toMatchObject({ valid: true, chain: { missing: [], entries: 2 }, anchor: { status: 'matches', from: second } });
 
-      // Step two: the next write reads that record and deletes; there is nothing new to store.
+      // Step two: the next write reads that record and deletes; what it stores is the entry that says what went.
       await w.flush();
-      expect(store.sets).toBe(1);
+      expect(store.sets).toBe(2);
       expect(chainsOnDisk()).toEqual([second]);
       expect(await verify()).toMatchObject({ valid: true, chain: { missing: [first] }, anchor: { status: 'matches', from: second } });
 
@@ -302,7 +304,8 @@ describe('audit anchor: where the log begins', () => {
       // A fourth: the write it causes finds the record at the third chain, deletes the second, and moves `from` on.
       await fill(logger, 1);
       await settle();
-      expect(await stored()).toMatchObject({ chains: { [chainOf(logger)]: { seq: 1 } }, from: chainOf(logger) });
+      // The deletion is written down in the fourth chain, as its second entry, and the anchor holds that.
+      expect(await stored()).toMatchObject({ chains: { [chainOf(logger)]: { seq: 2 } }, from: chainOf(logger) });
       expect(chainsOnDisk()).toEqual([third, chainOf(logger)]);
       expect((await verify()).valid).toBe(true);
       // The last write at shutdown deletes what the record already excludes.
@@ -323,7 +326,8 @@ describe('audit anchor: where the log begins', () => {
       expect((await stored())!.from).toBe(second);
       await settle(150);
       expect(chainsOnDisk()).toEqual([second]);
-      expect(store.sets).toBe(1);
+      // One write for where the log begins, one for the entry that says what was deleted.
+      expect(store.sets).toBe(2);
       expect(first < second).toBe(true);
       await w.stop();
       expect(reports).toEqual([]);
@@ -354,9 +358,10 @@ describe('audit anchor: where the log begins', () => {
       // The deletion follows a reading of the record that already begins after the chain.
       reads.length = 0;
       await w.flush();
-      expect(reads).toEqual([[first, chainOf(logger)]]);
+      // The second reading is the look after the anchor moved on to the entry that says what was deleted.
+      expect(reads).toEqual([[first, chainOf(logger)], [chainOf(logger)]]);
       expect(chainsOnDisk()).toEqual([chainOf(logger)]);
-      expect(seen).toHaveLength(1);
+      expect(seen).toHaveLength(2);
       await w.stop();
     });
 
@@ -395,11 +400,12 @@ describe('audit anchor: where the log begins', () => {
       await settle();
       // Its first write found the record beginning at the second chain: the chain before that goes now, the rest at the next write.
       expect(chainsOnDisk()).toEqual([second, chainOf(keeping), chainOf(next)]);
-      expect(await stored()).toMatchObject({ chains: { [chainOf(next)]: { seq: 1 } }, from: chainOf(next) });
+      // The entry after its own says what its first deletion took; the next deletion adds a third.
+      expect(await stored()).toMatchObject({ chains: { [chainOf(next)]: { seq: 2 } }, from: chainOf(next) });
       expect((await verify()).valid).toBe(true);
       await w.flush();
       expect(chainsOnDisk()).toEqual([chainOf(next)]);
-      expect(await stored()).toMatchObject({ chains: { [chainOf(next)]: { seq: 1 } }, from: chainOf(next) });
+      expect(await stored()).toMatchObject({ chains: { [chainOf(next)]: { seq: 3 } }, from: chainOf(next) });
       expect((await verify()).valid).toBe(true);
       await w.stop();
       expect(reports).toEqual([]);
@@ -420,8 +426,9 @@ describe('audit anchor: where the log begins', () => {
 
       // The interval after: the record is written. The one after that: the chain goes.
       await settle(250);
-      expect(set).toHaveBeenCalledTimes(2);
-      expect(await stored()).toMatchObject({ chains: { [chainOf(logger)]: { seq: 1 } }, from: chainOf(logger) });
+      // The failed write, the one that says where the log begins, and the one for the entry that says what was deleted.
+      expect(set).toHaveBeenCalledTimes(3);
+      expect(await stored()).toMatchObject({ chains: { [chainOf(logger)]: { seq: 2 } }, from: chainOf(logger) });
       expect(chainsOnDisk()).toEqual([chainOf(logger)]);
       await w.stop();
     });
@@ -965,7 +972,7 @@ describe('audit anchor: where the log begins', () => {
       const { code, out } = await printed();
       expect(code).toBe(0);
       expect(out).toContain('Audit log integrity verified');
-      expect(out).toContain('  Entries: 1');
+      expect(out).toContain('  Entries: 2');
       expect(out).toContain('  Chains: 1 (1 older chain is not on disk; the anchor says the log begins after them)');
       expect(out).toContain('  Anchor: the anchor matches the log (1 chain anchored)');
     });

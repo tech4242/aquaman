@@ -4,7 +4,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { vaultCliEnv, pinnedPath } from '../vault-cli.js';
+import { vaultCliEnv, pinnedPath, runTool, ToolQueue, isVaultToolError } from '../vault-cli.js';
 import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,17 +34,20 @@ export function isItemNotFoundError(message: string): boolean {
 // Writes `template` to a 0o600 file inside a freshly-made 0o700 tempdir and
 // invokes `fn` with the path. Unlinks the file and rmdir's the directory
 // after `fn` returns or throws, so the JSON template never lingers on disk.
-export function writeTemplateAndRun<T>(template: string, fn: (path: string) => T): T {
+export async function writeTemplateAndRun<T>(template: string, fn: (path: string) => T | Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'aquaman-op-'));
   const file = join(dir, 'template.json');
   writeFileSync(file, template, { mode: 0o600 });
   try {
-    return fn(file);
+    return await fn(file);
   } finally {
     try { unlinkSync(file); } catch { /* best-effort */ }
     try { rmdirSync(dir); } catch { /* best-effort */ }
   }
 }
+
+/** `op` could not be started or its answer could not be read: that says nothing about what the vault holds. */
+class OpDidNotRun extends Error {}
 
 export class OnePasswordStore implements CredentialStore {
   private vault: string;
@@ -69,38 +72,29 @@ export class OnePasswordStore implements CredentialStore {
       throw new Error('1Password CLI (op) not found. Install from: https://1password.com/downloads/command-line/');
     }
 
-    // Check if signed in
+    // Check if signed in. Asked before this process serves anything, so it may wait for the answer.
     try {
-      this.runOp(['account', 'get']);
+      const accountArgs = this.account ? ['--account', this.account] : [];
+      const result = spawnSync(this.opPath, ['account', 'get', ...accountArgs], { encoding: 'utf-8', env: vaultCliEnv('op'), maxBuffer: 10 * 1024 * 1024 });
+      if (result.status !== 0) throw new Error('op account get failed');
     } catch {
       throw new Error('Not signed in to 1Password. Run: op signin');
     }
   }
 
-  private runOp(args: string[], input?: string): string {
+  /** One `op` at a time, and a bound on how many reads wait for it. */
+  private readonly tools = new ToolQueue();
+  /** A write is several `op` runs (look, then create or edit); two writes do not run into each other. */
+  private readonly writes = new ToolQueue();
+
+  private async runOp(args: string[], input?: string): Promise<string> {
     const accountArgs = this.account ? ['--account', this.account] : [];
-    const fullArgs = [...args, ...accountArgs];
-
-    try {
-      const result = spawnSync(this.opPath!, fullArgs, {
-        encoding: 'utf-8',
-        env: vaultCliEnv('op'),
-        input,
-        maxBuffer: 10 * 1024 * 1024
-      });
-
-      if (result.status !== 0) {
-        const error = result.stderr || result.stdout || 'Unknown error';
-        throw new Error(`op command failed: ${error}`);
-      }
-
-      return result.stdout;
-    } catch (error) {
-      if (error instanceof Error && error.message.includes('op command failed')) {
-        throw error;
-      }
-      throw new Error(`Failed to run op command: ${error}`);
+    const result = await this.tools.run(() => runTool(this.opPath!, [...args, ...accountArgs], { env: vaultCliEnv('op'), input }));
+    if (result.error) throw new OpDidNotRun(`Failed to run op command: ${result.error}`);
+    if (result.status !== 0) {
+      throw new Error(`op command failed: ${result.stderr || result.stdout || 'Unknown error'}`);
     }
+    return result.stdout;
   }
 
   private getItemName(service: string, key: string): string {
@@ -126,15 +120,18 @@ export class OnePasswordStore implements CredentialStore {
     return { service, key };
   }
 
-  private ensureVaultExists(): void {
+  private async ensureVaultExists(): Promise<void> {
     try {
-      this.runOp(['vault', 'get', this.vault]);
-    } catch {
+      await this.runOp(['vault', 'get', this.vault]);
+    } catch (err) {
+      // A tool that was busy or did not answer says nothing about the vault: no second one is made on that.
+      if (isVaultToolError(err) || err instanceof OpDidNotRun) throw err;
       // Vault doesn't exist, create it
       try {
-        this.runOp(['vault', 'create', this.vault]);
+        await this.runOp(['vault', 'create', this.vault]);
         console.log(`Created 1Password vault: ${this.vault}`);
       } catch (createError) {
+        if (isVaultToolError(createError)) throw createError;
         throw new Error(`Failed to create vault "${this.vault}": ${createError}`);
       }
     }
@@ -144,7 +141,7 @@ export class OnePasswordStore implements CredentialStore {
     const itemName = this.getItemName(service, key);
 
     try {
-      const result = this.runOp([
+      const result = await this.runOp([
         'item', 'get', itemName,
         '--vault', this.vault,
         '--fields', 'credential',
@@ -164,7 +161,11 @@ export class OnePasswordStore implements CredentialStore {
   }
 
   async set(service: string, key: string, value: string, metadata?: Record<string, string>): Promise<void> {
-    this.ensureVaultExists();
+    return this.writes.run(() => this.setNow(service, key, value, metadata));
+  }
+
+  private async setNow(service: string, key: string, value: string, metadata?: Record<string, string>): Promise<void> {
+    await this.ensureVaultExists();
 
     const itemName = this.getItemName(service, key);
     const tags = [ITEM_PREFIX, service];
@@ -202,13 +203,13 @@ export class OnePasswordStore implements CredentialStore {
           fields
         });
 
-    writeTemplateAndRun(template, (tmplPath) => {
+    await writeTemplateAndRun(template, async (tmplPath) => {
       if (existing !== null) {
-        this.runOp(['item', 'edit', itemName, '--vault', this.vault, '--template', tmplPath]);
+        await this.runOp(['item', 'edit', itemName, '--vault', this.vault, '--template', tmplPath]);
       } else {
         // When --template provides the category in JSON, do NOT pass --category
         // on the CLI — op rejects it as a duplicate.
-        this.runOp(['item', 'create', '--vault', this.vault, '--template', tmplPath]);
+        await this.runOp(['item', 'create', '--vault', this.vault, '--template', tmplPath]);
       }
     });
   }
@@ -217,7 +218,7 @@ export class OnePasswordStore implements CredentialStore {
     const itemName = this.getItemName(service, key);
 
     try {
-      this.runOp([
+      await this.runOp([
         'item', 'delete', itemName,
         '--vault', this.vault
       ]);
@@ -239,7 +240,7 @@ export class OnePasswordStore implements CredentialStore {
         '--format', 'json'
       ];
 
-      const result = this.runOp(listArgs);
+      const result = await this.runOp(listArgs);
       const items = JSON.parse(result) as Array<{ title: string }>;
 
       const credentials: Array<{ service: string; key: string }> = [];
@@ -281,7 +282,7 @@ export class OnePasswordStore implements CredentialStore {
     }
     const reference = `op://${[...locator.path, locator.field].join('/')}`;
     try {
-      const value = this.runOp(['read', '--no-newline', reference]);
+      const value = await this.runOp(['read', '--no-newline', reference]);
       return value.length > 0 ? value : null;
     } catch (error) {
       if (error instanceof Error && isItemNotFoundError(error.message)) {

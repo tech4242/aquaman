@@ -7,6 +7,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 
 // Mock child_process before importing the module
+// The stores start their tool through the runner; it is answered by the same script as `spawnSync`.
+vi.mock('../../../../packages/proxy/src/core/credentials/vault-cli.js', async (original) =>
+  (await import('../../../../test/helpers/tool-runner.js')).withScriptedRunner(original));
 vi.mock('node:child_process', () => ({
   execSync: vi.fn(),
   spawnSync: vi.fn()
@@ -20,7 +23,7 @@ describe('writeTemplateAndRun', () => {
     let observedContent: string | undefined;
     let observedMode: number | undefined;
 
-    const result = writeTemplateAndRun('{"hello":"world"}', (path) => {
+    const result = await writeTemplateAndRun('{"hello":"world"}', (path) => {
       observedPath = path;
       observedContent = (require('node:fs') as typeof import('node:fs')).readFileSync(path, 'utf-8');
       observedMode = statSync(path).mode & 0o777;
@@ -40,10 +43,10 @@ describe('writeTemplateAndRun', () => {
     const { writeTemplateAndRun } = await import('aquaman-core');
     let observedPath: string | undefined;
 
-    expect(() => writeTemplateAndRun('{}', (path) => {
+    await expect(writeTemplateAndRun('{}', (path) => {
       observedPath = path;
       throw new Error('boom');
-    })).toThrow(/boom/);
+    })).rejects.toThrow(/boom/);
 
     expect(observedPath).toBeDefined();
     expect(existsSync(observedPath!)).toBe(false);

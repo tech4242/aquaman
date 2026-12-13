@@ -7,6 +7,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 
 // Mock child_process before importing the module
+// The stores start their tool through the runner; it is answered by the same script as `spawnSync`.
+vi.mock('../../../../packages/proxy/src/core/credentials/vault-cli.js', async (original) =>
+  (await import('../../../../test/helpers/tool-runner.js')).withScriptedRunner(original));
 vi.mock('node:child_process', () => ({
   spawnSync: vi.fn()
 }));

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import type { AuditLogger } from './core/audit/logger.js';
 import type { RequestInfo } from './daemon.js';
-import type { CredentialAccess } from './core/types.js';
+import type { CredentialAccess, PrunedSummary } from './core/types.js';
 
 export function auditOperation(method: string): 'read' | 'rotate' | 'use' {
   if (method === 'BROKER') return 'read';
@@ -14,7 +14,7 @@ export function auditOperation(method: string): 'read' | 'rotate' | 'use' {
   return 'use';
 }
 
-const INTERNAL_METHODS = new Set(['BROKER', 'BROKER_ROUTE', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'SERVICE_APPROVAL', 'VAULT_UNLOCK', 'VAULT_LOCK', 'CACHE_DROP', 'REFUSED']);
+const INTERNAL_METHODS = new Set(['BROKER', 'BROKER_ROUTE', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'SERVICE_APPROVAL', 'VAULT_UNLOCK', 'VAULT_LOCK', 'CACHE_DROP', 'REFUSED', 'CALLER_BUSY']);
 const AUDIT_PATH_MAX = 512;
 /** An error text can repeat the path and what an upstream answered; neither may set the size of an entry. */
 const AUDIT_ERROR_MAX = 1024;
@@ -66,7 +66,15 @@ export function formatAccess(data: CredentialAccess, unanswered = false): string
   const result = data.phase === 'intent'
     ? (unanswered ? 'SENT, outcome not recorded' : 'SENT')
     : data.success ? `OK${status}` : `FAIL${status}: ${data.error || 'unknown'}`;
-  return `${data.caller ? `${data.caller} ` : ''}${data.service} ${data.operation}${request} ${result}${data.note ? ` (${data.note})` : ''}`;
+  const line = `${data.caller ? `${data.caller} ` : ''}${data.service} ${data.operation}${request} ${result}${data.note ? ` (${data.note})` : ''}`;
+  return data.pruned ? [line, ...prunedLines(data.pruned)].join('\n') : line;
+}
+
+/** What an entry says was deleted with old chains, one line per caller and service. */
+export function prunedLines(pruned: PrunedSummary): string[] {
+  const day = (time: string): string => time.replace('T', ' ').replace(/\.\d+Z$/, 'Z');
+  return (Array.isArray(pruned.uses) ? pruned.uses : []).map((use) =>
+    `    pruned: ${use.caller} ${use.service}, ${use.requests} request${use.requests === 1 ? '' : 's'}, ${use.ok} ok, ${day(use.first)} to ${day(use.last)}`);
 }
 
 /** A request is given this long to end before its missing outcome is reported. */

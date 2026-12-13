@@ -29,7 +29,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { vaultCliEnv, pinnedPath } from '../vault-cli.js';
+import { vaultCliEnv, pinnedPath, runTool, ToolQueue } from '../vault-cli.js';
 import type { CredentialStore } from '../store.js';
 import type { ParsedLocator } from '../links.js';
 
@@ -129,15 +129,10 @@ export class KeeperStore implements CredentialStore {
    * Run one Commander command with stdin closed, so a lapsed login fails fast
    * instead of prompting. Only UIDs and flags go on argv here.
    */
-  private run(args: string[]): string {
-    const result = spawnSync(this.command, [...this.baseArgs(), ...args], {
-      encoding: 'utf-8',
-      env: vaultCliEnv('keeper'),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: this.timeoutMs,
-      killSignal: 'SIGKILL',
-      maxBuffer: 10 * 1024 * 1024,
-    });
+  private async run(args: string[]): Promise<string> {
+    const result = await this.tools.run(() => runTool(this.command, [...this.baseArgs(), ...args], {
+      env: vaultCliEnv('keeper'), stdin: 'ignore', timeoutMs: this.timeoutMs,
+    }));
     if (result.error) throw new Error(`keeper failed to run: ${result.error.message}`);
     if (result.status !== 0) {
       throw new Error(`keeper ${args[0]} failed: ${(result.stderr || result.stdout || 'unknown error').trim()}. ` +
@@ -147,16 +142,10 @@ export class KeeperStore implements CredentialStore {
   }
 
   /** Run commands fed over stdin. Used for anything carrying a secret value. */
-  private runStdin(commands: string[]): void {
-    const result = spawnSync(this.command, [...this.baseArgs(), '-'], {
-      input: commands.join('\n') + '\nq\n',
-      encoding: 'utf-8',
-      env: vaultCliEnv('keeper'),
-      stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: this.timeoutMs,
-      killSignal: 'SIGKILL',
-      maxBuffer: 10 * 1024 * 1024,
-    });
+  private async runStdin(commands: string[]): Promise<void> {
+    const result = await this.tools.run(() => runTool(this.command, [...this.baseArgs(), '-'], {
+      env: vaultCliEnv('keeper'), input: commands.join('\n') + '\nq\n', timeoutMs: this.timeoutMs,
+    }));
     if (result.error) throw new Error(`keeper failed to run: ${result.error.message}`);
     if (result.status !== 0) {
       // Never echo stdout/stderr here wholesale: a failing record line could be
@@ -165,9 +154,14 @@ export class KeeperStore implements CredentialStore {
     }
   }
 
+  /** One Commander process at a time, and a bound on how many reads wait for it. */
+  private readonly tools = new ToolQueue();
+  /** A write is several Commander runs; two writes do not run into each other. */
+  private readonly writes = new ToolQueue();
+
   /** Records in the aquaman folder, by title. */
-  private records(): Map<string, string[]> {
-    const out = this.run(['get', ...uidWithFlags(this.folderUid, ['--format', 'json'])]);
+  private async records(): Promise<Map<string, string[]>> {
+    const out = await this.run(['get', ...uidWithFlags(this.folderUid, ['--format', 'json'])]);
     let parsed: any;
     try {
       parsed = JSON.parse(out);
@@ -188,8 +182,8 @@ export class KeeperStore implements CredentialStore {
     return byTitle;
   }
 
-  private findUid(service: string, key: string, records = this.records()): string | null {
-    const uids = records.get(keeperTitle(service, key)) ?? [];
+  private async findUid(service: string, key: string): Promise<string | null> {
+    const uids = (await this.records()).get(keeperTitle(service, key)) ?? [];
     if (uids.length > 1) {
       throw new Error(`Keeper folder has ${uids.length} records titled "${keeperTitle(service, key)}"; delete the duplicates`);
     }
@@ -197,23 +191,27 @@ export class KeeperStore implements CredentialStore {
   }
 
   async get(service: string, key: string): Promise<string | null> {
-    const uid = this.findUid(service, key);
+    const uid = await this.findUid(service, key);
     if (!uid) return null;
-    const out = this.run(['get', ...uidWithFlags(uid, ['--format', 'password'])]);
+    const out = await this.run(['get', ...uidWithFlags(uid, ['--format', 'password'])]);
     // Commander prints the password followed by a newline.
     const value = out.replace(/\r?\n$/, '');
     return value.length > 0 ? value : null;
   }
 
   async set(service: string, key: string, value: string, _metadata?: Record<string, string>): Promise<void> {
+    return this.writes.run(() => this.setNow(service, key, value));
+  }
+
+  private async setNow(service: string, key: string, value: string): Promise<void> {
     if (!value) throw new Error('Keeper backend cannot store an empty value');
     // Proves the session is live with stdin closed before any secret is piped.
-    const uid = this.findUid(service, key);
+    const uid = await this.findUid(service, key);
     const encoded = `$BASE64:${Buffer.from(value, 'utf-8').toString('base64')}`;
     const line = uid
       ? `record-update ${uid.startsWith('-') ? `-r${uid}` : `-r ${uid}`} ${quote(`password=${encoded}`)}`
       : `record-add --folder=${this.folderUid} -t ${quote(keeperTitle(service, key))} -rt login ${quote(`password=${encoded}`)}`;
-    this.runStdin([line]);
+    await this.runStdin([line]);
 
     if ((await this.get(service, key)) !== value) {
       throw new Error(`Keeper did not store ${service}/${key} as written; check the record in Keeper`);
@@ -221,15 +219,19 @@ export class KeeperStore implements CredentialStore {
   }
 
   async delete(service: string, key: string): Promise<boolean> {
-    const uid = this.findUid(service, key);
+    return this.writes.run(() => this.deleteNow(service, key));
+  }
+
+  private async deleteNow(service: string, key: string): Promise<boolean> {
+    const uid = await this.findUid(service, key);
     if (!uid) return false;
-    this.run(['rm', '-f', ...uidWithFlags(uid, [])]);
+    await this.run(['rm', '-f', ...uidWithFlags(uid, [])]);
     return true;
   }
 
   async list(service?: string): Promise<Array<{ service: string; key: string }>> {
     const out: Array<{ service: string; key: string }> = [];
-    for (const title of this.records().keys()) {
+    for (const title of (await this.records()).keys()) {
       const parsed = parseTitle(title);
       if (parsed && (!service || parsed.service === service)) out.push(parsed);
     }
@@ -237,7 +239,7 @@ export class KeeperStore implements CredentialStore {
   }
 
   async exists(service: string, key: string): Promise<boolean> {
-    return this.findUid(service, key) !== null;
+    return (await this.findUid(service, key)) !== null;
   }
 
   /**
@@ -249,10 +251,10 @@ export class KeeperStore implements CredentialStore {
   async readLinked(locator: ParsedLocator): Promise<string | null> {
     const [uid] = locator.path;
     if (locator.field === 'password') {
-      const value = this.run(['get', uid, '--format', 'password']).replace(/\r?\n$/, '');
+      const value = (await this.run(['get', uid, '--format', 'password'])).replace(/\r?\n$/, '');
       return value.length > 0 ? value : null;
     }
-    const out = this.run(['get', uid, '--format', 'json']);
+    const out = await this.run(['get', uid, '--format', 'json']);
     let record: any;
     try {
       record = JSON.parse(out);

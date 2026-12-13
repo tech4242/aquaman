@@ -207,6 +207,11 @@ function parsedConfigProblem(parsed: unknown, configPath: string): string | null
     const enabled = isMap(section) ? section['enabled'] : undefined;
     if (enabled !== undefined && enabled !== null && typeof enabled !== 'boolean') return `${configPath}: "${name}.enabled" is neither true nor false`;
   }
+  // A limit that is not a whole number above zero would be no limit, or one nothing passes.
+  const inFlight = isMap(parsed['loopback']) ? parsed['loopback']['maxRequestsInFlight'] : undefined;
+  if (inFlight !== undefined && inFlight !== null && !(typeof inFlight === 'number' && Number.isInteger(inFlight) && inFlight >= 1)) {
+    return `${configPath}: "loopback.maxRequestsInFlight" is not a whole number of 1 or more`;
+  }
   const policy = parsed['policy'];
   if (isMap(policy)) {
     for (const [service, rules] of Object.entries(policy)) {

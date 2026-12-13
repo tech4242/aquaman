@@ -30,6 +30,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync, execFile, execFileSync } from 'node:child_process';
 
+// The stores start their tool through the runner; it is answered by the same script as `spawnSync`.
+vi.mock('../../packages/proxy/src/core/credentials/vault-cli.js', async (original) =>
+  (await import('../../test/helpers/tool-runner.js')).withScriptedRunner(original));
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawnSync: vi.fn(),

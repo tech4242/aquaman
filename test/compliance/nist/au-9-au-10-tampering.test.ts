@@ -1059,10 +1059,21 @@ describe('NIST AU-9 / AU-10: tampering with the audit log', () => {
     const FULL = 200;
     const KEPT = 8;
     const bytesOnDisk = () => chainFilesOf(scene.logDir).reduce((n, file) => n + fs.statSync(file).size, 0);
+    /**
+     * The entries in which the newest chain says what was deleted. They were written after that chain began,
+     * which is when the size of the log was last looked at, so they are not part of what was measured then.
+     */
+    const notedSince = () => {
+      const newest = chainFilesOf(scene.logDir).pop();
+      if (!newest) return 0;
+      return fs.readFileSync(newest, 'utf-8').split('\n')
+        .filter((line) => line !== '' && (JSON.parse(line) as { data?: { pruned?: unknown } }).data?.pruned !== undefined)
+        .reduce((n, line) => n + Buffer.byteLength(line) + 1, 0);
+    };
 
     /** A logger that keeps `FULL * (KEPT + 1)` bytes, with an anchor writer beside it as in a serving process. */
-    async function pruning(store = scene.store): Promise<{ logger: AuditLogger; writer: ReturnType<typeof createAuditAnchorWriter>; reports: string[] }> {
-      const logger = new AuditLogger({ logDir: scene.logDir, maxArchives: KEPT, maxLogSizeBytes: FULL });
+    async function pruning(store = scene.store, kept = KEPT): Promise<{ logger: AuditLogger; writer: ReturnType<typeof createAuditAnchorWriter>; reports: string[] }> {
+      const logger = new AuditLogger({ logDir: scene.logDir, maxArchives: kept, maxLogSizeBytes: FULL });
       await logger.initialize();
       const reports: string[] = [];
       const writer = createAuditAnchorWriter({ logger, store, intervalSeconds: 3600, report: (l) => reports.push(l) });
@@ -1095,7 +1106,7 @@ describe('NIST AU-9 / AU-10: tampering with the audit log', () => {
       const ids = idsOnDisk(scene.logDir);
       expect(ids.length).toBeGreaterThanOrEqual(2);
       expect(ids).not.toContain(scene.id);
-      expect(bytesOnDisk()).toBeLessThanOrEqual(FULL * (KEPT + 1));
+      expect(bytesOnDisk() - notedSince()).toBeLessThanOrEqual(FULL * (KEPT + 1));
       const result = await verify();
       expect(result.valid).toBe(true);
       expect(result.chain.missing).toHaveLength(1);
@@ -1186,7 +1197,8 @@ describe('NIST AU-9 / AU-10: tampering with the audit log', () => {
         }
         return set(service, key, value);
       };
-      const { logger, writer } = await pruning(store);
+      // Room for three chains that each also hold the entry saying what was deleted.
+      const { logger, writer } = await pruning(store, KEPT * 3);
       for (let i = 0; i < 10 && removed === ''; i++) {
         await log(logger, 1, 50 + i);
         await writer.flush();
@@ -1235,7 +1247,7 @@ describe('NIST AU-9 / AU-10: tampering with the audit log', () => {
       next.logger.close();
       const ids = idsOnDisk(scene.logDir);
       expect(ids).not.toContain(scene.id);
-      expect(bytesOnDisk()).toBeLessThanOrEqual(FULL * (KEPT + 1));
+      expect(bytesOnDisk() - notedSince()).toBeLessThanOrEqual(FULL * (KEPT + 1));
       const after = await verify();
       expect(after.valid).toBe(true);
       expect(after.anchor).toMatchObject({ status: 'matches', from: ids[0], unanchored: 0 });
@@ -1534,7 +1546,8 @@ describe('NIST AU-9 / AU-10: tampering with the audit log', () => {
       expect(fs.readdirSync(logDir).sort()).toEqual(['archive', 'chains']);
       // Only the log's own files went.
       expect(fs.readdirSync(path.join(logDir, 'archive'))).toEqual(['notes.txt']);
-      expect(await readAuditAnchor(store)).toMatchObject({ v: 2, from: first, chains: { [first]: { seq: 1 } } });
+      // The chain's second entry says what was deleted with the earlier log.
+      expect(await readAuditAnchor(store)).toMatchObject({ v: 2, from: first, chains: { [first]: { seq: 2 } } });
       const result = await verify(store, logDir);
       expect(result.valid).toBe(true);
       expect(result.chain.missing).toEqual(['legacy']);

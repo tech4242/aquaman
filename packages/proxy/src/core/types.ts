@@ -78,6 +78,35 @@ export interface CredentialAccess {
    */
   phase?: 'intent' | 'outcome';
   request?: string;
+  /**
+   * On the entry a writer makes before it deletes old chains: what goes with
+   * them. The counts include what earlier entries of this kind in those
+   * chains already said, so they stand for everything that was ever deleted.
+   */
+  pruned?: PrunedSummary;
+}
+
+/** One caller's use of one service, counted over entries that are about to be deleted. */
+export interface PrunedUse {
+  caller: string;
+  service: string;
+  /** Requests and reads: every entry but the second one of a forwarded request. */
+  requests: number;
+  /** How many of them ended well. */
+  ok: number;
+  /** The time of the first and of the last of them. */
+  first: string;
+  last: string;
+}
+
+export interface PrunedSummary {
+  /** The chains this entry was written for. */
+  chains: string[];
+  /** Entries in them, of every kind. */
+  entries: number;
+  uses: PrunedUse[];
+  /** How far each of the chains was counted: the sequence of its last entry that is in these counts. */
+  upTo?: Record<string, number>;
 }
 
 export interface ServiceConfig {
@@ -175,6 +204,8 @@ export interface LoopbackConfig {
   token?: string;
   /** Bind address — always loopback. Defaults to 127.0.0.1; never bind 0.0.0.0. */
   host?: string;
+  /** How many requests one token holder may have under way at once. Default 64. */
+  maxRequestsInFlight?: number;
 }
 
 export interface HermesConfig {
