@@ -10,6 +10,15 @@ openclaw plugins install clawhub:aquaman-plugin   # OpenClaw users
 pip install -U aquaman-hermes                     # Hermes users
 ```
 
+## 1.1.1
+
+One fix, for OpenClaw users whose Node was installed by a distribution package or the official installer.
+
+- **OpenClaw 2026.8.1 and later did not start aquaman's secrets resolver when the `node` binary is not owned by the user that runs the gateway.** OpenClaw starts a plugin's resolver with its own Node and accepts a provider command only from the gateway's own user, so with a Node that belongs to root the gateway answered model requests with "secret provider failed" and sent nothing. No key left the machine, and nothing was routed. `aquaman openclaw setup` now writes the provider with the resolver script itself as the command in that case (the file is in your OpenClaw extensions directory and is yours). Installs where Node is yours (Homebrew, nvm) are written as before.
+- `aquaman openclaw doctor` has a "Secrets resolver" check. It fails, with the fix, when OpenClaw would not start the provider that is in `openclaw.json`; until now doctor reported the wiring as active in that state.
+
+If you are affected, update and run `aquaman openclaw setup` once. Run with OpenClaw 2026.12.10 and a root-owned Node; the refusal itself was also seen on 2026.10.35.
+
 ## 1.1.0
 
 The daemon keeps answering while a vault's command-line tool runs, a token holder has a bounded number of requests under way, and the audit log writes down what goes with the old entries it deletes. Nothing to do when you update.

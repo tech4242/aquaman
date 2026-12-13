@@ -379,9 +379,13 @@ function secretRefWiringPresent(stateDir: string): boolean {
     const raw = fs.readFileSync(path.join(stateDir, "openclaw.json"), "utf-8");
     const config = JSON.parse(raw);
     const provider = config?.secrets?.providers?.aquaman;
+    if (provider?.source !== "exec") return false;
+    // Setup writes the provider as this plugin's integration, or with the
+    // resolver script as its command where OpenClaw does not accept Node's.
     return (
-      provider?.source === "exec" &&
-      provider?.pluginIntegration?.pluginId === "aquaman-plugin"
+      provider?.pluginIntegration?.pluginId === "aquaman-plugin" ||
+      (typeof provider?.command === "string" &&
+        provider.command.endsWith("/extensions/aquaman-plugin/dist/secrets-resolver.mjs"))
     );
   } catch {
     return false;
