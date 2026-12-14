@@ -72,6 +72,20 @@ describe('a switch that is neither true nor false', () => {
     expect(problem(`loopback:\n  enabled: false\n  maxRequestsInFlight: ${value}\n`)).toBeNull();
   });
 
+  it.each([
+    ['zero', '0'],
+    ['a negative number', '-5'],
+    ['a fraction', '1.5'],
+    ['text', '"600"'],
+    ['more than a day', '86401'],
+  ])('a credentials.upstreamIdleTimeoutSeconds that is %s is refused: it would be read as unset or as no timeout', (_name, value) => {
+    expect(problem(`credentials:\n  upstreamIdleTimeoutSeconds: ${value}\n`)).toContain('"credentials.upstreamIdleTimeoutSeconds" is not a whole number of seconds from 1 to 86400');
+  });
+
+  it.each(['1', '30', '900', '86400'])('credentials.upstreamIdleTimeoutSeconds: %s is accepted', (value) => {
+    expect(problem(`credentials:\n  upstreamIdleTimeoutSeconds: ${value}\n`)).toBeNull();
+  });
+
   it('a driver section that is not a map is refused', () => {
     expect(problem('openshell:\n  driver: on\n')).toContain('"openshell.driver" is not a map of settings');
   });

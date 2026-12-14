@@ -1118,6 +1118,7 @@ openclaw
       serviceRegistry,
       policyConfig,
       loopback: loadLoopbackOptions(config),
+      ...(config.credentials.upstreamIdleTimeoutSeconds ? { requestTimeout: config.credentials.upstreamIdleTimeoutSeconds * 1000 } : {}),
       onVaultUnlocked: () => vaultOpened.run(),
       // Returned, so the proxy knows whether the entry was written.
       onRequest: (info) => {
@@ -1340,6 +1341,7 @@ program
       serviceRegistry,
       policyConfig: policyConfig2,
       loopback: loadLoopbackOptions(config),
+      ...(config.credentials.upstreamIdleTimeoutSeconds ? { requestTimeout: config.credentials.upstreamIdleTimeoutSeconds * 1000 } : {}),
       onVaultUnlocked: () => vaultOpened.run(),
       broker: brokerScope,
       refApprovals,
@@ -1453,6 +1455,7 @@ openclaw
       serviceRegistry,
       policyConfig: policyConfig3,
       loopback: loadLoopbackOptions(config),
+      ...(config.credentials.upstreamIdleTimeoutSeconds ? { requestTimeout: config.credentials.upstreamIdleTimeoutSeconds * 1000 } : {}),
       onVaultUnlocked: () => vaultOpened.run(),
       // Returned, so the proxy knows whether the entry was written.
       onRequest: (info) => {

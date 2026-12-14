@@ -400,17 +400,32 @@ describe('aquaman-plugin register(api)', () => {
       expect(mismatch[0]).toContain('npm install -g aquaman-proxy && openclaw plugins install aquaman-plugin');
     }, T);
 
-    it('notices when the proxy exits on its own', async () => {
+    it('starts the proxy again when it exits on its own', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const made = await register({ mode: 'full', version: '2026.9.37' });
       await startService(made);
       expect((await status(made)).proxyRunning).toBe(true);
+      const first = fake.calls()[0].pid;
 
-      process.kill(fake.calls()[0].pid, 'SIGTERM');
-      await vi.waitFor(() => expect(made.logs.warn).toContain('Proxy exited with code 0'), { timeout: 15_000 });
-      const s = await status(made);
-      expect(s.proxyRunning).toBe(false);
-      expect(s.fix).toBe('Run: aquaman openclaw setup');
+      process.kill(first, 'SIGTERM');
+      await vi.waitFor(() => expect(made.logs.warn).toContain('aquaman proxy exited with code 0; starting it again'), { timeout: 15_000 });
+      await vi.waitFor(() => expect(made.logs.info).toContain('aquaman proxy started again'), { timeout: 15_000 });
+
+      const proxies = fake.calls().filter((c) => c.args.includes('plugin-mode'));
+      expect(proxies).toHaveLength(2);
+      expect(proxies[1].pid).not.toBe(first);
+      expect(isAlive(proxies[1].pid)).toBe(true);
+      expect((await status(made)).proxyRunning).toBe(true);
+    }, T);
+
+    it('does not start the proxy again after the gateway stopped it', async () => {
+      const made = await register({ mode: 'full', version: '2026.9.37' });
+      const service = await startService(made);
+      await service.stop({ logger: made.logger });
+      await fake.waitForExit();
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(fake.calls().filter((c) => c.args.includes('plugin-mode'))).toHaveLength(1);
+      expect((await status(made)).proxyRunning).toBe(false);
     }, T);
 
     it('start: when its own proxy fails but one is already on the default socket, uses that one and its host map', async () => {
