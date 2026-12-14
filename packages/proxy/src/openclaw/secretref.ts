@@ -38,6 +38,7 @@
  */
 
 import { parseCalendarVersion } from './integration.js';
+import { RESOLVER_PASS_ENV, RESOLVER_RELATIVE_PATH } from './resolver-command.js';
 
 export const SECRETREF_PLUGIN_ID = 'aquaman-plugin';
 export const SECRETREF_INTEGRATION_ID = 'aquaman';
@@ -140,6 +141,21 @@ export interface SecretRefWiringResult {
 export interface SecretRefWiringOptions {
   /** `http://127.0.0.1:<port>` — when given, providers also get a baseUrl. */
   loopbackOrigin?: string;
+  /**
+   * The resolver script as the provider's command, for an OpenClaw that does
+   * not accept its own Node binary as one (`decideResolverCommand()`).
+   * Without it the provider is the plugin's integration.
+   */
+  resolverCommand?: string;
+}
+
+/** `secrets.providers.aquaman` in either of the two forms setup writes. */
+export function isAquamanSecretsProvider(provider: unknown): boolean {
+  if (!provider || typeof provider !== 'object') return false;
+  const p = provider as Record<string, any>;
+  if (p['source'] !== 'exec') return false;
+  if (p['pluginIntegration']?.pluginId === SECRETREF_PLUGIN_ID && p['pluginIntegration']?.integrationId === SECRETREF_INTEGRATION_ID) return true;
+  return typeof p['command'] === 'string' && p['command'].endsWith(`/${RESOLVER_RELATIVE_PATH.split('\\').join('/')}`);
 }
 
 /**
@@ -168,13 +184,15 @@ export function wireSecretRefProviders(
 
   if (!config.secrets) config.secrets = {};
   if (!config.secrets.providers) config.secrets.providers = {};
-  const desiredProvider = {
-    source: 'exec',
-    pluginIntegration: {
-      pluginId: SECRETREF_PLUGIN_ID,
-      integrationId: SECRETREF_INTEGRATION_ID,
-    },
-  };
+  const desiredProvider = options.resolverCommand
+    ? { source: 'exec', command: options.resolverCommand, passEnv: [...RESOLVER_PASS_ENV] }
+    : {
+        source: 'exec',
+        pluginIntegration: {
+          pluginId: SECRETREF_PLUGIN_ID,
+          integrationId: SECRETREF_INTEGRATION_ID,
+        },
+      };
   const existingProvider = config.secrets.providers[SECRETREF_PROVIDER_ALIAS];
   if (JSON.stringify(existingProvider) !== JSON.stringify(desiredProvider)) {
     config.secrets.providers[SECRETREF_PROVIDER_ALIAS] = desiredProvider;
@@ -247,7 +265,7 @@ export function wireSecretRefProviders(
 }
 
 export interface SecretRefWiringStatus {
-  /** secrets.providers.aquaman points at the plugin integration. */
+  /** secrets.providers.aquaman is the plugin integration or the resolver script. */
   providerConfigured: boolean;
   /** Providers whose apiKey is an aquaman SecretRef. */
   wiredProviders: string[];
@@ -269,10 +287,7 @@ export function secretRefWiringStatus(
   services: string[]
 ): SecretRefWiringStatus {
   const provider = config?.secrets?.providers?.[SECRETREF_PROVIDER_ALIAS];
-  const providerConfigured =
-    provider?.source === 'exec' &&
-    provider?.pluginIntegration?.pluginId === SECRETREF_PLUGIN_ID &&
-    provider?.pluginIntegration?.integrationId === SECRETREF_INTEGRATION_ID;
+  const providerConfigured = isAquamanSecretsProvider(provider);
 
   const wiredProviders: string[] = [];
   const missingProviders: string[] = [];

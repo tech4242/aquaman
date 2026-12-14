@@ -1,10 +1,10 @@
 {
   "name": "aquaman-plugin",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "aquaman: credential broker for AI agents (OpenClaw). Keeps provider API keys out of the gateway process; injects them from your own vault through a local proxy.",
   "type": "module",
   "scripts": {
-    "build": "tsc -b && cp secrets-resolver.mjs dist/secrets-resolver.mjs",
+    "build": "tsc -b && cp secrets-resolver.mjs dist/secrets-resolver.mjs && chmod 755 dist/secrets-resolver.mjs",
     "prepublishOnly": "npm run clean && npm run build",
     "clean": "rm -rf dist tsconfig.tsbuildinfo"
   },
@@ -51,8 +51,8 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@sinclair/typebox": "0.34.52",
-    "aquaman-proxy": "1.1.0",
-    "undici": "7.30.3"
+    "aquaman-proxy": "1.1.1",
+    "undici": "7.30.5"
   },
   "peerDependencies": {
     "openclaw": ">=2026.6.5"

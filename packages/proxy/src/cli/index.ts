@@ -55,6 +55,7 @@ import { SERVICE_APPROVE_PATH } from '../service-approval.js';
 import { createServiceRegistry, ServiceRegistry } from '../service-registry.js';
 import { createOpenClawIntegration, authProfilesAreSqliteOnly, legacyAuthProfilesBlockProviders, pluginInstallNeedsCapabilityConsent, pluginProvenanceIsReported } from '../openclaw/integration.js';
 import { supportsSecretRefIntegrations, wireSecretRefProviders, secretRefWiringStatus } from '../openclaw/secretref.js';
+import { decideResolverCommand, checkResolverCommand, resolverCommandDeps } from '../openclaw/resolver-command.js';
 import { openclawPaths, openclawProfileArgs, isOpenClawProfileName, configMergePatch, applyOpenClawPatch, configHasIncludes, type OpenClawWriteResult } from '../openclaw/config-file.js';
 import {
   CHANNEL_ROUTING_SUPPORTED,
@@ -2929,7 +2930,17 @@ openclaw
           }
 
           if (secretRefSupported && loopbackOrigin) {
-            const wiring = wireSecretRefProviders(openclawConfig, configuredServices, { loopbackOrigin });
+            const resolver = decideResolverCommand(ocPaths.stateDir, ocVersion, resolverCommandDeps(findOnPath('node') ?? process.execPath));
+            if (resolver.form === 'script') {
+              planned.push('Secrets resolver started by its own path (OpenClaw does not accept a node binary that is not yours as a provider command)');
+            } else if ('problem' in resolver) {
+              console.log(`  \u2717 ${resolver.problem}`);
+              console.log(`    \u2192 ${resolver.fix}`);
+            }
+            const wiring = wireSecretRefProviders(openclawConfig, configuredServices, {
+              loopbackOrigin,
+              ...(resolver.form === 'script' ? { resolverCommand: resolver.command } : {}),
+            });
             if (wiring.wiredProviders.length > 0) {
               planned.push(`SecretRef wiring for ${wiring.wiredProviders.join(', ')} (canonical credential surface)`);
             }
@@ -3412,6 +3423,20 @@ openclaw
           if (status.providerConfigured && status.missingProviders.length === 0) {
             secretRefFullyWired = true;
             console.log(`  ✓ ${aqua('SecretRef')} wiring active (${status.wiredProviders.join(', ') || 'no providers'})`);
+            const resolverCheck = checkResolverCommand(
+              openclawConfig.secrets?.providers?.aquaman,
+              ocPaths.stateDir,
+              openclawVersion,
+              resolverCommandDeps(findOnPath('node') ?? process.execPath),
+              findOnPath('node') !== null
+            );
+            if (resolverCheck && !resolverCheck.ok) {
+              console.log(`  ✗ ${aqua('Secrets resolver')} ${resolverCheck.problem}`);
+              console.log(`    → ${resolverCheck.fix}`);
+              issues++;
+            } else if (resolverCheck) {
+              console.log(`  ✓ ${aqua('Secrets resolver')} ${resolverCheck.detail}`);
+            }
             // The apiKey ref alone doesn't put the proxy in the path: without
             // a loopback baseUrl OpenClaw's transport calls the upstream
             // directly and the placeholder fails there (v0.15.0).
