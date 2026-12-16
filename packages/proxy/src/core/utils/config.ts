@@ -212,6 +212,11 @@ function parsedConfigProblem(parsed: unknown, configPath: string): string | null
   if (inFlight !== undefined && inFlight !== null && !(typeof inFlight === 'number' && Number.isInteger(inFlight) && inFlight >= 1)) {
     return `${configPath}: "loopback.maxRequestsInFlight" is not a whole number of 1 or more`;
   }
+  // Zero or text would be read as "unset" or as no timeout at all.
+  const idle = isMap(parsed['credentials']) ? parsed['credentials']['upstreamIdleTimeoutSeconds'] : undefined;
+  if (idle !== undefined && idle !== null && !(typeof idle === 'number' && Number.isInteger(idle) && idle >= 1 && idle <= 86400)) {
+    return `${configPath}: "credentials.upstreamIdleTimeoutSeconds" is not a whole number of seconds from 1 to 86400`;
+  }
   const policy = parsed['policy'];
   if (isMap(policy)) {
     for (const [service, rules] of Object.entries(policy)) {

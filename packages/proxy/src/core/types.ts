@@ -131,6 +131,13 @@ export interface CredentialsConfig {
    * commands never do.
    */
   cacheTtlSeconds?: number;
+  /**
+   * How long a forwarded request may go without a byte from the upstream
+   * before the proxy answers 504, in seconds. Unset: 30. A service with a
+   * floor of its own (the model providers, Telegram, AWS) keeps the larger
+   * of the two.
+   */
+  upstreamIdleTimeoutSeconds?: number;
   // 1Password options
   onePasswordVault?: string;
   onePasswordAccount?: string;

@@ -85,6 +85,7 @@ import * as os from "node:os";
 import { HttpInterceptor, createHttpInterceptor } from "./src/http-interceptor.js";
 import { createProxyManager, findAquamanProxyBinary, execAquamanProxyCli, execAquamanProxyInteractive, type ProxyManager } from "./src/proxy-manager.js";
 import { loadHostMap, isProxyRunning, getProxyVersion } from "./src/proxy-health.js";
+import { createRestarter, type Restarter } from "./src/proxy-restart.js";
 
 /**
  * Find an executable in PATH using filesystem checks (no shell execution).
@@ -106,6 +107,7 @@ for (const candidate of [path.join(pluginDir, '..', 'package.json'), path.join(p
 }
 
 let proxyManager: ProxyManager | null = null;
+let restarter: Restarter | null = null;
 let httpInterceptor: HttpInterceptor | null = null;
 let socketPath: string | null = null;
 let dynamicHostMap: Map<string, string> | null = null;
@@ -160,6 +162,7 @@ function isAquamanProxyInstalled(): boolean {
  */
 async function startProxy(log: OpenClawPluginApi["logger"]): Promise<boolean> {
   try {
+    let serving = false;
     const mgr = createProxyManager({
       config: {},
       onReady: (info) => {
@@ -171,10 +174,18 @@ async function startProxy(log: OpenClawPluginApi["logger"]): Promise<boolean> {
       onError: (err) => log.error(`Proxy error: ${err.message}`),
       onExit: (code) => {
         proxyManager = null;
-        log.warn(`Proxy exited with code ${code}`);
+        // An exit before the proxy was serving is a failed start, which the
+        // caller of startProxy() handles.
+        if (serving) {
+          serving = false;
+          restarter?.exited(code);
+        } else {
+          log.warn(`Proxy exited with code ${code}`);
+        }
       },
     });
     await mgr.start();
+    serving = true;
     proxyManager = mgr;
     socketPath = mgr.getSocketPath();
     return true;
@@ -188,6 +199,8 @@ async function startProxy(log: OpenClawPluginApi["logger"]): Promise<boolean> {
  * Stop the proxy daemon and deactivate the HTTP interceptor
  */
 function stopProxy(): void {
+  restarter?.stop();
+  restarter = null;
   if (httpInterceptor) {
     httpInterceptor.deactivate();
     httpInterceptor = null;
@@ -538,8 +551,10 @@ const plugin: OpenClawPluginDefinition = {
         async start(ctx) {
           ctx.logger.info("Starting aquaman proxy...");
 
+          restarter = createRestarter({ start: () => startProxy(ctx.logger), log: ctx.logger });
           const started = await startProxy(ctx.logger);
           if (started && socketPath) {
+            restarter.started();
             ctx.logger.info("Aquaman proxy started successfully");
 
             // Check for version mismatch between plugin and proxy

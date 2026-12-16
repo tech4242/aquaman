@@ -64,6 +64,14 @@ interface ServicesConfig {
   services: ServiceDefinition[];
 }
 
+/**
+ * Idle-timeout floor for services that answer a model request. A call that is
+ * not streamed sends nothing until the whole answer is ready, and Anthropic's and OpenAI's
+ * own clients wait ten minutes for it by default; the proxy stays above that,
+ * so the client's deadline is the one that fires.
+ */
+const MODEL_REQUEST_TIMEOUT_MS = 660000;
+
 const BUILTIN_SERVICES: ServiceDefinition[] = [
   // ── LLM / AI Providers ──────────────────────────────────────────────
   {
@@ -73,7 +81,8 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     credentialKey: 'api_key',
     description: 'Anthropic Claude API',
     authMode: 'header',
-    hostPatterns: ['api.anthropic.com']
+    hostPatterns: ['api.anthropic.com'],
+    minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
     name: 'openai',
@@ -83,7 +92,8 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     credentialKey: 'api_key',
     description: 'OpenAI API',
     authMode: 'header',
-    hostPatterns: ['api.openai.com']
+    hostPatterns: ['api.openai.com'],
+    minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
     name: 'github',
@@ -103,7 +113,8 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     credentialKey: 'api_key',
     description: 'xAI Grok API',
     authMode: 'header',
-    hostPatterns: ['api.x.ai']
+    hostPatterns: ['api.x.ai'],
+    minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
     name: 'cloudflare-ai',
@@ -113,7 +124,8 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     credentialKey: 'api_token',
     description: 'Cloudflare AI Gateway',
     authMode: 'header',
-    hostPatterns: ['gateway.ai.cloudflare.com']
+    hostPatterns: ['gateway.ai.cloudflare.com'],
+    minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
     name: 'mistral',
@@ -123,7 +135,8 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     credentialKey: 'api_key',
     description: 'Mistral AI API',
     authMode: 'header',
-    hostPatterns: ['api.mistral.ai']
+    hostPatterns: ['api.mistral.ai'],
+    minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
     // Hugging Face retired api-inference.huggingface.co (no DNS record as of
@@ -136,7 +149,8 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     credentialKey: 'api_key',
     description: 'Hugging Face Inference API (router)',
     authMode: 'header',
-    hostPatterns: ['router.huggingface.co']
+    hostPatterns: ['router.huggingface.co'],
+    minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
     name: 'stripe',
@@ -302,7 +316,8 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     description: 'AWS APIs (requests signed by the proxy with Signature Version 4)',
     authMode: 'sigv4',
     additionalCredentialKeys: ['secret_access_key', 'session_token'],
-    hostPatterns: []
+    hostPatterns: [],
+    minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
 
   // ── OAuth Client Credentials Channels ───────────────────────────────

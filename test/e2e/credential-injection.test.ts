@@ -662,7 +662,8 @@ describe('Credential Injection E2E', () => {
         socketPath: timeoutSocketPath,
         store,
         serviceRegistry: proxy.getServiceRegistry(),
-        allowedServices: ['anthropic'],
+        // A service without a floor of its own: the model providers keep a longer one.
+        allowedServices: ['github'],
         requestTimeout: 100, // 100ms timeout
         onRequest: (info) => requestLog.push(info)
       });
@@ -671,11 +672,7 @@ describe('Credential Injection E2E', () => {
       // Set upstream to delay longer than timeout
       upstream.setResponseDelay(500);
 
-      const response = await udsFetch(timeoutSocketPath, '/anthropic/v1/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
-      });
+      const response = await udsFetch(timeoutSocketPath, '/github/user', { method: 'GET' });
 
       expect(response.status).toBe(504);
 

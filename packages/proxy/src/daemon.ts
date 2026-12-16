@@ -184,7 +184,7 @@ export interface CredentialProxyOptions {
    */
   onRequest?: (info: RequestInfo) => unknown;
   serviceRegistry?: ServiceRegistry;
-  requestTimeout?: number; // Upstream request timeout in ms, defaults to 30000 (30s)
+  requestTimeout?: number; // How long an upstream may send nothing, in ms; 30000 when unset. `credentials.upstreamIdleTimeoutSeconds` in config.yaml.
   policyConfig?: PolicyConfig;
   /**
    * Opt-in loopback TCP listener for foreign-language agent hosts (Hermes)
@@ -1438,8 +1438,10 @@ export class CredentialProxy {
         resolve();
       });
 
-      // Add timeout to prevent indefinite hangs. Long-polling services declare
-      // a floor so a shorter global setting can't cut their polls short.
+      // An upstream that sends nothing for this long is answered 504, so a
+      // request cannot hang for good. A service whose answers take long to
+      // begin (a long poll, a model call that is not streamed) declares a
+      // floor, so a shorter setting cannot cut it short.
       const timeout = Math.max(this.options.requestTimeout ?? 30000, serviceDef.minRequestTimeout ?? 0);
       proxyReq.setTimeout(timeout, () => {
         const first = failed(504, 'Gateway timeout');

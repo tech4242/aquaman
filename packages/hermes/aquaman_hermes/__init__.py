@@ -12,5 +12,5 @@ See ``aquaman_hermes.plugin.register`` for the Hermes plugin entry point.
 
 from .plugin import register  # noqa: F401
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 __all__ = ["register", "__version__"]

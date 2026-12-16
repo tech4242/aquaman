@@ -364,6 +364,10 @@ With `bitwarden` the daemon starts and stays up while the vault is locked, for e
 
 `encrypted-file` is the last resort for a headless Linux machine without a native keyring. For better security on Linux, install `libsecret-1-dev` (GNOME Keyring), use `systemd-creds` (TPM2 binding), or use 1Password/Vault.
 
+### Slow upstreams
+
+The proxy answers `504` when an upstream sends nothing for 30 seconds. The model providers and AWS get 11 minutes, because a model call that is not streamed sends nothing until the whole answer is ready, and Telegram gets 3 minutes for its long poll. Change the 30 seconds with `credentials.upstreamIdleTimeoutSeconds` in `~/.aquaman/config.yaml`; a service with a longer time of its own keeps it.
+
 ### Credential caching (v0.13.1+)
 
 Backends with a per-access cost, like `1password` (a biometric prompt per read in desktop-app mode), `bitwarden` (~1-2 s CLI spawn), `keeper` (a Commander spawn that logs in and syncs) and `vault` (an HTTP round-trip), are cached **in the daemon's memory** for 15 minutes by default, so a busy agent session unlocks the vault once per window instead of once per request. The other backends are already fast or cache internally, so caching is off for them by default. Tune with `credentials.cacheTtlSeconds` in `~/.aquaman/config.yaml` (or `AQUAMAN_CACHE_TTL`); `0` disables.

@@ -10,6 +10,14 @@ openclaw plugins install clawhub:aquaman-plugin   # OpenClaw users
 pip install -U aquaman-hermes                     # Hermes users
 ```
 
+## 1.1.2
+
+Two fixes for gateways that run for a long time (OpenClaw, Hermes). Nothing to do when you update; OpenClaw users update the plugin too.
+
+- **A model request that takes long to answer is no longer cut off after 30 seconds.** The proxy answers `504` when an upstream sends nothing for 30 seconds. A streamed model call sends bytes all the time, but one that is not streamed sends nothing until the whole answer is ready, and a long one was cut. The model providers (Anthropic, OpenAI, xAI, Cloudflare AI Gateway, Mistral, Hugging Face) and AWS now get 11 minutes, which is above the ten minutes Anthropic's and OpenAI's own clients wait by default. Other services keep 30 seconds.
+- **The 30 seconds can be set:** `credentials.upstreamIdleTimeoutSeconds` in `~/.aquaman/config.yaml`, a whole number of seconds. A service with a longer time of its own (the ones above, and Telegram) keeps it.
+- **OpenClaw: the plugin starts its proxy again when the proxy goes away.** Until now the plugin logged the exit and left it there, so every model request failed until the gateway was restarted. It now starts the proxy again after one second, waits longer after each failed start (up to a minute), and after ten failed starts in a row stops and says to run `openclaw aquaman doctor`.
+
 ## 1.1.1
 
 One fix, for OpenClaw users whose Node was installed by a distribution package or the official installer, and a dependency update.
