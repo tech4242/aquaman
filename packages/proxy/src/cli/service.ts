@@ -173,7 +173,7 @@ Statuses and exit codes:
   declined           2   a person said no
   pending            3   nobody could be asked (no daemon, no desktop session, no answer); the output says what a person runs
   error              4   the proxy on the socket does not take the question
-  error              1   refused: unsupported platform, the encrypted-file backend, a proxy this command cannot stop, a failing system tool`)
+  error              1   refused: unsupported platform, the encrypted-file or 1password backend, a proxy this command cannot stop, a failing system tool`)
     .action(async (opts: { dryRun?: boolean; timeout: string; json?: boolean }) => {
       if (!/^\d+$/.test(opts.timeout)) {
         print({ result: { status: 'error', error: `Invalid --timeout: ${opts.timeout}`, fix: `Give a whole number of seconds between ${PROMPT_TIMEOUT_MIN_SECONDS} and ${PROMPT_TIMEOUT_MAX_SECONDS}` }, exitCode: 1 }, Boolean(opts.json));

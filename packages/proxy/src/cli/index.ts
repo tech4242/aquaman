@@ -113,21 +113,28 @@ async function listCredentials(store: { list(): Promise<Array<{ service: string;
   return (await store.list()).filter((cred) => !isReservedService(cred.service));
 }
 
+/** 1Password without the desktop app's prompts: a service account, or Connect. */
+function onePasswordWithoutPrompts(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env['OP_SERVICE_ACCOUNT_TOKEN'] || (env['OP_CONNECT_HOST'] && env['OP_CONNECT_TOKEN']));
+}
+
 /**
- * Soft hint for 1Password users running in biometric/desktop-app mode: every
- * `op` spawn prompts, which makes unattended agents unusable. The daemon cache
- * (v0.13.1+) bounds it to one prompt per TTL per credential; a service account
- * removes prompts entirely. Printed by `aquaman doctor` and deep doctors.
+ * Hint for 1Password through the desktop app: an approval lasts for the
+ * terminal the daemon was started in, so a daemon with no terminal asks on
+ * every read the cache does not answer. A service account removes prompts
+ * entirely. Printed by `aquaman doctor` and deep doctors.
  */
 function printOnePasswordModeHint(config: WrapperConfig, indent = '    '): void {
   if (config.credentials.backend !== '1password') return;
-  if (process.env['OP_SERVICE_ACCOUNT_TOKEN'] || process.env['OP_CONNECT_HOST']) return;
+  if (onePasswordWithoutPrompts(process.env)) return;
   const vault = config.credentials.onePasswordVault || 'aquaman';
   const ttl = resolveCacheTtl(config);
   const cacheNote = ttl > 0
     ? `the daemon cache bounds this to one per ${Math.round(ttl / 60)} min per credential`
-    : 'and the credential cache is disabled (cacheTtlSeconds: 0)';
-  console.log(`${indent}• 1Password is in biometric/desktop-app mode — each vault read prompts (${cacheNote}).`);
+    : 'the credential cache is disabled (cacheTtlSeconds: 0)';
+  console.log(`${indent}• 1Password is in biometric/desktop-app mode: 1Password keeps a Touch ID approval for the terminal`);
+  console.log(`${indent}  the daemon was started in, for 10 minutes after its last read. Start it in a terminal of your own (aquaman daemon);`);
+  console.log(`${indent}  a daemon with no terminal (started by an agent, or as a login item) asks on every read (${cacheNote}).`);
   console.log(`${indent}  For zero prompts, create a service account scoped to the "${vault}" vault (create the`);
   console.log(`${indent}  vault + credentials as a human first, or grant write_items) and start the daemon with`);
   console.log(`${indent}  OP_SERVICE_ACCOUNT_TOKEN. If OP_CONNECT_HOST/OP_CONNECT_TOKEN are set they take precedence.`);
@@ -2232,6 +2239,17 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
       if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
       finish(1);
     }
+  }
+  if ((!running || restartFor !== null) && result.config.backend === '1password' && !onePasswordWithoutPrompts(process.env)) {
+    // 1Password's app keeps a Touch ID approval for the terminal `op` runs in.
+    // A daemon started from here has none, so every read would ask again.
+    // Checked before anything is stopped or written, like the password above.
+    result.daemon = { running: false, started: false, socket: socketPath };
+    result.error = '1Password asks for Touch ID per terminal, and a daemon started by this command has no terminal, so it would ask on every read';
+    result.fix = 'A person runs `aquaman daemon` in a terminal of their own and approves 1Password once there, then this command is run again. For a daemon with no terminal, use a 1Password service account (OP_SERVICE_ACCOUNT_TOKEN)';
+    result.human_steps.push('run `aquaman daemon` in a terminal of your own and approve the 1Password prompt there (an agent cannot do this step)');
+    if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
+    finish(1);
   }
   if (loopback) {
     if (enableLoopback) {

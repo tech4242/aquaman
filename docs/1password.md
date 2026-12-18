@@ -37,6 +37,8 @@ A key that is not in 1Password yet: leave out `--from`, and the dialog asks you 
 
 - **Once per key per 15 minutes, at most.** The first command that needs `GITHUB_TOKEN` makes the daemon start `op` for that item. Every later command within 15 minutes gets the value from the daemon's memory, and `op` is not started. With the two keys above, a session of a hundred commands reads those two items at most twice per 15 minutes. aquaman's own records in the same vault are read and written on the same schedule.
 - **In desktop-app mode, each of those reads can ask you to unlock.** That is 1Password checking that you are there, and aquaman does not remove it. It makes it happen per key and per 15 minutes.
+- **Start the daemon in a terminal of your own.** 1Password keeps a Touch ID approval for the terminal `op` runs in, for 10 minutes after its last use. The daemon starts `op` in its own terminal, so you approve once and the reads after it go through. A daemon with no terminal (started by an agent, or as a login item) has nothing to keep the approval for, and every read asks again; `aquaman init --agent` therefore does not start the daemon on this backend and tells you to. For a daemon with no terminal, use a service account (below).
+- **A prompt you dismiss is answered as such:** the request fails with the code `vault_prompt_dismissed` and says to approve the prompt and ask once more, so an agent stops instead of trying again.
 - **The window is yours to set:** `credentials.cacheTtlSeconds` in `~/.aquaman/config.yaml`, or `AQUAMAN_CACHE_TTL`. `0` turns the cache off.
 - **What the cache changes:** for those 15 minutes a command gets the key without you being asked again. The value is held only in the daemon's memory, is never written to disk, and is dropped when the daemon stops.
 - **Every command's read is still logged**, cached or not: `aquaman audit tail`.
@@ -54,7 +56,7 @@ aquaman daemon &
 
 - **Give the account only the vaults it needs:** read access to the vault your items are in, and read and write access to the `aquaman` vault, where aquaman keeps what it stores itself, its record of the links you approved and the anchor of its log.
 - **The agent's commands never see the token.** It is in the daemon's environment; the commands talk to the daemon over a Unix socket.
-- **The login item does not carry it.** `aquaman service install` writes no secret into the unit, so with a service account the daemon is started by hand from a shell that has the token.
+- **The login item does not carry it.** `aquaman service install` writes no secret into the unit, so with a service account the daemon is started by hand from a shell that has the token. Without one, a login item has no terminal and asks on every read, so on this backend start the daemon in a terminal instead.
 - If `OP_CONNECT_HOST` and `OP_CONNECT_TOKEN` are set, `op` uses those first.
 - `aquaman doctor` prints this advice when the 1Password backend is in use and it finds neither.
 

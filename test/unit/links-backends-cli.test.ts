@@ -87,8 +87,14 @@ describe('OnePasswordStore.readLinked', () => {
 
   it('any other failure is an error, never "not there"', async () => {
     const store = new OnePasswordStore();
-    mockSpawnSync.mockReturnValueOnce(fail('[ERROR] authorization prompt dismissed'));
-    await expect(store.readLinked(locator('1password', 'op://Private/GitHub/token'))).rejects.toThrow(/authorization prompt dismissed/);
+    mockSpawnSync.mockReturnValueOnce(fail('[ERROR] connecting to desktop app: timeout'));
+    await expect(store.readLinked(locator('1password', 'op://Private/GitHub/token'))).rejects.toThrow(/connecting to desktop app/);
+  });
+
+  it('a dismissed prompt is its own error with a code and a fix, never "not there"', async () => {
+    const store = new OnePasswordStore();
+    mockSpawnSync.mockReturnValueOnce(fail('[ERROR] 2026/12/18 15:19:26 authorization prompt dismissed, please try again'));
+    await expect(store.readLinked(locator('1password', 'op://Private/GitHub/token'))).rejects.toMatchObject({ code: 'vault_prompt_dismissed' });
   });
 
   it('an item aquaman wrote is not read under a second name, and `op` is not run', async () => {

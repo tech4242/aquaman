@@ -60,7 +60,7 @@ Output fields:
 | `run` | With `mode: exec`, the prefix to use: `aquaman-coder exec -- <command>` |
 | `hooks` | The host's settings file, whether aquaman's hook is `installed` in it, and whether this run `changed` it |
 | `skill`, `agents_file` | The file each was written to, and whether it changed |
-| `human_steps` | Things only a person can do as a result of this run, such as restarting the session or trusting the hooks in Codex. Pass them on. Empty when a repeat run changed nothing. Without `--service`, while nothing starts the daemon at login, it holds one entry naming `aquaman service install` (not with the `encrypted-file` backend, which that command refuses) |
+| `human_steps` | Things only a person can do as a result of this run, such as restarting the session or trusting the hooks in Codex. Pass them on. Empty when a repeat run changed nothing. Without `--service`, while nothing starts the daemon at login, it holds one entry naming `aquaman service install` (not with the `encrypted-file` or `1password` backend, which that command refuses) |
 | `approvals` | On Linux: `ready` or `not_ready`. When `not_ready`, a person runs `sudo aquaman polkit install` |
 | `next` | The command to ask for a credential |
 | `error`, `fix` | Present when `ok` is `false` |
@@ -264,6 +264,8 @@ aquaman coder doctor --json    # { ok, issues, checks: [{ name, ok, detail, fix 
 ## When the daemon is not running
 
 `init` starts the daemon in the background. Unless a login item is installed, it is gone after a reboot or logout.
+
+With 1Password through its desktop app, `init` does not start the daemon: 1Password keeps a Touch ID approval for a terminal, and a daemon started in the background has none, so it would ask the user on every read. `init` stops with a `human_steps` entry instead: the user runs `aquaman daemon` in a terminal of their own and approves 1Password once there. Run `init` again after that. Do not start the daemon yourself on this backend.
 
 To have it start at every login, add `--service`:
 

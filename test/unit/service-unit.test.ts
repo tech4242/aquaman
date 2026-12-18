@@ -177,6 +177,9 @@ WantedBy=default.target
     // Either backend may be the one the daemon ends up with; `install` refuses this one, so the step would lead nowhere.
     ['darwin', ['keychain', 'encrypted-file'], false, false],
     ['linux', ['encrypted-file', 'keychain'], false, false],
+    // A login item has no terminal, so 1Password through the desktop app would ask on every read; `install` refuses it.
+    ['darwin', ['1password', '1password'], false, false],
+    ['darwin', ['keychain', '1password'], false, false],
     ['win32', ['keychain', 'keychain'], false, false],
   ] as const)('step for a person on %s with backends %j, unit present %s: %s', (platform, backends, present, expected) => {
     const step = loginItemStep(platform, [...backends], present);
@@ -530,6 +533,22 @@ describe.each(PLATFORMS)('installer on $platform', (p) => {
         expect(r.result['error']).toContain('AQUAMAN_ENCRYPTION_PASSWORD');
         expect(r.result['error']).toContain('storing it on disk');
         expect(r.result['fix']).toMatch(/keychain.*systemd-creds.*aquaman daemon/);
+      }
+    }
+    expect(w.consents).toBe(0);
+    expect(w.calls).toEqual([]);
+    expect(fs.existsSync(w.unitPath)).toBe(false);
+  });
+
+  it('refuses the 1password backend before asking anyone, whichever of the two backends it is', async () => {
+    for (const backends of [['1password', '1password'], ['keychain', '1password'], ['1password', 'keychain']]) {
+      w.deps.backends = backends;
+      for (const dryRun of [false, true]) {
+        const r = await installService(w.deps, { dryRun });
+        expect(r.exitCode).toBe(1);
+        expect(r.result).toMatchObject({ status: 'error', unit: w.unitPath });
+        expect(r.result['error']).toContain('no terminal');
+        expect(r.result['fix']).toContain('aquaman daemon');
       }
     }
     expect(w.consents).toBe(0);

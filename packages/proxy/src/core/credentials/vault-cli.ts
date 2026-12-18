@@ -8,7 +8,7 @@
  * environment that lists what it is given.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -141,6 +141,8 @@ export function findOnPath(name: string, pathVar: string | undefined = process.e
 export const VAULT_BUSY_CODE = 'vault_busy';
 /** The vault's tool did not finish in the time it is given, and was stopped. */
 export const VAULT_TOOL_TIMEOUT_CODE = 'vault_tool_timeout';
+/** The vault's tool asked a person to approve the read, and the prompt was dismissed or not answered. */
+export const VAULT_PROMPT_DISMISSED_CODE = 'vault_prompt_dismissed';
 
 /**
  * The vault could not be asked right now, for a reason that says nothing
@@ -148,7 +150,7 @@ export const VAULT_TOOL_TIMEOUT_CODE = 'vault_tool_timeout';
  * did not finish. Never "not found", and never cached.
  */
 export class VaultToolError extends Error {
-  constructor(readonly code: typeof VAULT_BUSY_CODE | typeof VAULT_TOOL_TIMEOUT_CODE, message: string, readonly fix: string) {
+  constructor(readonly code: typeof VAULT_BUSY_CODE | typeof VAULT_TOOL_TIMEOUT_CODE | typeof VAULT_PROMPT_DISMISSED_CODE, message: string, readonly fix: string) {
     super(message);
     this.name = 'VaultToolError';
   }
@@ -157,7 +159,7 @@ export class VaultToolError extends Error {
 /** True for a `VaultToolError`, also one that crossed a module boundary. */
 export function isVaultToolError(err: unknown): err is Error & { code: string; fix: string } {
   const code = (err as { code?: unknown } | null)?.code;
-  return err instanceof Error && (code === VAULT_BUSY_CODE || code === VAULT_TOOL_TIMEOUT_CODE);
+  return err instanceof Error && (code === VAULT_BUSY_CODE || code === VAULT_TOOL_TIMEOUT_CODE || code === VAULT_PROMPT_DISMISSED_CODE);
 }
 
 /** How long a vault tool is given before it is stopped. A person may be answering its prompt, so the default is minutes. */
@@ -185,15 +187,48 @@ export interface ToolRunOptions {
   stdin?: 'ignore';
   timeoutMs?: number;
   maxBuffer?: number;
+  /**
+   * `false`: the tool stays in this process's session and keeps its terminal.
+   * 1Password's `op` ties a Touch ID approval to the terminal it runs in, so
+   * in a session of its own every run asks again. At the timeout only the
+   * tool itself is stopped. Default `true`: the tool leads a group of its own,
+   * which is stopped whole.
+   */
+  ownGroup?: boolean;
 }
 
-/** Process groups of the tools that are running, so none outlives this process. */
-const running = new Set<number>();
+/** The tools that are running, and whether each leads a group of its own, so none outlives this process. */
+const running = new Map<number, boolean>();
 let exitHookSet = false;
 
-function stopGroup(pid: number): void {
-  // The tool was started as the leader of a group of its own: what it started goes with it.
-  try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
+/** The processes below `pid`, read from the process table: a tool kept in this session has no group of its own to stop. */
+function descendantsOf(pid: number): number[] {
+  const table = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf-8', env: { PATH: '/usr/bin:/bin' }, timeout: 5000 });
+  if (table.status !== 0 || typeof table.stdout !== 'string') return [];
+  const children = new Map<number, number[]>();
+  for (const line of table.stdout.split('\n')) {
+    const [child, parent] = line.trim().split(/\s+/).map(Number);
+    if (!Number.isInteger(child) || !Number.isInteger(parent)) continue;
+    children.set(parent, [...(children.get(parent) ?? []), child]);
+  }
+  const found: number[] = [];
+  const next = [pid];
+  while (next.length > 0) {
+    for (const child of children.get(next.pop()!) ?? []) {
+      if (found.includes(child) || child === process.pid) continue;
+      found.push(child);
+      next.push(child);
+    }
+  }
+  return found;
+}
+
+function stopTool(pid: number, ownGroup: boolean): void {
+  // A tool started as the leader of a group of its own: what it started goes with it.
+  if (ownGroup) { try { process.kill(-pid, 'SIGKILL'); return; } catch { /* fall through to the tool itself */ } }
+  // Read before the tool is stopped: once it is gone its children belong to another parent.
+  const below = descendantsOf(pid);
+  for (const p of [pid, ...below]) { try { process.kill(p, 'SIGKILL'); } catch { /* already gone */ } }
 }
 
 /**
@@ -206,9 +241,10 @@ function stopGroup(pid: number): void {
 export function runTool(command: string, args: readonly string[], opts: ToolRunOptions): Promise<ToolRun> {
   const timeoutMs = opts.timeoutMs ?? vaultToolTimeoutMs();
   const maxBuffer = opts.maxBuffer ?? 10 * 1024 * 1024;
+  const ownGroup = opts.ownGroup !== false;
   if (!exitHookSet) {
     exitHookSet = true;
-    process.on('exit', () => { for (const pid of running) stopGroup(pid); });
+    process.on('exit', () => { for (const [pid, ownGroup] of running) stopTool(pid, ownGroup); });
   }
   return new Promise<ToolRun>((resolve, reject) => {
     let child: ReturnType<typeof spawn>;
@@ -216,14 +252,14 @@ export function runTool(command: string, args: readonly string[], opts: ToolRunO
       child = spawn(command, [...args], {
         env: opts.env,
         stdio: [opts.stdin === 'ignore' ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-        detached: true,
+        detached: ownGroup,
       });
     } catch (err) {
       resolve({ status: null, stdout: '', stderr: '', error: err instanceof Error ? err : new Error(String(err)) });
       return;
     }
     const pid = child.pid;
-    if (pid !== undefined) running.add(pid);
+    if (pid !== undefined) running.set(pid, ownGroup);
     const out: Buffer[] = [];
     const errOut: Buffer[] = [];
     let size = 0;
@@ -233,7 +269,7 @@ export function runTool(command: string, args: readonly string[], opts: ToolRunO
     // The run ends here and now, not when the tool's output closes: something
     // the tool started outside its group can hold that open for as long as it lives.
     const stop = (): void => {
-      if (pid !== undefined) stopGroup(pid); else child.kill('SIGKILL');
+      if (pid !== undefined) stopTool(pid, ownGroup); else child.kill('SIGKILL');
       child.stdout?.destroy();
       child.stderr?.destroy();
       child.stdin?.destroy();
