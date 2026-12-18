@@ -326,4 +326,23 @@ describe('agent-run setup commands', () => {
     }
     expect(fs.existsSync(path.join(config, 'proxy.sock'))).toBe(false);
   }, 60_000);
+
+  it('init --agent with 1Password through the desktop app starts no daemon and says a person starts it in a terminal', () => {
+    fs.writeFileSync(path.join(config, 'config.yaml'), 'credentials:\n  backend: 1password\n');
+    const withoutOp = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OP_')));
+    const r = spawnSync(TSX, [PROXY_CLI, 'init', '--agent', 'claude-code', '--json'], {
+      cwd: project,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...withoutOp, HOME: home, AQUAMAN_CONFIG_DIR: config, NO_COLOR: '1' },
+    });
+    expect(r.status).toBe(1);
+    const out = JSON.parse(r.stdout);
+    expect(out).toMatchObject({ ok: false, daemon: { running: false, started: false } });
+    expect(out.error).toContain('no terminal');
+    expect(out.fix).toContain('OP_SERVICE_ACCOUNT_TOKEN');
+    expect(out.human_steps.join(' ')).toContain('aquaman daemon');
+    expect(fs.existsSync(path.join(config, 'proxy.sock'))).toBe(false);
+    expect(fs.existsSync(path.join(config, 'daemon.pid'))).toBe(false);
+  }, 60_000);
 });
