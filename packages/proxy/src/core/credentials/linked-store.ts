@@ -28,6 +28,7 @@ import type { CredentialStore } from './store.js';
 import { parseLocatorFor, writeCredentialLink, createLinkSource, type ParsedLocator, type LocatorResult } from './links.js';
 import { RESERVED_SERVICE, LINK_APPROVALS_KEY } from './reserved.js';
 import { OneAtATime } from './one-at-a-time.js';
+import { isVaultToolError } from './vault-cli.js';
 
 /**
  * The approvals a person gave for links, kept in the vault as one record:
@@ -363,6 +364,8 @@ export function createCredentialLinker(options: {
         }
         value = store.readLinked ? await store.readLinked(checked.locator) : null;
       } catch (err) {
+        // The vault could not be asked: its own code and fix, not a word about the item.
+        if (isVaultToolError(err)) return { ok: false, code: err.code, error: err.message, fix: err.fix };
         return {
           ok: false,
           code: 'link_unreadable',

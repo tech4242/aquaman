@@ -84,6 +84,32 @@ describe('runTool', () => {
     expect(alive(child)).toBe(false);
   });
 
+  // `op` ties a Touch ID approval to the terminal of the session it runs in: in a session of its own it asks on every run.
+  const sameSession = 'import os; print(os.getsid(0) == os.getsid(os.getppid()))';
+  it('starts a tool in a session of its own by default, and in this process\'s session when asked to', async () => {
+    expect((await runTool('/usr/bin/env', ['python3', '-c', sameSession], { env })).stdout.trim()).toBe('False');
+    expect((await runTool('/usr/bin/env', ['python3', '-c', sameSession], { env, ownGroup: false })).stdout.trim()).toBe('True');
+  });
+
+  it('stops a tool kept in this process\'s session at its timeout together with what it started, with the same code', async () => {
+    const pidFile = `${process.env['TMPDIR'] ?? '/tmp'}/aq-runner-own-${process.pid}-${Date.now()}`;
+    let caught: unknown;
+    try {
+      await sh(`sleep 600 & echo "$$ $!" > ${pidFile}; wait`, { timeoutMs: 300, ownGroup: false });
+    } catch (err) {
+      caught = err;
+    }
+    const { readFileSync, unlinkSync } = await import('node:fs');
+    const [tool, child] = readFileSync(pidFile, 'utf-8').trim().split(' ').map(Number);
+    unlinkSync(pidFile);
+    expect((caught as VaultToolError).code).toBe(VAULT_TOOL_TIMEOUT_CODE);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(alive(tool)).toBe(false);
+    expect(alive(child)).toBe(false);
+    // This process was not signalled along with it.
+    expect(alive(process.pid)).toBe(true);
+  });
+
   it('does not hold up the process while the tool runs', async () => {
     let ticks = 0;
     const timer = setInterval(() => { ticks++; }, 20);

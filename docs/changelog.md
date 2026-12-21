@@ -10,6 +10,15 @@ openclaw plugins install clawhub:aquaman-plugin   # OpenClaw users
 pip install -U aquaman-hermes                     # Hermes users
 ```
 
+## 1.1.3
+
+For 1Password through its desktop app: Touch ID asked again on almost every read. Update, then start the daemon in a terminal of your own.
+
+- **The daemon asked 1Password for approval on every read since 1.1.0.** 1Password keeps a Touch ID approval for the terminal the `op` CLI runs in. Since 1.1.0 the daemon started each `op` apart from its own terminal, so none of them kept the approval, and linking one key could mean a dozen prompts. `op` now runs in the daemon's terminal: you approve once, and the reads after it go through for as long as 1Password keeps the approval (10 minutes after the last one). A stuck `op` is still stopped after two minutes, with what it started.
+- **Fewer reads per change.** The daemon asks 1Password about its vault once, not before every write, and changes an item it has already seen without reading it first. Linking a key now takes seven runs of `op` where it took eleven (ten for the first key, while aquaman's own records do not exist yet).
+- **A dismissed prompt is said as such.** When 1Password's prompt is dismissed or not answered, a request fails with the code `vault_prompt_dismissed` and a fix that says to approve the prompt and ask once more, instead of "Could not store … Run: aquaman doctor". The instructions aquaman installs for coding agents tell them to stop there and not to run `op` themselves.
+- **A daemon with no terminal is not started on 1Password.** `aquaman init --agent` used to start the daemon in the background, where 1Password asks on every read. Without a service account (`OP_SERVICE_ACCOUNT_TOKEN`) it now stops and tells you to run `aquaman daemon` in a terminal of your own. `aquaman service install` refuses this backend for the same reason, and `init` no longer suggests it.
+
 ## 1.1.2
 
 Two fixes for gateways that run for a long time (OpenClaw, Hermes). Nothing to do when you update; OpenClaw users update the plugin too.

@@ -98,12 +98,13 @@ describe('cli-core: doctor, status, init, setup and the coder shim', () => {
 
       const biometric = await sb.run(['doctor'], { env: { AQUAMAN_BACKEND: '1password' } });
       expect(biometric.stdout).toContain('✓ 1password backend (1 credential)');
-      expect(biometric.stdout).toContain('• 1Password is in biometric/desktop-app mode — each vault read prompts (the daemon cache bounds this to one per 15 min per credential).');
+      expect(biometric.stdout).toContain('• 1Password is in biometric/desktop-app mode: 1Password keeps a Touch ID approval for the terminal');
+      expect(biometric.stdout).toContain('a daemon with no terminal (started by an agent, or as a login item) asks on every read (the daemon cache bounds this to one per 15 min per credential).');
       expect(biometric.stdout).toContain('create a service account scoped to the "team-vault" vault');
       expect(biometric.stdout).toContain('OP_SERVICE_ACCOUNT_TOKEN');
 
       const uncached = await sb.run(['doctor'], { env: { AQUAMAN_BACKEND: '1password', AQUAMAN_CACHE_TTL: '0' } });
-      expect(uncached.stdout).toContain('each vault read prompts (and the credential cache is disabled (cacheTtlSeconds: 0)).');
+      expect(uncached.stdout).toContain('asks on every read (the credential cache is disabled (cacheTtlSeconds: 0)).');
 
       const serviceAccount = await sb.run(['doctor'], { env: { AQUAMAN_BACKEND: '1password', OP_SERVICE_ACCOUNT_TOKEN: 'ops_cov_cli_core_fake' } });
       expect(serviceAccount.stdout).toContain('✓ 1password backend (1 credential)');

@@ -4,7 +4,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { vaultCliEnv, pinnedPath, runTool, ToolQueue, isVaultToolError } from '../vault-cli.js';
+import { vaultCliEnv, pinnedPath, runTool, ToolQueue, isVaultToolError, VaultToolError, VAULT_PROMPT_DISMISSED_CODE } from '../vault-cli.js';
 import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -46,6 +46,16 @@ export async function writeTemplateAndRun<T>(template: string, fn: (path: string
   }
 }
 
+/** What `op` prints when its Touch ID or password prompt was dismissed or not answered. */
+export function isPromptDismissed(output: string): boolean {
+  return output.includes('authorization prompt dismissed');
+}
+
+/** The fix for a dismissed prompt: approve it once, in a place where the approval lasts. */
+export const OP_PROMPT_FIX = 'Ask the person to approve the 1Password prompt, then make the request once more; do not repeat it while nobody answers. '
+  + '1Password keeps an approval for the terminal the daemon was started in, so start it in a terminal of your own (aquaman daemon), '
+  + 'or use a 1Password service account (OP_SERVICE_ACCOUNT_TOKEN) for a daemon with no terminal. Run: aquaman doctor';
+
 /** `op` could not be started or its answer could not be read: that says nothing about what the vault holds. */
 class OpDidNotRun extends Error {}
 
@@ -76,9 +86,13 @@ export class OnePasswordStore implements CredentialStore {
     try {
       const accountArgs = this.account ? ['--account', this.account] : [];
       const result = spawnSync(this.opPath, ['account', 'get', ...accountArgs], { encoding: 'utf-8', env: vaultCliEnv('op'), maxBuffer: 10 * 1024 * 1024 });
-      if (result.status !== 0) throw new Error('op account get failed');
-    } catch {
-      throw new Error('Not signed in to 1Password. Run: op signin');
+      if (result.status !== 0) {
+        throw new Error(isPromptDismissed(`${result.stderr ?? ''}${result.stdout ?? ''}`)
+          ? `1Password asked a person to approve the read, and the prompt was dismissed or not answered. ${OP_PROMPT_FIX}`
+          : 'Not signed in to 1Password. Run: op signin');
+      }
+    } catch (err) {
+      throw err instanceof Error && err.message.startsWith('1Password asked') ? err : new Error('Not signed in to 1Password. Run: op signin');
     }
   }
 
@@ -89,8 +103,12 @@ export class OnePasswordStore implements CredentialStore {
 
   private async runOp(args: string[], input?: string): Promise<string> {
     const accountArgs = this.account ? ['--account', this.account] : [];
-    const result = await this.tools.run(() => runTool(this.opPath!, [...args, ...accountArgs], { env: vaultCliEnv('op'), input }));
+    // In this process's session: `op` ties a Touch ID approval to its terminal, and in a session of its own it would ask on every run.
+    const result = await this.tools.run(() => runTool(this.opPath!, [...args, ...accountArgs], { env: vaultCliEnv('op'), input, ownGroup: false }));
     if (result.error) throw new OpDidNotRun(`Failed to run op command: ${result.error}`);
+    if (result.status !== 0 && isPromptDismissed(result.stderr || result.stdout)) {
+      throw new VaultToolError(VAULT_PROMPT_DISMISSED_CODE, '1Password asked a person to approve the read, and the prompt was dismissed or not answered', OP_PROMPT_FIX);
+    }
     if (result.status !== 0) {
       throw new Error(`op command failed: ${result.stderr || result.stdout || 'Unknown error'}`);
     }
@@ -120,15 +138,23 @@ export class OnePasswordStore implements CredentialStore {
     return { service, key };
   }
 
+  /** Set once `op` showed the vault exists: it is not asked again on every write. A vault removed later fails the write itself. */
+  private vaultSeen = false;
+  /** Titles of items `op` showed to exist, so a write edits at once; one that is gone meanwhile is created on the edit's refusal. */
+  private readonly itemsSeen = new Set<string>();
+
   private async ensureVaultExists(): Promise<void> {
+    if (this.vaultSeen) return;
     try {
       await this.runOp(['vault', 'get', this.vault]);
+      this.vaultSeen = true;
     } catch (err) {
       // A tool that was busy or did not answer says nothing about the vault: no second one is made on that.
       if (isVaultToolError(err) || err instanceof OpDidNotRun) throw err;
       // Vault doesn't exist, create it
       try {
         await this.runOp(['vault', 'create', this.vault]);
+        this.vaultSeen = true;
         console.log(`Created 1Password vault: ${this.vault}`);
       } catch (createError) {
         if (isVaultToolError(createError)) throw createError;
@@ -149,11 +175,13 @@ export class OnePasswordStore implements CredentialStore {
       ]);
 
       const parsed = JSON.parse(result);
+      this.itemsSeen.add(itemName);
       return parsed.value || null;
     } catch (error) {
       // Item not found is not an error. The `op` CLI uses different phrasings
       // depending on version / locale, so we match all known variants.
       if (error instanceof Error && isItemNotFoundError(error.message)) {
+        this.itemsSeen.delete(itemName);
         return null;
       }
       throw error;
@@ -178,7 +206,8 @@ export class OnePasswordStore implements CredentialStore {
       }
     }
 
-    const existing = await this.get(service, key);
+    // An item seen before is edited without reading it first; each `op` run can be a prompt.
+    const existing = this.itemsSeen.has(itemName) ? '' : await this.get(service, key);
     const fields: Array<Record<string, string>> = [
       { id: 'credential', type: 'CONCEALED', value }
     ];
@@ -194,30 +223,36 @@ export class OnePasswordStore implements CredentialStore {
     // The only Node-spawn-safe way to set field values without leaking them
     // on argv (visible via /proc/<pid>/cmdline on Linux) is to write the
     // template to a 0o600 file in a 0o700 mkdtemp dir, then pass --template.
-    const template = existing !== null
-      ? JSON.stringify({ fields })
-      : JSON.stringify({
-          title: itemName,
-          category: 'API_CREDENTIAL',
-          tags,
-          fields
-        });
-
-    await writeTemplateAndRun(template, async (tmplPath) => {
-      if (existing !== null) {
-        await this.runOp(['item', 'edit', itemName, '--vault', this.vault, '--template', tmplPath]);
-      } else {
-        // When --template provides the category in JSON, do NOT pass --category
-        // on the CLI — op rejects it as a duplicate.
-        await this.runOp(['item', 'create', '--vault', this.vault, '--template', tmplPath]);
-      }
+    const editTemplate = JSON.stringify({ fields });
+    const createTemplate = JSON.stringify({
+      title: itemName,
+      category: 'API_CREDENTIAL',
+      tags,
+      fields
     });
+
+    if (existing !== null) {
+      try {
+        await writeTemplateAndRun(editTemplate, (tmplPath) => this.runOp(['item', 'edit', itemName, '--vault', this.vault, '--template', tmplPath]));
+        this.itemsSeen.add(itemName);
+        return;
+      } catch (error) {
+        // Removed since it was seen: created below. Anything else is the write's answer.
+        if (!(error instanceof Error && isItemNotFoundError(error.message))) throw error;
+        this.itemsSeen.delete(itemName);
+      }
+    }
+    // When --template provides the category in JSON, do NOT pass --category
+    // on the CLI — op rejects it as a duplicate.
+    await writeTemplateAndRun(createTemplate, (tmplPath) => this.runOp(['item', 'create', '--vault', this.vault, '--template', tmplPath]));
+    this.itemsSeen.add(itemName);
   }
 
   async delete(service: string, key: string): Promise<boolean> {
     const itemName = this.getItemName(service, key);
 
     try {
+      this.itemsSeen.delete(itemName);
       await this.runOp([
         'item', 'delete', itemName,
         '--vault', this.vault

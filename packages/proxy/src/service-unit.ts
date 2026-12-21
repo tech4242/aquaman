@@ -214,7 +214,7 @@ export function buildSystemdUnit(spec: UnitSpec): string {
  */
 export function loginItemStep(platform: NodeJS.Platform, backends: string[], unitPresent: boolean): string | null {
   if (platform !== 'darwin' && platform !== 'linux') return null;
-  if (unitPresent || backends.includes('encrypted-file')) return null;
+  if (unitPresent || backends.includes('encrypted-file') || backends.includes('1password')) return null;
   return 'run `aquaman service install` in a terminal so the daemon starts at every login; until then it is gone after a reboot';
 }
 
@@ -510,6 +510,18 @@ export async function installService(deps: ServiceDeps, opts: { dryRun?: boolean
         ...base,
         error: 'The encrypted-file backend needs AQUAMAN_ENCRYPTION_PASSWORD in the daemon\'s environment, and a login item can only have it by storing it on disk, which aquaman does not do',
         fix: 'Use a backend that needs no password in the environment (aquaman setup --backend keychain, or systemd-creds on Linux), or keep starting the daemon by hand: aquaman daemon',
+      },
+      exitCode: 1,
+    };
+  }
+
+  if (deps.backends.includes('1password')) {
+    return {
+      result: {
+        status: 'error',
+        ...base,
+        error: 'A login item has no terminal, and 1Password keeps a Touch ID approval only for a terminal, so the daemon would ask on every read. A service account token would have to be stored in the unit, which aquaman does not do',
+        fix: 'Start the daemon in a terminal of your own and approve 1Password once there: aquaman daemon',
       },
       exitCode: 1,
     };
