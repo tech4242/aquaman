@@ -17,7 +17,7 @@
     "@fontsource-variable/instrument-sans": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource/press-start-2p": "^5.3.1",
-    "astro": "^7.5.2"
+    "astro": "^7.5.3"
   },
   "private": true,
   "overrides": {
