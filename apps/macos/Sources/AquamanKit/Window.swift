@@ -134,23 +134,29 @@ struct Overview: View {
 /** The promise, beside the octopus where nobody can miss it, with what the log shows as the proof. */
 struct OnThisMac: View {
   @ObservedObject var store: Store
+  private var promises: some View {
+    ForEach(["No account", "No tracking", "No aquaman server"], id: \.self) { t in
+      HStack(spacing: 4) { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.green); Text(t).fontWeight(.medium).lineLimit(1).fixedSize() }
+    }
+  }
   var body: some View {
     let sent = store.sent
     VStack(alignment: .leading, spacing: 7) {
       HStack(spacing: 8) {
         Image(systemName: "lock.laptopcomputer").font(.system(size: 18)).foregroundStyle(.green).accessibilityHidden(true)
-        Text("Everything runs on this Mac").font(.system(size: 16, weight: .bold)).accessibilityAddTraits(.isHeader)
+        Text("Everything runs on this Mac").font(.system(size: 16, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
       }
-      HStack(spacing: 12) { ForEach(["No account", "No tracking", "No aquaman server"], id: \.self) { t in
-        HStack(spacing: 4) { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.green); Text(t).fontWeight(.medium).lineLimit(1) }
-      } }
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 12) { promises }
+        VStack(alignment: .leading, spacing: 2) { promises }
+      }
       Text("Your keys are in \(store.vaultPlace).").fixedSize(horizontal: false, vertical: true)
       if !sent.isEmpty {
         Divider()
         HStack(spacing: 8) {
           VStack(alignment: .leading, spacing: 1) {
             Text("Latest requests went to")
-            Text(sent.prefix(2).map(\.to).joined(separator: ", ") + (sent.count > 2 ? " and \(sent.count - 2) more" : "")).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+            Text(sent.prefix(2).map(\.to).joined(separator: ", ") + (sent.count > 2 ? " and \(sent.count - 2) more" : "")).fontWeight(.semibold).lineLimit(2).fixedSize(horizontal: false, vertical: true)
           }
           Spacer(minLength: 0)
           Button("See all") { store.page = .activity }.accessibilityLabel("See every request")

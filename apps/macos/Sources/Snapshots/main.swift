@@ -5,9 +5,9 @@ import AppKit
 @testable import AquamanKit
 import SwiftUI
 
-@MainActor func draw(_ store: Store, _ name: String, menu: Bool = false) {
+@MainActor func draw(_ store: Store, _ name: String, menu: Bool = false, small: Bool = false) {
   for (look, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
-    let size = NSSize(width: menu ? 340 : 1100, height: menu ? 400 : 720)
+    let size = NSSize(width: menu ? 340 : small ? 860 : 1100, height: menu ? 400 : small ? 520 : 720)
     let view = NSHostingView(rootView: Group { if menu { Menu(store: store) } else { MainWindow(store: store) } }.background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(contentRect: .init(origin: .init(x: -4000, y: -4000), size: size), styleMask: .borderless, backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
@@ -54,7 +54,7 @@ Task { @MainActor in
   }
   store.page = .activity; await store.lookAround(); draw(store, "7-activity")
   store.page = .settings; draw(store, "8-settings")
-  store.page = .overview; draw(store, "9-overview"); draw(store, "9-menu", menu: true)
+  store.page = .overview; draw(store, "9-overview"); draw(store, "9-small", small: true); draw(store, "9-menu", menu: true)
   finished = true
 }
 while !finished { RunLoop.main.run(until: Date() + 0.05) }
