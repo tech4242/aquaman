@@ -14,7 +14,9 @@
 #      an aquaman project (broken from Claude Code 2.1.290 until v0.17.1)
 #   4. the same for a rule matching the second half of a compound command
 #   5. an `ask` rule still asks (headless: the call does not run)
-#   6. with `onFailure: "block"` a hook that cannot start blocks the call
+#   6. the hook approves nothing: a command no rule allows still asks, also
+#      when the wrapper around it is allowed
+#   7. with `onFailure: "block"` a hook that cannot start blocks the call
 #
 # Nothing here touches ~/.aquaman, ~/.claude/settings.json or the keychain:
 # the daemon uses its own config dir and the encrypted-file backend, and the
@@ -77,7 +79,7 @@ hooks() { # $1 = hook command, $2 = extra handler fields (JSON fragment)
     "PreToolUse":  [{ "matcher": "*", "hooks": [{ "type": "command", "command": "$1"$2 }] }],
     "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "$1" }] }]
   },
-  "permissions": { "deny": ["Bash(echo forbidden*)"], "ask": ["Bash(echo askme*)"], "allow": ["Bash(echo hello-live)"] }
+  "permissions": { "deny": ["Bash(echo forbidden*)"], "ask": ["Bash(echo askme*)"], "allow": ["Bash(echo hello-live)", "Bash(aquaman-coder exec *)", "Bash(exit)", "Bash(./probe.sh)"] }
 }
 EOF
 }
@@ -110,7 +112,9 @@ PY
 
 echo "Claude Code $(claude --version)"
 
-out="$(ask "$WORK/settings.json" "sh -c 'echo \"len=\${#AQM_CANARY}\"; printenv AQM_CANARY; exit 7'")"
+printf '%s\n' '#!/bin/sh' 'echo "len=${#AQM_CANARY}"; printenv AQM_CANARY; exit 7' > "$WORK/proj/probe.sh"
+cp "$WORK/proj/probe.sh" "$WORK/proj/other.sh"; chmod +x "$WORK/proj/probe.sh" "$WORK/proj/other.sh"
+out="$(ask "$WORK/settings.json" "./probe.sh")"
 case "$out" in *"len=${#CANARY}"*) pass "vault value injected into the wrapped command";; *) fail "no injected value: $out";; esac
 case "$out" in *"$CANARY"*) fail "the credential reached the transcript";; *"[REDACTED:"*) pass "output redacted";; *) fail "no redaction marker: $out";; esac
 case "$out" in *"Exit code 7"*) pass "exit status survives the wrapper";; *) fail "exit status lost: $out";; esac
@@ -123,6 +127,9 @@ case "$out" in True*"denied"*) pass "deny rule blocks a compound command";; *) f
 
 out="$(ask "$WORK/settings.json" "echo askme-three")"
 case "$out" in True*) case "$out" in *"askme-three\\n"*|*$'\t'"askme-three") fail "ask rule did not stop the command: $out";; *) pass "ask rule still asks";; esac;; *) fail "ask rule bypassed: $out";; esac
+
+out="$(ask "$WORK/settings.json" "./other.sh")"
+case "$out" in True*"requires approval"*"./other.sh"*) pass "a command no rule allows still asks";; *) fail "the hook let a command through: $out";; esac
 
 out="$(ask "$WORK/settings-fail-closed.json" "echo hello-live")"
 case "$out" in True*"blocking because onFailure"*) pass "onFailure: block stops the call when the hook cannot start";; *) fail "hook failure did not block: $out";; esac

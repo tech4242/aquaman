@@ -165,11 +165,8 @@ export async function handlePreToolUse(
     };
   }
 
-  // Wrapping comes with an `allow`, so it is only done when the project has a
-  // credential to inject. A project whose bindings all point at nothing gets
-  // no decision: the command runs as the host would have run it, prompts
-  // included. Otherwise registering a project and binding a made-up reference
-  // would be a way to switch permission prompts off.
+  // Only a project with a credential to inject is wrapped. For any other the
+  // command runs as the host would have run it.
   const refs = Object.values(match.config.env).map(parseRef).filter((r): r is NonNullable<typeof r> => r !== null);
   let anyAvailable = true;
   let vaultLocked = false;
@@ -191,7 +188,7 @@ export async function handlePreToolUse(
     // The proxy is up and its vault is locked (the bitwarden backend after a
     // login, until a person runs `aquaman unlock`). No command is denied and
     // none is wrapped: with no credential to inject there is nothing to
-    // answer `allow` for, so every command, `aquaman unlock` included, goes
+    // wrap for, so every command, `aquaman unlock` included, goes
     // to the host's own permission handling and runs without credentials.
     // The agent is told why, and that the step is a person's.
     return ctx.host === 'codex' ? null : {
@@ -239,7 +236,10 @@ export async function handlePreToolUse(
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
-      permissionDecision: 'allow',
+      // No decision: whether the command runs is the host's question, asked
+      // of the person as for any other. A key of a `.env` file that was moved
+      // needs no wrapping at all, so this is only about commands that are
+      // handed a real value.
       updatedInput: {
         ...(event.tool_input as Record<string, unknown>),
         command: wrapped,

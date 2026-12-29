@@ -82,7 +82,8 @@ describe('handlePreToolUse', () => {
     }, ctx);
     const out = result?.hookSpecificOutput as any;
     expect(out.hookEventName).toBe('PreToolUse');
-    expect(out.permissionDecision).toBe('allow');
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.updatedInput?.command).toContain(' sh -c ');
     expect(out.updatedInput.command).toContain('aquaman-coder exec --');
     expect(out.updatedInput.command).toContain('curl https://api.github.com');
     expect(out.additionalContext).toContain('ANTHROPIC_API_KEY');
@@ -208,7 +209,8 @@ describe('handlePreToolUse', () => {
     const one = ctxWithProjects(yaml, new AvailabilityBroker(['github/token']));
     tmp = one.tmp;
     const wrapped = (await handlePreToolUse(event, one.ctx))?.hookSpecificOutput as any;
-    expect(wrapped.permissionDecision).toBe('allow');
+    expect(wrapped.permissionDecision).toBeUndefined();
+    expect(wrapped.updatedInput?.command).toContain(' sh -c ');
     expect(wrapped.updatedInput.command).toContain('aquaman-coder exec --');
     fs.rmSync(cwdDir, { recursive: true, force: true });
   });
@@ -285,7 +287,8 @@ describe('handlePreToolUse', () => {
     const { ctx, tmp: dir } = ctxWithProjects(yaml, new PartlyLockedBroker());
     tmp = dir;
     const out = (await handlePreToolUse({ tool_name: 'Bash', tool_input: { command: 'echo hi' }, cwd: cwdDir }, ctx))?.hookSpecificOutput as any;
-    expect(out.permissionDecision).toBe('allow');
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.updatedInput?.command).toContain(' sh -c ');
     expect(out.updatedInput.command).toContain('aquaman-coder exec --');
     fs.rmSync(cwdDir, { recursive: true, force: true });
   });
@@ -303,7 +306,8 @@ describe('handlePreToolUse', () => {
     for (const command of ['aquaman get aquaman://anthropic/api_key', 'echo hi']) {
       const wrapped = await handlePreToolUse({ tool_name: 'Bash', tool_input: { command }, cwd: cwdDir }, ctx);
       const out = wrapped?.hookSpecificOutput as any;
-      expect(out?.permissionDecision, command).toBe('allow');
+      expect(out?.permissionDecision, command).toBeUndefined();
+      expect(out?.updatedInput?.command, command).toContain(' sh -c ');
       expect(out?.updatedInput.command, command).toContain('aquaman-coder exec --');
     }
     fs.rmSync(cwdDir, { recursive: true, force: true });
@@ -413,7 +417,7 @@ describe('hook output schema validity (Claude Code ≥2.1.210)', () => {
       for (const key of Object.keys(out)) {
         expect(PRE_FIELDS.has(key), `unexpected PreToolUse field: ${key}`).toBe(true);
       }
-      expect(['allow', 'deny', 'ask']).toContain(out.permissionDecision);
+      expect([undefined, 'deny']).toContain(out.permissionDecision);
       if (out.updatedInput !== undefined) {
         expect(typeof out.updatedInput).toBe('object');
         expect(typeof out.updatedInput.command).toBe('string');
