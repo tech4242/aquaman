@@ -255,7 +255,7 @@ export interface Judgement { action: Action; why?: string; service?: string; add
 export function judge(file: string, name: string, kind: KeyKind | null, home: string = os.homedir()): Judgement {
   if (PUBLIC_NAME.test(name)) return { action: 'stays', why: 'Its name puts it into pages sent to the browser, where anyone can read it. The request has to go through a server of yours.' };
   const swap = kind?.swap;
-  if (!swap) return { action: 'stays', why: 'The program needs the value itself.' };
+  if (!swap) return { action: 'stays', why: 'The program needs the value itself, so a local token cannot take its place.' };
   let text: string;
   try { text = fs.readFileSync(file, 'utf-8'); } catch { return { action: 'stays', why: 'The file cannot be read.' }; }
   const known = { service: swap.service, address: swap.address };

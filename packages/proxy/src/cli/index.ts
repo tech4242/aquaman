@@ -5370,7 +5370,7 @@ registerKeyCommands(program, {
   readLog: async () => {
     const logger = createAuditLogger({ logDir: loadConfig().audit.logDir, enabled: true, readOnly: true });
     await logger.initialize();
-    return logger.tail(1000);
+    return logger.tail(20_000);
   },
   bringUp: async (json) => {
     const result: Record<string, any> = { ok: false, version: VERSION, human_steps: [] as string[] };

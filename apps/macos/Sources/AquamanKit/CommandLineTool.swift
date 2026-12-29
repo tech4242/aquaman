@@ -1,0 +1,108 @@
+import Foundation
+
+public struct Reply {
+  public var code: Int32
+  public var out: Data
+  public var err: String
+  public init(code: Int32, out: Data, err: String = "") { self.code = code; self.out = out; self.err = err }
+}
+
+public enum ToolError: LocalizedError {
+  case missing, old, unclear(String)
+  public var errorDescription: String? {
+    switch self {
+    case .missing: return "The aquaman command is not installed."
+    case .old: return "The installed aquaman command is older than this app."
+    case .unclear(let text): return text.isEmpty ? "The aquaman command gave no answer." : text
+    }
+  }
+  public var fix: String? {
+    switch self {
+    case .missing: return "brew install tech4242/tap/aquaman"
+    case .old: return "brew upgrade aquaman"
+    case .unclear: return nil
+    }
+  }
+}
+
+public protocol Tool: Sendable { func run(_ args: [String]) async throws -> Reply }
+
+/** The installed `aquaman` command. The app does everything through it and nothing beside it. */
+public final class CommandLineTool: Tool, @unchecked Sendable {
+  private let given: String?
+  private let lock = NSLock()
+  private var found: (tool: String, path: String)?
+
+  /** `path`: the command to run, when the bundle names one. */
+  public init(path: String? = nil) { given = path }
+
+  static let folders = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+  public func run(_ args: [String]) async throws -> Reply {
+    try await withCheckedThrowingContinuation { done in
+      DispatchQueue.global(qos: .userInitiated).async {
+        do { done.resume(returning: try self.runNow(args)) } catch { done.resume(throwing: error) }
+      }
+    }
+  }
+
+  private func locate() throws -> (tool: String, path: String) {
+    lock.lock(); defer { lock.unlock() }
+    if let found, FileManager.default.isExecutableFile(atPath: found.tool) { return found }
+    // An app is started with a bare PATH. Node, the vault's own tool and the
+    // agents are found where the person's terminal finds them.
+    var path = Self.terminalPath()
+    for folder in Self.folders + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] where !path.contains(folder) { path.append(folder) }
+    let tools = given.map { [$0] } ?? (Self.folders + path).map { $0 + "/aquaman" }
+    guard let tool = tools.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { throw ToolError.missing }
+    let here = (tool: tool, path: path.joined(separator: ":"))
+    found = here
+    return here
+  }
+
+  static func terminalPath() -> [String] {
+    let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+    guard ["/bin/zsh", "/bin/bash"].contains(shell) else { return [] }
+    let p = Process(), out = Pipe()
+    p.executableURL = URL(fileURLWithPath: shell)
+    p.arguments = ["-lic", "printf '\\n__PATH__%s\\n' \"$PATH\""]
+    p.standardInput = FileHandle.nullDevice; p.standardOutput = out; p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return [] }
+    // A start-up file that waits for something must not hold up the app.
+    DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+    let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+    guard let line = text.split(separator: "\n").last(where: { $0.hasPrefix("__PATH__") }) else { return [] }
+    return line.dropFirst(8).split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+  }
+
+  private func runNow(_ args: [String]) throws -> Reply {
+    let here = try locate()
+    let p = Process(), out = Pipe(), err = Pipe()
+    p.executableURL = URL(fileURLWithPath: here.tool)
+    p.arguments = args
+    var env = ProcessInfo.processInfo.environment
+    env["PATH"] = here.path
+    p.environment = env
+    p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+    p.standardInput = FileHandle.nullDevice; p.standardOutput = out; p.standardError = err
+    do { try p.run() } catch { throw ToolError.unclear(error.localizedDescription) }
+    var said = Data()
+    let both = DispatchGroup()
+    both.enter()
+    DispatchQueue.global().async { said = err.fileHandleForReading.readDataToEndOfFile(); both.leave() }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    both.wait(); p.waitUntilExit()
+    return Reply(code: p.terminationStatus, out: data, err: String(decoding: said, as: UTF8.self))
+  }
+}
+
+extension Tool {
+  /** Runs a command and reads the one JSON object it prints, whatever its exit code. */
+  func ask<T: Decodable>(_ type: T.Type, _ args: [String]) async throws -> T {
+    let r = try await run(args)
+    if let value = try? JSONDecoder().decode(T.self, from: r.out) { return value }
+    if r.err.contains("unknown command") || r.err.contains("unknown option") { throw ToolError.old }
+    throw ToolError.unclear(r.err.trimmingCharacters(in: .whitespacesAndNewlines))
+  }
+}

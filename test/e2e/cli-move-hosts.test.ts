@@ -78,6 +78,12 @@ describe('aquaman move hermes', () => {
     // The plugin comes from Hermes's own catalog.
     expect(r.out).toContain('hermes plugins install aquaman --enable');
     expect(JSON.stringify(fakeHermesCalls(bin))).not.toContain('WEATHER_TOKEN');
+    // It is listed from then on, without Hermes's settings being read again.
+    const listed = JSON.parse(await new Promise<string>((resolve) => {
+      const child = spawn(process.execPath, [CLI, 'keys', '--json'], { env: { PATH: '/usr/bin:/bin', HOME: home, AQUAMAN_CONFIG_DIR: home }, stdio: ['ignore', 'pipe', 'ignore'] });
+      let out = ''; child.stdout.on('data', (d) => { out += d; }); child.on('exit', () => resolve(out));
+    }));
+    expect(listed.agents).toEqual([{ host: 'hermes', service: 'anthropic', name: 'ANTHROPIC_API_KEY', uses_today: 0 }]);
     expect(await run()).toMatchObject({ code: 0, out: expect.stringContaining('holds no key that can be moved') });
   }, 60_000);
 

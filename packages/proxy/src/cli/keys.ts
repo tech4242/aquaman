@@ -125,6 +125,21 @@ export function usesIn(entries: LogEntry[]): Use[] {
   return out.reverse();
 }
 
+/** The agent hosts whose keys were moved. Names only, and only to show them: nothing is decided on this file. */
+interface AgentKey { host: HostName; profile?: string; service: string; name: string }
+const agentsFile = (): string => path.join(getConfigDir(), 'agents.json');
+function agentKeys(): AgentKey[] {
+  try {
+    const all = JSON.parse(fs.readFileSync(agentsFile(), 'utf-8'));
+    return Array.isArray(all) ? all.filter((a) => isHostName(a?.host) && typeof a.service === 'string' && typeof a.name === 'string') : [];
+  } catch { return []; }
+}
+function noteAgentKeys(added: AgentKey[]): void {
+  const id = (a: AgentKey): string => `${a.host} ${a.profile ?? ''} ${a.name}`;
+  const kept = agentKeys().filter((a) => !added.some((b) => id(a) === id(b)));
+  try { fs.writeFileSync(agentsFile(), JSON.stringify([...kept, ...added], null, 2), { mode: 0o600 }); } catch { /* the list is shorter, nothing else */ }
+}
+
 export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): void {
   const fail = (json: boolean, result: Record<string, unknown>, code = 1): never => {
     if (json) console.log(JSON.stringify({ ...result, status: result['status'] ?? 'error' }, null, 2));
@@ -175,6 +190,7 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
     if (!wired.ok) {
       fail(json, { status: 'failed', host, code: 'host_not_changed', error: `The keys are in your vault, but ${called} still uses its own copy: ${wired.error}`, ...(wired.fix ? { fix: wired.fix } : {}), results: taken.results });
     }
+    noteAgentKeys(stored.map((r) => ({ host, ...(profile ? { profile } : {}), service: r.service, name: r.name })));
     const plugin = pluginPresent(host, profile) ? null : pluginInstall(host, profile).join(' ');
     const copies = host === 'openclaw' ? backupsWithKeys(await hostFile(host, profile)) : [];
     const result = { ...taken, ...(copies.length ? { copies } : {}), status: stored.length === taken.results.length ? 'moved' : 'partly', host, ...(wired.ok && wired.note ? { note: wired.note } : {}), ...(plugin ? { plugin_install: plugin } : {}), results: taken.results.map((r: any) => (r.status === 'stored' ? { ...r, status: 'moved' } : r)) };
@@ -253,20 +269,26 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         const mine = uses.filter((u) => u.caller === `project:${k.project}` && u.service === k.service);
         return { ...k, state: stateOf(k.file, k.name), ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length };
       });
+      // Agent hosts share one local token, so a use is known by its service and not by the host.
+      const agents = agentKeys().map((a) => {
+        const mine = uses.filter((u) => u.caller === 'loopback' && u.service === a.service);
+        return { ...a, ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length };
+      });
       const problem = pid === null ? { error: 'aquaman is not running, so apps whose keys were moved cannot reach their services', fix: 'aquaman start' }
         : listed && 'error' in listed ? { error: listed.error }
         : answer?.keys === undefined ? { error: answer?.error ?? 'The daemon did not answer', code: answer?.code, fix: answer?.fix }
         : answer.origin === null ? { error: 'The address apps send their requests to is not switched on', fix: 'aquaman start' } : null;
       if (json) {
-        console.log(JSON.stringify({ v: 1, version: helpers.version, daemon, backend: loadConfig().credentials.backend, ...(problem ?? {}), origin: answer?.origin ?? null, dialogs: answer?.dialogs ?? false, keys: list, recent: uses.slice(0, 20) }, null, 2));
+        console.log(JSON.stringify({ v: 1, version: helpers.version, daemon, backend: loadConfig().credentials.backend, ...(problem ?? {}), origin: answer?.origin ?? null, dialogs: answer?.dialogs ?? false, keys: list, agents, recent: uses.slice(0, 20) }, null, 2));
         process.exit(0);
       }
       if (problem) { console.error(problem.error); if (problem.fix) console.error(`Fix: ${problem.fix}`); if (list.length === 0) process.exit(1); }
-      if (list.length === 0) console.log('No keys were moved yet. To find some: aquaman scan');
+      if (list.length + agents.length === 0) console.log('No keys were moved yet. To find some: aquaman scan');
       for (const k of list) {
-        console.log(`${k.id}  ${k.name.padEnd(24)} ${k.project}  ${k.last_used ? `last used ${k.last_used.slice(0, 16).replace('T', ' ')}` : 'not used yet'}`);
+        console.log(`${k.id}  ${k.name.padEnd(24)} ${k.project}  ${k.last_used ? `last used ${k.last_used.slice(0, 16).replace('T', ' ')}` : 'no use recorded'}`);
         if (k.state !== 'ok') console.log(`          ${k.state === 'gone' ? `The file is gone: ${short(k.file)}` : `The file was changed: ${short(k.file)}`}. To end its token: aquaman keys revoke ${k.id}`);
       }
+      for (const a of agents) console.log(`${'agent'.padEnd(8)}  ${a.name.padEnd(24)} ${a.host}${a.profile ? ` (${a.profile})` : ''}  ${a.last_used ? `last used ${a.last_used.slice(0, 16).replace('T', ' ')}` : 'no use recorded'}`);
       process.exit(0);
     });
 
