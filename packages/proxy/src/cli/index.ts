@@ -2258,10 +2258,15 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
   if ((!running || restartFor !== null) && result.config.backend === '1password' && !onePasswordWithoutPrompts(process.env)) {
     // 1Password's app keeps a Touch ID approval for the terminal `op` runs in.
     // A daemon started from here has none, so every read would ask again.
-    // Checked before anything is stopped or written, like the password above.
-    result.daemon = { running: false, started: false, socket: socketPath };
+    // Nothing is stopped. The listener is written into the config all the
+    // same: the daemon the person starts by hand is then the one asked for.
+    if (enableLoopback) {
+      enableLoopback();
+      result.loopback = { ...result.loopback, enabled: true, changed: true };
+    }
+    result.daemon = { running, started: false, socket: socketPath };
     result.error = '1Password asks for Touch ID per terminal, and a daemon started by this command has no terminal, so it would ask on every read';
-    result.fix = 'A person runs `aquaman daemon` in a terminal of their own and approves 1Password once there, then this command is run again. For a daemon with no terminal, use a 1Password service account (OP_SERVICE_ACCOUNT_TOKEN)';
+    result.fix = `A person runs ${restartFor !== null ? '\`aquaman stop\`, then ' : ''}\`aquaman daemon\` in a terminal of their own and approves 1Password once there, then this command is run again. For a daemon with no terminal, use a 1Password service account (OP_SERVICE_ACCOUNT_TOKEN)`;
     result.human_steps.push('run `aquaman daemon` in a terminal of your own and approve the 1Password prompt there (an agent cannot do this step)');
     if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
     finish(1);
