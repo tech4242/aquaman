@@ -83,6 +83,8 @@ jobs:
           printf '%s\n' 11.5.1 "$v" | sort -V -C || { echo "::error::npm $v < 11.5.1, no Trusted Publishing"; exit 1; }
       - run: npm publish --workspace=aquaman-proxy --access public --provenance
       - run: npm publish --workspace=aquaman-plugin --access public --provenance
+      # Its lockfile names aquaman-proxy as the registry has it, so it is made now.
+      - run: node scripts/lock-coder.mjs
       - run: npm publish --workspace=aquaman-coder --access public --provenance
 
   pypi-publish:

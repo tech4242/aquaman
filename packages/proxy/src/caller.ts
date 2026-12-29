@@ -14,7 +14,7 @@ import type { AgentHost } from './core/credentials/agent-access.js';
 export type Caller =
   /** The owner-only Unix socket: the person, or software running as them. */
   | { kind: 'operator' }
-  /** The loopback listener with an agent host's token. `host` is absent for the shared token, which does not say who holds it. */
+  /** The loopback listener with an agent host's token, or the socket on behalf of one (`ON_BEHALF_HEADER`). `host` is absent for the shared token, which does not say who holds it. */
   | { kind: 'loopback'; host?: AgentHost }
   /** The loopback listener with the route token: a program routed with `--via-proxy`. */
   | { kind: 'route' }
@@ -32,6 +32,13 @@ export const CACHE_DROP_PATH = '/_cache/drop';
 
 /** `POST` here lists, moves, puts back, replaces or revokes the keys of projects (move/keys-endpoint.ts). */
 export const KEYS_PATH = '/_keys';
+
+/**
+ * On the socket, the agent host that a program there works for: what
+ * aquaman's plugin inside OpenClaw sends for the gateway is OpenClaw's
+ * request. Saying so only takes rights away, so it is believed as it is.
+ */
+export const ON_BEHALF_HEADER = 'x-aquaman-agent';
 
 export const CALLER_KINDS: readonly CallerKind[] = ['operator', 'loopback', 'route', 'project', 'agent', 'anonymous'];
 

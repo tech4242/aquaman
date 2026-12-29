@@ -148,14 +148,14 @@ describe('HttpInterceptor: fetch argument shapes', () => {
     }));
     const { method, headers, body } = calls[0].init;
     expect(method).toBe('POST');
-    expect([...(headers as Headers).keys()]).toEqual(['content-type']);
+    expect([...(headers as Headers).keys()]).toEqual(['content-type', 'x-aquaman-agent']);
     expect(await new Response(body).text()).toBe('{"text":"hi"}');
   });
 
   it('lets the init given beside a Request object win over it', async () => {
     await globalThis.fetch(new Request('https://api.telegram.org/bot123/x'), { method: 'DELETE', headers: { 'x-api-key': 'caller-key', accept: 'text/plain' } });
     expect(calls[0].init.method).toBe('DELETE');
-    expect([...(calls[0].init.headers as Headers).entries()]).toEqual([['accept', 'text/plain']]);
+    expect([...(calls[0].init.headers as Headers).entries()]).toEqual([['accept', 'text/plain'], ['x-aquaman-agent', 'openclaw']]);
   });
 
   it('leaves a Request object for an unmapped host alone', async () => {
@@ -183,7 +183,7 @@ describe('HttpInterceptor: fetch argument shapes', () => {
     await globalThis.fetch('https://api.telegram.org/bot123/sendMessage', {
       headers: [['AUTHORIZATION', 'Bearer caller-token'], ['x-API-key', 'caller-key'], ['Accept', 'application/json']],
     });
-    expect(calls[0].init.headers).toEqual([['Accept', 'application/json']]);
+    expect([...(calls[0].init.headers as Headers).entries()]).toEqual([['accept', 'application/json'], ['x-aquaman-agent', 'openclaw']]);
   });
 });
 

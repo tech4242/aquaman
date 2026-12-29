@@ -14,7 +14,7 @@ import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import type { CredentialStore } from '../core/credentials/store.js';
+import { fresh, type CredentialStore } from '../core/credentials/store.js';
 import type { ProjectToken, ProjectTokens } from '../core/credentials/project-tokens.js';
 import { projectLabel, isProjectToken } from '../core/credentials/project-tokens.js';
 import { isVaultLocked } from '../core/credentials/vault-lock.js';
@@ -132,11 +132,6 @@ export async function planTogether(file: string, name: string, origin: string): 
 }
 
 export interface KeyDeps { store: CredentialStore; tokens: ProjectTokens; credentialKey(service: string): string }
-
-export async function fresh(store: CredentialStore, service: string, key: string): Promise<string | null> {
-  const cached = store as CredentialStore & { getFresh?: (service: string, key: string) => Promise<string | null> };
-  return cached.getFresh ? cached.getFresh(service, key) : store.get(service, key);
-}
 
 /**
  * Stores the value and says under which key. A stored value is never

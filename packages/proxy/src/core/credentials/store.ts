@@ -58,6 +58,10 @@ export interface CredentialStore {
    * reference is its own item.
    */
   itemIdentity?(service: string, key: string): string;
+  /** On a store that keeps values in memory (`CachingStore`): read past that. */
+  getFresh?(service: string, key: string): Promise<string | null>;
+  /** On the same: a value that is not there is remembered for as long as one that is. */
+  getKeepingMiss?(service: string, key: string): Promise<string | null>;
   /**
    * On a backend that a person's session opens (`bitwarden`), and on
    * wrappers around one; see vault-lock.ts. Absent everywhere else.
@@ -75,6 +79,11 @@ export interface CredentialStore {
    * confirmed the session; with null it asks the CLI every time.
    */
   sessionStamp?(): string | null;
+}
+
+/** The value as the vault has it now, past any copy in memory. */
+export async function fresh(store: CredentialStore, service: string, key: string): Promise<string | null> {
+  return store.getFresh ? store.getFresh(service, key) : store.get(service, key);
 }
 
 export interface CredentialStoreOptions {

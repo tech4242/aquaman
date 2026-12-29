@@ -14,15 +14,15 @@
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import type { CredentialStore } from './store.js';
+import { fresh, type CredentialStore } from './store.js';
 import { OneAtATime } from './one-at-a-time.js';
 import { isVaultLocked } from './vault-lock.js';
 import { RESERVED_SERVICE, PROJECT_TOKENS_KEY } from './reserved.js';
 
 export const PROJECT_TOKEN_PREFIX = 'aqm_pt_';
 const TOKEN = /^aqm_pt_[0-9a-f]{48}$/;
-/** One of them anywhere in a text. */
-export const PROJECT_TOKEN_ANYWHERE = /aqm_pt_[0-9a-f]{48}/;
+/** A project's token or an agent host's, anywhere in a text. */
+export const LOCAL_TOKEN_ANYWHERE = /aqm_(?:pt|lb)_[0-9a-f]{48}/;
 /** A token that is not known makes the record be read again, but not more often than this. */
 const REREAD_MS = 5000;
 const REREAD_MAX_MS = 15 * 60_000;
@@ -73,8 +73,7 @@ export class ProjectTokens {
   constructor(private store: CredentialStore) {}
 
   private async read(): Promise<ProjectToken[]> {
-    const cached = this.store as CredentialStore & { getFresh?: (service: string, key: string) => Promise<string | null> };
-    const raw = cached.getFresh ? await cached.getFresh(RESERVED_SERVICE, PROJECT_TOKENS_KEY) : await this.store.get(RESERVED_SERVICE, PROJECT_TOKENS_KEY);
+    const raw = await fresh(this.store, RESERVED_SERVICE, PROJECT_TOKENS_KEY);
     if (raw === null) return [];
     let parsed: { v?: unknown; tokens?: unknown } | null;
     try { parsed = JSON.parse(raw); } catch { parsed = null; }

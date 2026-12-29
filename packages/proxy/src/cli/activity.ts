@@ -1,0 +1,54 @@
+/** The audit log as a person reads it: one line for a request, a value handed out or a change. */
+
+import { unansweredIntents } from '../audit-record.js';
+import { AGENT_TITLE, isAgentHost } from '../core/credentials/agent-access.js';
+import type { CredentialAccess } from '../core/types.js';
+
+export interface LogEntry { id: string; timestamp: Date | string; type: string; data: unknown }
+
+export interface Activity {
+  id: string; at: string; caller: string; service: string;
+  kind: 'request' | 'read' | 'change'; what: string; status?: number;
+  /** `blocked`: aquaman refused it. `failed`: it was sent, or tried, and did not work. */
+  result: 'ok' | 'blocked' | 'failed' | 'unknown'; error?: string;
+}
+
+/** The log as a list a person can read, newest first: one line for a request, whatever number of entries it has. */
+export function activityIn(entries: LogEntry[]): Activity[] {
+  const unanswered = unansweredIntents(entries);
+  const out: Activity[] = [];
+  for (const e of entries) {
+    const d = e.data as CredentialAccess;
+    if (e.type !== 'credential_access' || d.pruned || (d.phase === 'intent' && !unanswered.has(e.id))) continue;
+    const kind = d.method ? 'request' : d.operation === 'read' ? 'read' : d.operation === 'rotate' ? 'change' : 'request';
+    const result = d.phase === 'intent' ? 'unknown'
+      : d.success ? ((d.status ?? 200) < 400 ? 'ok' : 'failed')
+      : d.phase === 'outcome' || (d.status ?? 0) >= 500 ? 'failed' : 'blocked';
+    out.push({
+      id: e.id, at: new Date(e.timestamp).toISOString(), caller: d.caller ?? '', service: d.service, kind,
+      what: d.method ? `${d.method} ${withoutService(d.path ?? '', d.service)}` : kind === 'read' ? 'key given to a command' : changeSaid(d.path ?? ''),
+      ...(d.status === undefined ? {} : { status: d.status }), result, ...(d.error ? { error: d.error } : {}),
+    });
+  }
+  return out.reverse();
+}
+
+/** The path as the vendor sees it; the service has a column of its own. */
+const withoutService = (at: string, service: string): string => at.startsWith(`/${service}/`) ? at.slice(service.length + 1) : at || '/';
+
+function changeSaid(where: string): string {
+  const [, root, action, on, name] = where.split('/');
+  if (root === '_keys') {
+    if (action === 'agent') return `${isAgentHost(name) ? AGENT_TITLE[name] : name}'s access ${on === 'on' ? 'turned on' : 'ended'}`;
+    const said = { move: 'key moved into the vault', restore: 'key put back into its file', replace: 'key replaced', revoke: 'access ended' }[action ?? ''];
+    if (said) return action === 'replace' ? said : `${said}: ${on}`;
+  }
+  return { '/broker/resolve': 'key given to a command', '/broker/route': 'app routed', '/broker/request': 'key asked for', '/_vault/unlock': 'vault unlocked', '/_vault/lock': 'vault locked', '/_cache/drop': 'stored copies dropped', '/_service/consent': 'start at login', '/_services/approve': 'service approved' }[where] ?? where;
+}
+
+/** What a caller used a service's key for: when last, and how often since midnight. A refused request used none. */
+export function usage(activity: Activity[], used: (a: Activity) => boolean): { last_used?: string; uses_today: number } {
+  const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  const mine = activity.filter((a) => a.kind === 'request' && a.result !== 'blocked' && used(a));
+  return { ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((a) => new Date(a.at) >= midnight).length };
+}

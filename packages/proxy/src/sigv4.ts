@@ -387,7 +387,7 @@ export function signSigV4(input: SigV4SignInput): SigV4Signature {
 }
 
 /** Inbound headers that are part of the client's own signature, or name where it wanted the request to go. Never forwarded. */
-const SIGV4_INBOUND_AUTH_HEADERS = new Set(['authorization', 'host', 'x-amz-date', 'x-amz-security-token', 'x-amz-content-sha256', 'x-aquaman-token']);
+const SIGV4_INBOUND_AUTH_HEADERS = new Set(['authorization', 'host', 'x-amz-date', 'x-amz-security-token', 'x-amz-content-sha256', 'x-aquaman-token', 'x-aquaman-agent']);
 /** Headers that belong to the connection between client and proxy, not to the request. */
 const HOP_BY_HOP_HEADERS = new Set(['connection', 'keep-alive', 'proxy-authorization', 'proxy-authenticate', 'proxy-connection', 'te', 'upgrade', 'expect']);
 

@@ -19,14 +19,16 @@ public struct Entry: Identifiable, Hashable {
 
 /** Something that needs the person, with the one thing to do about it. */
 public struct Todo: Identifiable {
-  public var id: String { title }
+  public var id: String { "\(title)\n\(detail)" }
   public var title: String
   public var detail: String
-  public var button: String
+  public var button = "Copy"
+  /** A command to paste, when that is the thing to do. */
+  var copies: String?
   public var urgent: Bool
   /** Shows a part of the window; otherwise it does the thing itself. */
   var shows = false
-  public var act: @MainActor (Store) -> Void
+  public var act: @MainActor (Store) -> Void = { _ in }
 }
 
 let serviceNames = ["anthropic": "Anthropic", "openai": "OpenAI", "github": "GitHub", "xai": "xAI", "huggingface": "Hugging Face", "elevenlabs": "ElevenLabs", "aws": "AWS", "openrouter": "OpenRouter", "deepseek": "DeepSeek", "cloudflare-ai": "Cloudflare AI", "aquaman-proxy": "aquaman", "aquaman_internal": "aquaman", "aquaman-vault": "aquaman"]
@@ -34,8 +36,9 @@ func serviceName(_ s: String) -> String { serviceNames[s] ?? s.prefix(1).upperca
 
 /** Who asked, as a person would say it. */
 func callerName(_ caller: String, kind: String = "request") -> String {
-  if caller.hasPrefix("agent:") { return ["agent:openclaw": "OpenClaw", "agent:hermes": "Hermes"][caller] ?? String(caller.dropFirst(6)) }
-  if caller.hasPrefix("project:") { return String(caller.dropFirst(8)) }
+  if caller.hasPrefix("agent:") { return hostTitle(String(caller.dropFirst(6))) }
+  // A project's name is a folder's name, which can be anything, an agent's name too.
+  if caller.hasPrefix("project:") { return "Project \(caller.dropFirst(8))" }
   return ["operator": kind == "change" ? "You" : "A command", "loopback": "An agent", "route": "An app", "openshell": "OpenShell", "": "Unknown"][caller] ?? caller
 }
 
@@ -44,7 +47,7 @@ extension Store {
   public var entries: [Entry] {
     let plain = (scan?.keys ?? []).map { k -> Entry in
       let p = k.places.first
-      let state = ["move": "Plain text", "code": "Needs a code change", "host": "Plain text", "stays": "Stays for now"][k.action ?? ""] ?? "In an AI chat"
+      let state = ["move": "Plain text", "code": "Code needs a change", "host": "Plain text", "stays": "Stays for now"][k.action ?? ""] ?? "In an AI chat"
       return Entry(id: "f:\(k.ref)", of: .found(k), group: k.action == nil ? "AI chats" : p?.project ?? hostName(p?.file) ?? "Elsewhere", file: p?.file ?? "",
                    name: p?.name.map(lastPart) ?? k.label, service: k.label, state: state, detail: k.tail.map { "ends in \($0)" } ?? "",
                    dot: k.replace ? .red : k.action == "stays" ? .secondary : .orange, inVault: false)
@@ -74,13 +77,15 @@ extension Store {
   public var todos: [Todo] {
     var out: [Todo] = []
     if let app = appVersion, let tool = vault?.version, tool.compare(app, options: .numeric) == .orderedAscending {
-      out.append(Todo(title: "The aquaman command is older than this app", detail: "In a terminal: brew upgrade aquaman", button: "Copy", urgent: true) { _ in copy("brew upgrade aquaman") })
+      out.append(Todo(title: "The aquaman command is older than this app", detail: "Open the Terminal app and paste: brew upgrade aquaman", copies: "brew upgrade aquaman", urgent: true))
     }
     if isOff {
       out.append(Todo(title: "aquaman is not running", detail: "Apps whose keys are in your vault cannot reach their services.", button: "Start", urgent: true) { s in Task { await s.start() } })
     } else if running, let problem = vault?.error {
-      if let fix = Notice(.problem, "", fix: vault?.fix).fix, fix != "aquaman start" {
-        out.append(Todo(title: problem, detail: "In a terminal: \(fix)", button: "Copy", urgent: true) { _ in copy(fix) })
+      let n = Notice(.problem, problem, fix: vault?.fix)
+      if let fix = n.fix, fix != "aquaman start" {
+        out.append(n.isCommand ? Todo(title: problem, detail: "Open the Terminal app and paste: \(fix)", copies: fix, urgent: true)
+          : Todo(title: problem, detail: fix, button: "Try again", urgent: true) { s in Task { await s.refresh() } })
       } else { out.append(Todo(title: problem, detail: "Starting it again usually helps.", button: "Start again", urgent: true) { s in Task { await s.start() } }) }
     }
     for k in keys("host") {
@@ -91,7 +96,7 @@ extension Store {
       })
     }
     if logIsWhole == false {
-      out.append(Todo(title: "The activity log was changed", detail: "Entries are missing or were altered. In a terminal: aquaman audit verify", button: "Copy", urgent: true) { _ in copy("aquaman audit verify") })
+      out.append(Todo(title: "The activity log was changed", detail: "Entries are missing or were altered. For details, open the Terminal app and paste: aquaman audit verify", copies: "aquaman audit verify", urgent: true))
     }
     for a in agents ?? [] where a.access != "off" {
       guard let p = a.problem else { continue }
@@ -103,16 +108,20 @@ extension Store {
       let named = places.prefix(3).joined(separator: ", ") + (places.count > 3 ? " and \(plural(places.count - 3, "more project"))" : "")
       out.append(Todo(title: "\(plural(ready.count, "key")) can move to your vault now", detail: "\(named). The apps need no change.", button: "Review", urgent: false, shows: true) { s in s.filter = .plain; s.selected = nil; s.page = .keys })
     }
-    let exposed = scan?.keys.filter(\.replace) ?? []
+    let exposed = exposed
     if !exposed.isEmpty {
       out.append(Todo(title: "\(plural(exposed.count, "key")) \(exposed.count == 1 ? "is" : "are") in your AI chats", detail: "Make a new key where you got it, and delete the old one there.", button: "Review", urgent: false, shows: true) { s in s.show(key: "f:\(exposed[0].ref)") })
     }
     let lost = (vault?.keys ?? []).filter { $0.state == "gone" || $0.state == "changed" }
     if !lost.isEmpty {
-      out.append(Todo(title: "\(plural(lost.count, "project file")) no longer \(lost.count == 1 ? "holds its" : "hold their") local token", detail: "The file was changed, moved or deleted.", button: "Review", urgent: false, shows: true) { s in s.show(key: "v:\(lost[0].id)") })
+      out.append(Todo(title: "\(plural(lost.count, "project file")) no longer \(lost.count == 1 ? "holds" : "hold") aquaman's stand-in", detail: "The file was changed, moved or deleted.", button: "Review", urgent: false, shows: true) { s in s.show(key: "v:\(lost[0].id)") })
     }
-    for file in (agents ?? []).flatMap({ $0.backups ?? [] }) {
-      out.append(Todo(title: "OpenClaw kept a backup with an old key", detail: "Once OpenClaw works, you can delete \((file as NSString).lastPathComponent).", button: "Show in Finder", urgent: false) { _ in reveal(file) })
+    let copies = (agents ?? []).flatMap { $0.backups ?? [] }
+    if let first = copies.first {
+      out.append(Todo(title: "OpenClaw kept \(copies.count == 1 ? "a backup" : "\(copies.count) backups") with an old key", detail: "Once OpenClaw works, you can delete \(copies.count == 1 ? (first as NSString).lastPathComponent : "them").", button: "Show in Finder", urgent: false) { _ in reveal(copies) })
+    }
+    if scan?.unread.time == true || lookFailed {
+      out.append(Todo(title: "The last look for keys did not finish", detail: scan == nil ? "Nothing is known about your files yet." : "There may be more keys than shown.", button: "Look again", urgent: false) { s in Task { await s.look() } })
     }
     if let denied = scan?.unread.denied, !denied.isEmpty {
       out.append(Todo(title: "macOS did not let aquaman look everywhere", detail: "Not opened: \(denied.prefix(3).map(tilde).joined(separator: ", ")).", button: "Open Settings", urgent: false) { _ in openAddress("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") })
@@ -126,11 +135,11 @@ extension Store {
 
   /** The plain keys in this agent's own settings. */
   func held(by a: Agent) -> [FoundKey] { keys("host").filter { hostName($0.files.first?.file) == a.title } }
-  func trouble(_ a: Agent) -> Bool { a.access != "off" && (a.problem != nil || !held(by: a).isEmpty) }
+  func trouble(_ a: Agent) -> Bool { a.access != "off" && (a.problem != nil || checks[a.name]?.ok == false || !held(by: a).isEmpty) }
   func state(_ a: Agent) -> (text: String, dot: Color) {
     if a.access == "off" { return ("Access ended", .secondary) }
     if !held(by: a).isEmpty { return ("Still holds a key", .red) }
-    if a.problem != nil { return ("Needs a look", .red) }
+    if a.problem != nil || checks[a.name]?.ok == false { return ("Needs a look", .red) }
     return a.connected == true ? ("Connected", .green) : a.connected == false ? ("Not connected", .secondary) : ("Did not answer", .orange)
   }
 
@@ -140,7 +149,7 @@ extension Store {
   public var headline: String {
     if scan == nil && scanning { return "Looking…" }
     let n = todos.count
-    return n > 0 ? "\(plural(n, "thing")) to look at" : vault == nil ? "One moment…" : looked ? "All calm" : "Welcome to the reef"
+    return n > 0 ? "\(plural(n, "thing")) to look at" : vault == nil ? "One moment…" : scan != nil ? "All calm" : looked ? "Not looked yet" : "Welcome to the reef"
   }
   public var summary: String {
     let kept = entries.filter(\.inVault).count
@@ -156,7 +165,7 @@ extension Store {
     var out: [Good] = []
     if v.daemon.running { out.append(Good(title: "aquaman is running", detail: "Version \(v.version)")) }
     if v.daemon.running, v.error == nil { out.append(Good(title: "Your vault opens", detail: vaultName ?? "")) }
-    if logIsWhole == true { out.append(Good(title: "The activity log is complete", detail: "Nothing was altered or removed")) }
+    if logIsWhole == true { out.append(Good(title: "The activity log checks out", detail: "Its entries follow on from each other")) }
     if v.daemon.starts_at_login { out.append(Good(title: "Starts when you log in", detail: "")) }
     return out
   }

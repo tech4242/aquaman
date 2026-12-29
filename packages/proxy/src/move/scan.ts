@@ -152,8 +152,6 @@ export function isEnvFile(name: string): boolean {
   return ENV_FILE.test(name) && !ENV_EXAMPLE.test(name);
 }
 
-interface Folder { dir: string; envs: string[]; compose: string[]; project: boolean }
-
 /** What one scan has seen so far. */
 class Scan {
   readonly started = Date.now();
@@ -202,18 +200,11 @@ class Scan {
   }
 }
 
-function walk(scan: Scan, dir: string, depth: number, each: (folder: Folder) => void): void {
+function walk(scan: Scan, dir: string, depth: number, each: (envs: string[]) => void): void {
   if (scan.over()) return;
   const entries = scan.list(dir);
-  const folder: Folder = { dir, envs: [], compose: [], project: false };
-  for (const e of entries) {
-    if (PROJECT_MARK.has(e.name)) folder.project = true;
-    if (!e.isFile()) continue;
-    if (e.name === DIRENV || isEnvFile(e.name)) folder.envs.push(path.join(dir, e.name));
-    else if (COMPOSE.test(e.name)) folder.compose.push(path.join(dir, e.name));
-  }
-  if (folder.project) scan.projects += 1;
-  each(folder);
+  if (entries.some((e) => PROJECT_MARK.has(e.name))) scan.projects += 1;
+  each(entries.filter((e) => e.isFile() && (e.name === DIRENV || isEnvFile(e.name))).map((e) => path.join(dir, e.name)));
   if (depth === 0) return;
   for (const e of entries) {
     if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIR.has(e.name) && !e.name.endsWith('.app')) walk(scan, path.join(dir, e.name), depth - 1, each);
@@ -588,8 +579,8 @@ export function scanForKeys(options: ScanOptions = {}): ScanResult {
   const home = options.home ?? os.homedir();
   const scan = new Scan(home, options.budgetMs ?? 60_000, options.now ?? Date.now());
 
-  const onFolder = (folder: Folder): void => {
-    for (const file of folder.envs) {
+  const onFolder = (envs: string[]): void => {
+    for (const file of envs) {
       const got = scan.read(file, FILE_MAX);
       if (!got) continue;
       const project = projectOf(file, home).name;
@@ -601,11 +592,11 @@ export function scanForKeys(options: ScanOptions = {}): ScanResult {
       }
     }
   };
-  for (const file of options.envs ?? []) onFolder({ dir: path.dirname(file), envs: [file], compose: [], project: false });
+  for (const file of options.envs ?? []) onFolder([file]);
   if (options.roots) for (const root of options.roots) walk(scan, path.resolve(root), DEPTH, onFolder);
   else if (!options.envs) {
     // Files of the home folder itself, then each folder in it that is not one of the system's.
-    onFolder({ dir: home, envs: ['.env', '.env.local'].map((n) => path.join(home, n)).filter((f) => fs.existsSync(f)), compose: [], project: false });
+    onFolder(['.env', '.env.local'].map((n) => path.join(home, n)).filter((f) => fs.existsSync(f)));
     for (const e of scan.list(home)) {
       if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIR.has(e.name)) walk(scan, path.join(home, e.name), DEPTH, onFolder);
     }

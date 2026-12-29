@@ -20,12 +20,12 @@ import { wireSecretRefProviders } from '../openclaw/secretref.js';
 import { wireChannelRouting } from '../openclaw/channel-routing.js';
 import { decideResolverCommand, resolverCommandDeps } from '../openclaw/resolver-command.js';
 import { isVendorAddress, VENDOR_ADDRESS } from '../move/openclaw-routes.js';
-import type { HostName } from '../move/hosts.js';
+import type { AgentHost } from '../core/credentials/agent-access.js';
 
 export type HostStep = { ok: true; note?: string } | { ok: false; error: string; fix?: string };
 
 /** The host's own command that installs aquaman's plugin from the host's catalog. */
-export function pluginInstall(host: HostName, profile?: string, version?: string | null): string[] {
+export function pluginInstall(host: AgentHost, profile?: string, version?: string | null): string[] {
   return host === 'hermes'
     ? ['hermes', ...hermesProfileArgs(profile), 'plugins', 'install', 'aquaman', '--enable']
     : ['openclaw', ...openclawProfileArgs(profile), 'plugins', 'install', pluginInstallNeedsCapabilityConsent(version) ? 'clawhub:aquaman-plugin' : 'aquaman-plugin'];
@@ -34,13 +34,13 @@ export function pluginInstall(host: HostName, profile?: string, version?: string
 const pluginDir = (profile?: string): string => path.join(openclawPaths(profile).stateDir, 'extensions', 'aquaman-plugin');
 
 /** The file the host keeps its settings in, as the host has it in this terminal. */
-export async function hostFile(host: HostName, profile?: string): Promise<string> {
+export async function hostFile(host: AgentHost, profile?: string): Promise<string> {
   if (host === 'openclaw') return openclawPaths(profile).configPath;
   return createHermesIntegration({ port: 0, token: '', services: [], config: loadConfig().hermes }).resolveEnvPath(profile);
 }
 
 /** Whether the host can be pointed at the proxy at all. Asked before a person is, so that no yes is for a move that cannot finish. */
-export async function hostReady(host: HostName, profile?: string): Promise<HostStep> {
+export async function hostReady(host: AgentHost, profile?: string): Promise<HostStep> {
   if (host === 'hermes') {
     const hermes = createHermesIntegration({ port: 0, token: '', services: [], config: loadConfig().hermes });
     const info = await hermes.detect();
@@ -61,7 +61,7 @@ export async function hostReady(host: HostName, profile?: string): Promise<HostS
 }
 
 /** Has a token of its own for the host in config.yaml, where the running daemon sees it at once. */
-export function ownToken(host: HostName): LoopbackConfig {
+export function ownToken(host: AgentHost): LoopbackConfig {
   const stored = loadStoredConfig();
   const loopback = withAgentToken(stored.loopback!, host);
   if (loopback[`${host}Token`] !== stored.loopback![`${host}Token`]) saveConfig({ ...stored, loopback });
@@ -69,7 +69,7 @@ export function ownToken(host: HostName): LoopbackConfig {
 }
 
 /** Points the host at the proxy for these services, whose keys the vault holds. */
-export async function wireHost(host: HostName, services: string[], profile?: string): Promise<HostStep> {
+export async function wireHost(host: AgentHost, services: string[], profile?: string): Promise<HostStep> {
   const config = loadConfig();
   if (!config.loopback?.enabled || !config.loopback.token) return { ok: false, error: 'The address the host sends its requests to is not switched on', fix: 'aquaman start' };
   const loopback = ownToken(host);
@@ -126,7 +126,7 @@ export async function wireHost(host: HostName, services: string[], profile?: str
 }
 
 /** Whether aquaman's plugin is there; for Hermes, by asking Hermes. */
-export function pluginPresent(host: HostName, profile?: string): boolean {
+export function pluginPresent(host: AgentHost, profile?: string): boolean {
   if (host === 'openclaw') return fs.existsSync(pluginDir(profile));
   try {
     const out = execFileSync(loadConfig().hermes?.binaryPath || 'hermes', [...hermesProfileArgs(profile), 'plugins', 'list'], { stdio: 'pipe', encoding: 'utf-8', timeout: 30_000, env: helperEnv(process.env, 'hermes') });

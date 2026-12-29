@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleKeys } from './move/keys-endpoint.js';
-import { isProjectToken, PROJECT_TOKEN_ANYWHERE, type ProjectTokens } from './core/credentials/project-tokens.js';
+import { isProjectToken, type ProjectTokens, LOCAL_TOKEN_ANYWHERE } from './core/credentials/project-tokens.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
 import { type CredentialStore, generateId } from './core/index.js';
@@ -56,8 +56,8 @@ import { linkRequestPlan, linkUnreadableReply } from './link-request.js';
 import { isVaultLocked as isLockedVault, VAULT_LOCKED_CODE, VAULT_UNLOCK_FIX } from './core/credentials/vault-lock.js';
 import { isVaultToolError } from './core/credentials/vault-cli.js';
 import { handleVaultUnlock, handleVaultLock, VAULT_UNLOCK_PATH, VAULT_LOCK_PATH } from './vault-session.js';
-import { AGENT_HOSTS, type AgentAccess, type AgentHost } from './core/credentials/agent-access.js';
-import { type Caller, type Endpoint, CACHE_DROP_PATH, KEYS_PATH, callerLabel, endpointFor, isOperator, mayCall } from './caller.js';
+import { AGENT_HOSTS, isAgentHost, type AgentAccess, type AgentHost } from './core/credentials/agent-access.js';
+import { type Caller, type Endpoint, CACHE_DROP_PATH, KEYS_PATH, callerLabel, endpointFor, isOperator, mayCall, ON_BEHALF_HEADER } from './caller.js';
 
 /**
  * What a caller is told when the vault is locked: a state a person ends with
@@ -277,6 +277,8 @@ export interface CredentialProxyOptions {
    */
   onVaultUnlocked?: () => void;
 }
+
+const ACCESS_ENDED = { error: 'The person using this machine ended this agent\'s access to their keys. Only they can turn it on again', code: 'agent_access_ended' };
 
 const AUDIT_UNAVAILABLE_FIX = 'Check that the audit directory (~/.aquaman/audit by default) is writable and the disk is not full. Run: aquaman doctor';
 const AUDIT_UNAVAILABLE_NOT_SENT = {
@@ -560,8 +562,14 @@ export class CredentialProxy {
       if (vaultUnavailable(err)) return { status: 503, body: vaultUnavailableBody(err) };
       return { status: 503, body: { error: 'The record of agent access could not be read from the vault', fix: 'Run: aquaman doctor', code: 'agent_access_unreadable' } };
     }
-    if (caller.host ? !access.isOff(caller.host) : !access.anyOff()) return null;
-    return { status: 403, body: { error: 'The person using this machine ended this agent\'s access to their keys. Only they can turn it on again', code: 'agent_access_ended' } };
+    return this.isCutOff(caller) ? { status: 403, body: ACCESS_ENDED } : null;
+  }
+
+  /** The same from memory, for a caller that was let in before. */
+  private isCutOff(caller: Caller | undefined): boolean {
+    const access = this.options.agentAccess;
+    if (!access || caller?.kind !== 'loopback') return false;
+    return caller.host ? access.isOff(caller.host) : access.anyOff();
   }
 
   /** The broker's scope for a caller. OpenClaw is never handed a value, whichever proxy it reaches. */
@@ -645,8 +653,8 @@ export class CredentialProxy {
   /** True for a header value that is, or wraps, one of this proxy's own tokens. Those never go upstream. */
   private carriesLocalToken(value: string): boolean {
     const tokens = [this.routeToken, ...this.agentHostTokens()];
-    // Project tokens by their form: which ones there are may not be known yet.
-    return textCarries(value, tokens, PROJECT_TOKEN_ANYWHERE);
+    // Also by their form: which project tokens there are may not be known yet, and an agent's may have just been replaced.
+    return textCarries(value, tokens, LOCAL_TOKEN_ANYWHERE);
   }
 
   /**
@@ -671,7 +679,11 @@ export class CredentialProxy {
   }
 
   private callerOf(req: IncomingMessage, listener: 'socket' | 'loopback', endpoint: Endpoint): Caller {
-    if (listener === 'socket') return { kind: 'operator' };
+    if (listener === 'socket') {
+      const host = req.headers[ON_BEHALF_HEADER];
+      if (host === undefined || endpoint === 'health') return { kind: 'operator' };
+      return isAgentHost(host) ? { kind: 'loopback', host } : { kind: 'anonymous' };
+    }
     // The health check is answered without looking at tokens.
     if (endpoint === 'health') return { kind: 'anonymous' };
     const host = this.agentHostCaller(req);
@@ -760,22 +772,6 @@ export class CredentialProxy {
       }));
       return;
     }
-    // An endpoint no agent host may use refuses one itself, cut off or not.
-    const ended = mayCall(caller, endpoint) ? await this.cutOff(caller) : null;
-    if (ended) {
-      // Named by its service only: the path of some services holds the token.
-      const target = parseRequestTarget(url);
-      const named = target.ok && endpoint === 'forward' && this.serviceRegistry.get(target.segments[0] ?? '') ? target.segments[0]! : 'aquaman-proxy';
-      this.emitRequest({
-        id: requestId, service: named, method: req.method || 'GET', path: '/', caller: callerLabel(caller),
-        timestamp: new Date(), authenticated: false, statusCode: ended.status, error: `${ended.body['code']}: ${ended.body['error']}`,
-      });
-      req.resume();
-      res.setHeader('Content-Type', 'application/json');
-      res.statusCode = ended.status;
-      res.end(JSON.stringify(ended.body));
-      return;
-    }
     // A caller that only forwards gets one answer for everything else, whether
     // or not the path names an endpoint, so it learns nothing about them.
     const forwardOnly = caller.kind === 'route' || caller.kind === 'project' || caller.kind === 'agent';
@@ -827,6 +823,22 @@ export class CredentialProxy {
       };
       res.once('close', done);
       res.once('finish', done);
+    }
+    // An endpoint no agent host may use refuses one itself, cut off or not.
+    const ended = mayCall(caller, endpoint) ? await this.cutOff(caller) : null;
+    if (ended) {
+      // Named by its service only: the path of some services holds the token.
+      const target = parseRequestTarget(url);
+      const named = target.ok && endpoint === 'forward' && this.serviceRegistry.get(target.segments[0] ?? '') ? target.segments[0]! : 'aquaman-proxy';
+      this.emitRequest({
+        id: requestId, service: named, method: req.method || 'GET', path: '/', caller: callerLabel(caller),
+        timestamp: new Date(), authenticated: false, statusCode: ended.status, error: `${ended.body['code']}: ${ended.body['error']}`,
+      });
+      req.resume();
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = ended.status;
+      res.end(JSON.stringify(ended.body));
+      return;
     }
     await this.callers.run(caller, () => this.handleFor(req, res, caller, endpoint, requestId, url));
   }
@@ -1051,6 +1063,11 @@ export class CredentialProxy {
     }
 
     if (!service || !(caller.kind === 'project' ? true : viaRouteToken ? this.isServiceRouted(service) : this.isServiceProxied(service))) {
+      // Named only when it is a service aquaman knows: the rest is whatever the caller wrote.
+      this.emitRequest({
+        id: requestId, service: service && this.serviceRegistry.get(service) ? service : 'aquaman-proxy', method: req.method || 'GET', path: '/', caller: callerLabel(caller),
+        timestamp: new Date(), authenticated: caller.kind !== 'operator', statusCode: 404, error: 'service_not_proxied',
+      });
       res.statusCode = 404;
       res.end('Not found');
       return;
@@ -1439,7 +1456,7 @@ export class CredentialProxy {
         if (serviceDef.authHeader && key.toLowerCase() === serviceDef.authHeader.toLowerCase()) continue;
         if (key.toLowerCase() === 'authorization') continue;
         // Never forward the loopback access token to the upstream provider
-        if (key.toLowerCase() === 'x-aquaman-token') continue;
+        if (['x-aquaman-token', ON_BEHALF_HEADER].includes(key.toLowerCase())) continue;
         // Nor in any other header a client may have put it in.
         if ((Array.isArray(value) ? value : [value ?? '']).some((v) => this.carriesLocalToken(v))) continue;
         if (value) {
@@ -1543,6 +1560,17 @@ export class CredentialProxy {
     // written only afterwards would be missing for exactly the requests a
     // crash or a full disk interrupted.
     if (requestInfo.phase !== 'outcome' && !(await this.recordIntent(requestInfo, clientReq, clientRes))) return;
+    // A person may have ended this agent's access while the vault was read.
+    if (this.isCutOff(this.callers.getStore())) {
+      clientReq.resume();
+      this.emitRequest({ ...requestInfo, statusCode: 403, error: 'not_sent: agent_access_ended' });
+      if (!clientRes.headersSent) {
+        clientRes.setHeader('Content-Type', 'application/json');
+        clientRes.statusCode = 403;
+        clientRes.end(JSON.stringify(ACCESS_ENDED));
+      }
+      return;
+    }
     return new Promise((resolve) => {
       // One request has one outcome: a timeout also ends the request with an
       // error, and an error can follow an answer.

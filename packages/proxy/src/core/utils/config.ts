@@ -79,7 +79,7 @@ export function withAgentToken<T extends Partial<LoopbackConfig>>(loopback: T, h
 /**
  * The agent hosts' own tokens as config.yaml has them now, so that a host set
  * up while the proxy runs is known at once. The file is read again when it
- * changed. One that does not parse at the moment (it is being written) leaves
+ * changed. One that is empty or does not parse at the moment (it is being written) leaves
  * the tokens as they were; anything not made by `generateLoopbackToken` is
  * not a token.
  */
@@ -91,7 +91,9 @@ export function agentTokensIn(file: string): () => Partial<Record<AgentHost, str
     try { const s = fs.statSync(file); now = `${s.ino} ${s.size} ${s.mtimeMs}`; } catch { return known; }
     if (now === stamp) return known;
     try {
-      const loopback = (parseYaml(fs.readFileSync(file, 'utf-8')) as { loopback?: Record<string, unknown> } | null)?.loopback;
+      const config = parseYaml(fs.readFileSync(file, 'utf-8')) as { loopback?: Record<string, unknown> } | null;
+      if (config === null) return known;
+      const loopback = config.loopback;
       known = Object.fromEntries(AGENT_HOSTS.flatMap((h) => {
         const token = loopback?.[`${h}Token`];
         return typeof token === 'string' && LOOPBACK_TOKEN.test(token) ? [[h, token]] : [];
@@ -443,6 +445,20 @@ export function ensureConfigDir(): void {
   }
 }
 
+/** Replaces config.yaml in one step: a running proxy reads it at any moment, and half a file has no tokens in it. */
+export function writeConfigText(file: string, text: string): void {
+  let target = file;
+  try { target = fs.realpathSync(file); } catch { /* there is none yet */ }
+  const temp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(temp, text, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(temp, target);
+  } catch (err) {
+    fs.rmSync(temp, { force: true });
+    throw err;
+  }
+}
+
 export function saveConfig(config: WrapperConfig): void {
   ensureConfigDir();
   const configPath = getConfigPath();
@@ -452,5 +468,5 @@ export function saveConfig(config: WrapperConfig): void {
   // command) would leak the password into config.yaml in plaintext.
   const { encryptionPassword: _omit, ...credsToPersist } = config.credentials;
   const sanitized: WrapperConfig = { ...config, credentials: credsToPersist };
-  fs.writeFileSync(configPath, stringifyYaml(sanitized), { encoding: 'utf-8', mode: 0o600 });
+  writeConfigText(configPath, stringifyYaml(sanitized));
 }

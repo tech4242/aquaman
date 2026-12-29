@@ -445,7 +445,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       const r = await runCli(sb, ['hermes', 'doctor']);
       expect(r.code).toBe(1);
       expect(r.stdout).toContain("✗ Hermes did not answer `hermes config get AQUAMAN_LOOPBACK_URL --raw` (hermes config: error: argument config_command: invalid choice: 'get'), so its settings could not be checked");
-      expect(r.stdout).toMatch(/✗ Hermes config unreadable \(cannot parse .*config\.yaml: [\s\S]*\) — can't check secret-source bindings/);
+      expect(r.stdout).toMatch(/✗ Hermes config unreadable \(.*is not valid YAML/);
     }, T);
 
     it('says the settings were not checked on a Hermes without `config get --raw`, and does not fail for it', async () => {

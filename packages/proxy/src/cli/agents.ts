@@ -20,50 +20,8 @@ import { openclawPaths } from '../openclaw/config-file.js';
 import { openclawTooOld, OPENCLAW_MIN } from '../openclaw/integration.js';
 import { backupsWithKeys } from '../move/hosts.js';
 import { LOCAL_ADDRESS } from '../move/openclaw-routes.js';
-import { unansweredIntents } from '../audit-record.js';
-import type { CredentialAccess } from '../core/types.js';
 import { ownToken, pluginInstall } from './hosts.js';
-import { agentKeys, type KeyCliHelpers, type LogEntry } from './keys.js';
-
-export interface Activity {
-  id: string; at: string; caller: string; service: string;
-  kind: 'request' | 'read' | 'change'; what: string; status?: number;
-  /** `blocked`: aquaman refused it. `failed`: it was sent, or tried, and did not work. */
-  result: 'ok' | 'blocked' | 'failed' | 'unknown'; error?: string;
-}
-
-/** The log as a list a person can read, newest first: one line for a request, whatever number of entries it has. */
-export function activityIn(entries: LogEntry[]): Activity[] {
-  const unanswered = unansweredIntents(entries);
-  const out: Activity[] = [];
-  for (const e of entries) {
-    const d = e.data as CredentialAccess;
-    if (e.type !== 'credential_access' || d.pruned || (d.phase === 'intent' && !unanswered.has(e.id))) continue;
-    const kind = d.method ? 'request' : d.operation === 'read' ? 'read' : d.operation === 'rotate' ? 'change' : 'request';
-    const result = d.phase === 'intent' ? 'unknown'
-      : d.success ? ((d.status ?? 200) < 400 ? 'ok' : 'failed')
-      : d.phase === 'outcome' || (d.status ?? 0) >= 500 ? 'failed' : 'blocked';
-    out.push({
-      id: e.id, at: new Date(e.timestamp).toISOString(), caller: d.caller ?? '', service: d.service, kind,
-      what: d.method ? `${d.method} ${withoutService(d.path ?? '', d.service)}` : kind === 'read' ? 'key given to a command' : changeSaid(d.path ?? ''),
-      ...(d.status === undefined ? {} : { status: d.status }), result, ...(d.error ? { error: d.error } : {}),
-    });
-  }
-  return out.reverse();
-}
-
-/** The path as the vendor sees it; the service has a column of its own. */
-const withoutService = (at: string, service: string): string => at.startsWith(`/${service}/`) ? at.slice(service.length + 1) : at || '/';
-
-function changeSaid(where: string): string {
-  const [, root, action, on, name] = where.split('/');
-  if (root === '_keys') {
-    if (action === 'agent') return `${isAgentHost(name) ? AGENT_TITLE[name] : name}'s access ${on === 'on' ? 'turned on' : 'ended'}`;
-    const said = { move: 'key moved into the vault', restore: 'key put back into its file', replace: 'key replaced', revoke: 'access ended' }[action ?? ''];
-    if (said) return action === 'replace' ? said : `${said}: ${on}`;
-  }
-  return { '/broker/resolve': 'key given to a command', '/broker/route': 'app routed', '/broker/request': 'key asked for', '/_vault/unlock': 'vault unlocked', '/_vault/lock': 'vault locked', '/_cache/drop': 'stored copies dropped', '/_service/consent': 'start at login', '/_services/approve': 'service approved' }[where] ?? where;
-}
+import { agentKeys, type KeyCliHelpers } from './keys.js';
 
 /** The version a program names, or null when it does not answer. */
 function versionOf(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
@@ -72,13 +30,16 @@ function versionOf(program: string, env: NodeJS.ProcessEnv): Promise<string | nu
   });
 }
 
+/** Names in other programs' settings are shown only when they are plain names. */
+const PLAIN = /^[\w.@/ -]{1,100}$/;
+
 const text = (file: string): string => { try { return fs.readFileSync(file, 'utf-8'); } catch { return ''; } };
 
 /** The services whose requests OpenClaw sends to the proxy, as its settings have it. */
 export function openclawRoutes(config: any): string[] {
   const local = (url: unknown): boolean => typeof url === 'string' && LOCAL_ADDRESS.test(url);
   return [
-    ...Object.entries<any>(config?.models?.providers ?? {}).filter(([, p]) => local(p?.baseUrl)).map(([name]) => name),
+    ...Object.entries<any>(config?.models?.providers ?? {}).filter(([name, p]) => PLAIN.test(name) && local(p?.baseUrl)).map(([name]) => name),
     ...(local(config?.channels?.telegram?.apiRoot) ? ['telegram'] : []),
   ];
 }
@@ -137,7 +98,7 @@ function bindings(): NonNullable<Agent['projects']> {
   try { parsed = parseYaml(text(defaultProjectsPath())); } catch { return []; }
   return Object.entries<any>(parsed?.projects ?? {}).flatMap(([project, p]) => Object.entries<any>(p?.env ?? {}).flatMap(([name, ref]) => {
     const m = /^aquaman:\/\/([^/]+)\/(.+)$/.exec(String(ref));
-    return m ? [{ project, name, service: m[1]!, key: m[2]!, routed: Boolean(p.routes?.[name]) }] : [];
+    return m && [project, name, m[1]!, m[2]!].every((n) => PLAIN.test(n)) ? [{ project, name, service: m[1]!, key: m[2]!, routed: Boolean(p.routes?.[name]) }] : [];
   }));
 }
 
@@ -167,22 +128,25 @@ async function separate(other: AgentHost): Promise<string | null> {
     // The resolver in the installed plugin is what hands OpenClaw its token.
     const resolver = text(path.join(openclawPaths().stateDir, 'extensions', 'aquaman-plugin', 'dist', 'secrets-resolver.mjs'));
     if (!resolver.includes('openclawToken')) return `${title}'s aquaman plugin is older and has no token of its own, so ${title} is cut off too. Update the plugin: openclaw plugins update aquaman-plugin`;
-    if (loopback.openclawToken) return null;
+    // It may hold the shared one since its last start all the same.
+    if (loopback.openclawToken) return `If ${title} stops working, restart its gateway`;
     ownToken('openclaw');
     return `Restart the ${title} gateway: it has a token of its own from now on`;
   }
   const integration = createHermesIntegration({ port: 0, token: '', services: [], config: loadConfig().hermes });
   const profiles = [undefined, ...new Set(agentKeys().filter((a) => a.host === 'hermes' && a.profile).map((a) => a.profile))];
-  let changed = false;
+  let changed = false, wired = false;
   for (const profile of profiles) {
     const stored = await integration.storedSettings(['AQUAMAN_LOOPBACK_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'], profile);
     for (const [name, have] of Object.entries(stored)) {
-      if (have.state !== 'set' || have.value !== loopback.token) continue;
+      if (have.state !== 'set') continue;
+      if (have.value === loopback.hermesToken) wired = true;
+      if (have.value !== loopback.token) continue;
       if (!(await integration.setOne(name, ownToken('hermes').hermesToken!, profile))) return `${title} did not take a token of its own, so it is cut off too. Run: aquaman hermes setup`;
       changed = true;
     }
   }
-  return changed ? `Restart ${title}: it has a token of its own from now on` : null;
+  return changed ? `Restart ${title}: it has a token of its own from now on` : wired ? `If ${title} stops working, restart it` : null;
 }
 
 export function registerAgentCommands(program: Command, helpers: KeyCliHelpers): void {
@@ -197,22 +161,10 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
     .description('The agents on this machine, how each gets your keys, and cutting one off')
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (opts: { json?: boolean }) => {
-      const [found, listed, entries] = await Promise.all([
-        Promise.all([openclaw(), hermes(), coding('claude-code'), coding('codex')]),
-        ask({ action: 'list' }),
-        helpers.readLog().catch((): LogEntry[] => []),
-      ]);
-      const uses = activityIn(entries).filter((a) => a.kind !== 'change');
-      const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
-      const list = found.filter((a): a is Agent => a !== null).map((a) => {
-        const caller = isAgentHost(a.name) ? `agent:${a.name}` : null;
-        const mine = caller ? uses.filter((u) => u.caller === caller) : uses.filter((u) => u.caller === 'operator' && u.kind === 'read');
-        return {
-          ...a,
-          ...(caller && Array.isArray(listed['agents_off']) ? { access: listed['agents_off'].includes(a.name) ? 'off' as const : 'on' as const } : {}),
-          ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length,
-        };
-      });
+      const [found, listed] = await Promise.all([Promise.all([openclaw(), hermes(), coding('claude-code'), coding('codex')]), ask({ action: 'list' })]);
+      const off = listed['agents_off'];
+      const list = found.filter((a): a is Agent => a !== null)
+        .map((a) => (isAgentHost(a.name) && Array.isArray(off) ? { ...a, access: off.includes(a.name) ? 'off' as const : 'on' as const } : a));
       if (opts.json) { console.log(JSON.stringify({ v: 1, agents: list }, null, 2)); process.exit(0); }
       if (list.length === 0) console.log('No agent that aquaman knows was found: OpenClaw, Hermes, Claude Code, Codex.');
       for (const a of list) {

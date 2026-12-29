@@ -32,7 +32,7 @@
  */
 
 import { LEGACY_CHAIN, chainCoverage, chainOlder, type AuditLogger, type ChainHead, type ChainVerification } from './core/audit/logger.js';
-import type { CredentialStore } from './core/credentials/store.js';
+import { fresh, type CredentialStore } from './core/credentials/store.js';
 import { RESERVED_SERVICE } from './broker-scope.js';
 import { isVaultLocked } from './core/credentials/vault-lock.js';
 
@@ -81,10 +81,6 @@ export function resolveAnchorInterval(config: { audit?: { anchorIntervalSeconds?
   return Math.max(0, value);
 }
 
-/** A store that keeps values in memory and can be asked to read past that (`CachingStore`). */
-type MaybeCached = CredentialStore & { getFresh?(service: string, key: string): Promise<string | null> };
-
-
 const isHead = (h: unknown): h is ChainHead => {
   const head = h as Partial<ChainHead> | null;
   return !!head && typeof head === 'object' && Number.isSafeInteger(head.seq) && (head.seq as number) >= 1 &&
@@ -99,10 +95,7 @@ const isHead = (h: unknown): h is ChainHead => {
  * an anchor, and whatever the store throws when it cannot be read.
  */
 export async function readAuditAnchor(store: CredentialStore): Promise<AuditAnchor | null> {
-  const cached: MaybeCached = store;
-  const raw = cached.getFresh
-    ? await cached.getFresh(RESERVED_SERVICE, AUDIT_ANCHOR_KEY)
-    : await store.get(RESERVED_SERVICE, AUDIT_ANCHOR_KEY);
+  const raw = await fresh(store, RESERVED_SERVICE, AUDIT_ANCHOR_KEY);
   if (raw === null) return null;
   let parsed: unknown;
   try {

@@ -17,7 +17,7 @@ struct FoundDetail: View {
     Title(key.label, key.tail.map { "ends in \($0)" })
     switch key.action {
     case "move":
-      Text("Your vault gets the key. The file gets a local token in its place, which works only on this Mac and only while aquaman runs. The app needs no change.").fixedSize(horizontal: false, vertical: true)
+      Text("Your vault gets the key. The file gets a local token in its place: a stand-in that works only on this Mac, and only while aquaman runs. The app needs no change.").fixedSize(horizontal: false, vertical: true)
       if let c = key.change { BeforeAfter(file: key.places.first?.file ?? "", change: c) }
       Main("Move to your vault", store) { await store.move([key]) }
     case "code":
@@ -40,6 +40,7 @@ struct FoundDetail: View {
             ? "Once it is moved, make a new key at \(key.label), enter it here with Replace, and delete the old one there."
             : "Make a new key at \(key.label), put it where this one is used, and delete this one there."))
         .fixedSize(horizontal: false, vertical: true)
+      if store.replaced.contains(key.ref) { Small("You said that you replaced it.") } else { Button("I have replaced it") { store.setReplaced(key) } }
     }
     Section(key.places.count == 1 ? "Found in" : "Found in \(key.places.count) places") {
       Rows(Array(key.places.prefix(8).enumerated()).map { Numbered(id: $0.offset, value: $0.element) }) { p in PlaceRow(place: p.value) }
@@ -80,7 +81,7 @@ struct PlaceRow: View {
         Small([place.name, place.where == "chat" ? "AI chat" : nil, place.days < 1 ? "changed today" : "changed \(plural(place.days, "day")) ago"].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
       }
       Spacer(minLength: 4)
-      IconButton("folder", "Show in Finder") { reveal(place.file) }
+      IconButton("folder", "Show in Finder") { reveal([place.file]) }
     }.padding(.horizontal, 11).padding(.vertical, 7)
   }
 }
@@ -98,14 +99,13 @@ struct VaultDetail: View {
       Text(key.state == "ended" ? "\(key.project) can no longer use this key. You can put it back into \(tilde(key.file)) as plain text, or take it off this list."
         : key.state == "gone" ? "\(tilde(key.file)) is not there. If you moved the folder, it goes on working from its new place. If you deleted it, end its access." : "The file no longer holds the local token, so the project may be using another key.").fixedSize(horizontal: false, vertical: true)
     } else {
-      Text("\(tilde(key.file)) holds a local token. aquaman adds the real key to each request and writes it down.").fixedSize(horizontal: false, vertical: true)
+      Text("\(tilde(key.file)) holds a local token. aquaman adds the real key to each request, and lists the request under Activity.").fixedSize(horizontal: false, vertical: true)
     }
-    HStack {
-      if key.state != "ended" { Button("Replace key…") { Task { await store.replace(key) } }.buttonStyle(.borderedProminent) }
-      if key.state != "gone" { Button("Put back in file…") { Task { await store.restore(key) } } }
-      Spacer()
-      if key.state == "ended" { Button("Take off the list") { Task { await store.revoke(key) } } }
-      else { Button("End access", role: .destructive) { ending = true } }
+    VStack(spacing: 7) {
+      if key.state != "ended" { wide("Replace the key…") { Task { await store.replace(key) } } }
+      if key.state == "ok" || key.state == "ended" { wide("Put it back into the file…") { Task { await store.restore(key) } } }
+      if key.state == "ended" { wide("Take it off the list") { Task { await store.revoke(key) } } }
+      else { wide("End access…") { ending = true } }
     }.disabled(store.busy != nil)
     if ending {
       Card { VStack(alignment: .leading, spacing: 8) {
@@ -113,17 +113,18 @@ struct VaultDetail: View {
         HStack { Button("End access", role: .destructive) { ending = false; Task { await store.revoke(key) } }; Button("Cancel") { ending = false } }
       }.padding(12) }
     }
-    let mine = (store.vault?.recent ?? []).filter { $0.caller == "project:\(key.project)" && $0.service == key.service }.prefix(6)
+    let mine = (store.activity ?? []).filter { $0.kind == "request" && $0.caller == "project:\(key.project)" && $0.service == key.service }.prefix(6)
     if !mine.isEmpty {
       Section("Last requests") {
-        Rows(mine.enumerated().map { Numbered(id: $0.offset, value: $0.element) }) { u in
+        Rows(Array(mine)) { u in
           HStack {
-            Text("\(u.value.method) \(u.value.path)").font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            Text(u.what).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
             Spacer()
-            Text("\(u.value.status)").font(.system(size: 11, design: .monospaced)).foregroundStyle(u.value.status < 400 ? Color.secondary : Color.red)
+            Result(entry: u)
           }.padding(.horizontal, 11).padding(.vertical, 6)
         }
       }
     }
   }
+  private func wide(_ title: String, _ go: @escaping () -> Void) -> some View { Button(action: go) { Text(title).frame(maxWidth: .infinity) } }
 }

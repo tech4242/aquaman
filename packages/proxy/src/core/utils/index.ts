@@ -12,6 +12,7 @@ export {
 
 export {
   getConfigDir,
+  writeConfigText,
   getConfigPath,
   agentToken,
   agentTokensIn,

@@ -11,6 +11,9 @@ import { Agent } from 'undici';
 /** Sentinel hostname used in SDK base URLs to route through UDS */
 const PROXY_HOST = 'aquaman.local';
 
+/** Tells the proxy that this is OpenClaw, so that cutting OpenClaw off ends these requests too. */
+const FOR_OPENCLAW = ['x-aquaman-agent', 'openclaw'] as const;
+
 export interface HttpInterceptorOptions {
   /** Unix domain socket path for the proxy */
   socketPath: string;
@@ -61,7 +64,9 @@ export class HttpInterceptor {
 
       // SDK traffic via env vars (hostname = aquaman.local) — route through UDS
       if (url.hostname === PROXY_HOST) {
-        return origFetch.call(globalThis, input, { ...init, dispatcher: socketAgent } as any);
+        const headers = new Headers(init?.headers ?? (typeof input === 'object' && !(input instanceof URL) ? input.headers : undefined));
+        headers.set(...FOR_OPENCLAW);
+        return origFetch.call(globalThis, input, { ...init, headers, dispatcher: socketAgent } as any);
       }
 
       // Channel traffic — match against host map
@@ -83,13 +88,7 @@ export class HttpInterceptor {
       }
 
       // Strip any existing authorization headers — the proxy will inject the real ones
-      let newInit = init;
-      if (init?.headers) {
-        const stripped = stripAuthHeaders(init.headers);
-        newInit = { ...init, headers: stripped };
-      }
-
-      return origFetch.call(globalThis, proxyUrl, { ...newInit, redirect: 'manual', dispatcher: socketAgent } as any);
+      return origFetch.call(globalThis, proxyUrl, { ...init, headers: stripAuthHeaders(init?.headers), redirect: 'manual', dispatcher: socketAgent } as any);
     };
 
     this.active = true;
@@ -147,28 +146,12 @@ export class HttpInterceptor {
     return null;
   }
 
-  private stripAuthHeaders(headers: HeadersInit): HeadersInit {
-    if (headers instanceof Headers) {
-      const h = new Headers(headers);
-      h.delete('authorization');
-      h.delete('x-api-key');
-      return h;
-    }
-
-    if (Array.isArray(headers)) {
-      return headers.filter(
-        ([key]) => key.toLowerCase() !== 'authorization' && key.toLowerCase() !== 'x-api-key'
-      );
-    }
-
-    // Plain object
-    const result: Record<string, string> = {};
-    for (const [key, value] of Object.entries(headers)) {
-      if (key.toLowerCase() !== 'authorization' && key.toLowerCase() !== 'x-api-key') {
-        result[key] = value;
-      }
-    }
-    return result;
+  private stripAuthHeaders(from: HeadersInit | undefined): Headers {
+    const headers = new Headers(from);
+    headers.delete('authorization');
+    headers.delete('x-api-key');
+    headers.set(...FOR_OPENCLAW);
+    return headers;
   }
 }
 

@@ -12,9 +12,9 @@ struct NoticeView: View {
         Text(notice.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         if let fix = notice.fix {
           HStack(alignment: .top) {
-            Text(fix).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Text(fix).font(.system(size: 11, design: notice.isCommand ? .monospaced : .default)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             Spacer(minLength: 4)
-            CopyButton("Copy", fix)
+            if notice.isCommand { CopyButton("Copy", fix) }
           }
         }
       }.frame(maxWidth: .infinity, alignment: .leading)
@@ -134,7 +134,7 @@ struct CopyButton: View {
 }
 
 @MainActor func copy(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
-@MainActor func reveal(_ file: String) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file)]) }
+@MainActor func reveal(_ files: [String]) { NSWorkspace.shared.activateFileViewerSelecting(files.map { URL(fileURLWithPath: $0) }) }
 @MainActor func openAddress(_ address: String) { if let url = URL(string: address) { NSWorkspace.shared.open(url) } }
 
 struct ChatSwitch: View {
@@ -142,6 +142,6 @@ struct ChatSwitch: View {
   var body: some View {
     Toggle(isOn: $store.chats) {
       VStack(alignment: .leading, spacing: 1) { Text("Look in AI chats too"); Small("Your messages to Claude Code and Codex on this Mac.") }.frame(maxWidth: .infinity, alignment: .leading)
-    }.toggleStyle(.switch)
+    }.toggleStyle(.switch).onChange(of: store.chats) { if store.scan != nil { Task { await store.look() } } }
   }
 }

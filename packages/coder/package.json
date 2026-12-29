@@ -59,6 +59,7 @@
   },
   "files": [
     "dist",
+    "npm-shrinkwrap.json",
     "LICENSE",
     "NOTICE",
     "README.md"

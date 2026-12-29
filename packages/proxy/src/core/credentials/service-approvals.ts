@@ -94,12 +94,8 @@ export class ServiceApprovals {
   constructor(private store: CredentialStore) {}
 
   private async load(fresh = false): Promise<Map<string, string>> {
-    const cached = this.store as CredentialStore & {
-      getFresh?: (service: string, key: string) => Promise<string | null>;
-      getKeepingMiss?: (service: string, key: string) => Promise<string | null>;
-    };
-    const read = fresh ? cached.getFresh : cached.getKeepingMiss;
-    const raw = read ? await read.call(cached, RESERVED_SERVICE, SERVICE_APPROVALS_KEY) : await this.store.get(RESERVED_SERVICE, SERVICE_APPROVALS_KEY);
+    const read = (fresh ? this.store.getFresh : this.store.getKeepingMiss) ?? this.store.get;
+    const raw = await read.call(this.store, RESERVED_SERVICE, SERVICE_APPROVALS_KEY);
     const out = new Map<string, string>();
     if (raw === null) return out;
     let parsed: unknown;

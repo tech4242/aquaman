@@ -7,7 +7,7 @@
  *
  * NIST SP 800-53 AC-3, AC-6, AC-12, AU-2; MITRE ATLAS AML.T0055; OWASP Agentic ASI03, ASI09.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -20,6 +20,7 @@ import { AGENT_ACCESS_KEY, RESERVED_SERVICE } from '../../packages/proxy/src/cor
 import { agentTokensIn, generateLoopbackToken } from '../../packages/proxy/src/core/utils/config.js';
 import { agentMessage } from '../../packages/proxy/src/credential-prompt.js';
 import { KEYS_PATH } from '../../packages/proxy/src/caller.js';
+import { createHttpInterceptor } from '../../packages/plugin/src/http-interceptor.js';
 import { MockUpstream, createMockUpstream } from '../helpers/mock-upstream.js';
 import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js';
 
@@ -96,6 +97,11 @@ describe('access of agent hosts', () => {
     expect(upstream.getLastRequest()!.headers['x-api-key']).toBe(KEY);
   });
 
+  it.each([['a known one', '/openai/v1/models', 'openai'], ['an unknown one', '/made-up-name/x', 'aquaman-proxy'], ['none', '/', 'aquaman-proxy']])('a service the host is not set up for is refused and recorded: %s', async (_what, p, service) => {
+    expect((await call(OPENCLAW, p)).status).toBe(404);
+    expect(log).toEqual([expect.objectContaining({ service, path: '/', caller: 'agent:openclaw', error: 'service_not_proxied' })]);
+  });
+
   it.each([
     ['its token as the key', (): Promise<Response> => call(OPENCLAW)],
     ['its token as a bearer', () => call(OPENCLAW, undefined, { Authorization: `Bearer ${OPENCLAW}` })],
@@ -147,6 +153,93 @@ describe('access of agent hosts', () => {
     await off();
     await ended;
     slow.closeAllConnections(); slow.close();
+  });
+
+  it('aquaman\'s own plugin in the gateway gets nothing either, and is on record as OpenClaw', async () => {
+    const real = globalThis.fetch;
+    const plugin = createHttpInterceptor({ socketPath, hostMap: new Map([['api.anthropic.com', 'anthropic']]) });
+    plugin.activate();
+    const ways = [
+      () => globalThis.fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'x-api-key': 'x' }, body: '{}' }),
+      () => globalThis.fetch(new Request('https://api.anthropic.com/v1/messages', { method: 'POST', body: '{}' })),
+      () => globalThis.fetch('https://api.anthropic.com/v1/models'),
+      () => globalThis.fetch('http://aquaman.local/anthropic/v1/messages', { method: 'POST', headers: { a: 'b' }, body: '{}' }),
+    ];
+    try {
+      for (const way of ways) expect((await way()).status).toBe(200);
+      expect(new Set(log.map((e) => e.caller))).toEqual(new Set(['agent:openclaw']));
+      expect(JSON.stringify(upstream.getLastRequest())).not.toContain('x-aquaman-agent');
+      await off();
+      for (const way of ways) expect((await way()).status).toBe(403);
+      expect(upstream.getRequestCount()).toBe(4);
+    } finally { plugin.deactivate(); globalThis.fetch = real; }
+  });
+
+  it.each(['hermesx', 'claude-code', 'operator', '', 'openclaw, hermes'])('a name on the socket that is no agent host is nobody: %j', async (name) => {
+    const res = await udsFetch(socketPath, '/anthropic/v1/messages', { method: 'POST', headers: { 'x-aquaman-agent': name }, body: '{}' });
+    expect(res.status).toBe(401);
+  });
+
+  /** A store whose reads or writes of one item wait until they are let go. */
+  function held(what: 'get' | 'set', key: string): { store: CredentialStore; reached: Promise<void>; release(fail?: boolean): void } {
+    let reached!: () => void, go!: (fail: boolean) => void;
+    const there = new Promise<void>((r) => { reached = r; }), gate = new Promise<boolean>((r) => { go = r; });
+    let first = true;
+    const wrapped = Object.assign(Object.create(store) as MemoryStore, {
+      [what]: async (service: string, k: string, value: string) => {
+        if (k === key && first) { first = false; reached(); if (await gate) throw new Error('the vault went away'); }
+        return what === 'get' ? store.get(service, k) : store.set(service, k, value);
+      },
+    });
+    return { store: wrapped, reached: there, release: (fail = false) => go(fail) };
+  }
+
+  it('a request whose key was being read when it was cut off is not sent', async () => {
+    const slow = held('get', 'api_key');
+    await start({ store: slow.store });
+    const asking = call(OPENCLAW).then((r) => r.status, () => 'hung up');
+    await slow.reached;
+    await off();
+    slow.release();
+    expect(await asking).toBe('hung up');
+    await vi.waitFor(() => expect(log.at(-1)).toMatchObject({ phase: 'outcome', statusCode: 403, error: 'not_sent: agent_access_ended' }));
+    expect(upstream.getRequestCount()).toBe(0);
+  });
+
+  it('a cut made while an earlier yes is still being written stands', async () => {
+    await off();
+    const slow = held('set', AGENT_ACCESS_KEY);
+    await start({ store: slow.store });
+    const giving = on();
+    await slow.reached;
+    const ending = off();
+    await new Promise((r) => setTimeout(r, 30));
+    slow.release();
+    await giving;
+    expect((await call(OPENCLAW)).status).toBe(403);
+    await ending;
+    expect((await call(OPENCLAW)).status).toBe(403);
+    expect(JSON.parse((await store.get(RESERVED_SERVICE, AGENT_ACCESS_KEY))!).off).toEqual(['openclaw']);
+  });
+
+  it('a record that cannot be read is not asked for again with every request', async () => {
+    let reads = 0;
+    const shut = Object.assign(Object.create(store) as MemoryStore, { get: async (s: string, k: string) => { if (k === AGENT_ACCESS_KEY) { reads++; throw new Error('dismissed'); } return store.get(s, k); } });
+    await start({ store: shut });
+    for (let i = 0; i < 5; i++) expect((await call(OPENCLAW)).status).toBe(503);
+    expect(reads).toBe(1);
+  });
+
+  it('requests that wait for the record count towards the most a host may have under way', async () => {
+    const slow = held('get', AGENT_ACCESS_KEY);
+    await start({ store: slow.store });
+    const all = Array.from({ length: 70 }, () => call(OPENCLAW).then(async (r) => { await r.text(); return r.status; }));
+    await slow.reached;
+    await vi.waitFor(() => expect(log.filter((e) => e.statusCode === 429)).not.toHaveLength(0));
+    slow.release();
+    const statuses = await Promise.all(all);
+    expect(statuses.filter((s) => s === 200)).toHaveLength(64);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(6);
   });
 
   it('only a person gives access back', async () => {
@@ -219,6 +312,7 @@ describe('access of agent hosts', () => {
   it.each([
     ['in a header', () => fetch(at('/anthropic/v1/messages'), { method: 'POST', headers: { 'x-api-key': HERMES, 'x-note': `was ${OPENCLAW}` }, body: '{}' })],
     ['in the query', () => call(HERMES, `/anthropic/v1/messages?t=${OPENCLAW}`)],
+    ['one that was just replaced', () => { tokens({ hermesToken: HERMES }); return fetch(at('/anthropic/v1/messages'), { method: 'POST', headers: { 'x-api-key': HERMES, 'x-note': OPENCLAW }, body: '{}' }); }],
     ['in a body', () => fetch(at('/anthropic/v1/messages'), { method: 'POST', headers: { 'x-api-key': HERMES }, body: `{"t":"${OPENCLAW}"}` })],
   ])('a host\'s own token never goes to a vendor: %s', async (_where, attempt) => {
     await (await attempt()).text().catch(() => '');
@@ -232,8 +326,10 @@ describe('access of agent hosts', () => {
 
   it('a config that does not parse at the moment leaves the tokens as they were', async () => {
     expect((await call(OPENCLAW)).status).toBe(200);
-    fs.writeFileSync(config, 'loopback:\n  token: "unfinished');
-    expect((await call(OPENCLAW)).status).toBe(200);
+    for (const half of ['loopback:\n  token: "unfinished', '']) {
+      fs.writeFileSync(config, half);
+      expect((await call(OPENCLAW)).status).toBe(200);
+    }
   });
 
   it('the dialog names the agent and says what a yes does', () => {

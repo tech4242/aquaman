@@ -5,28 +5,26 @@
  * It reads the host's settings once, after a person asked for the move, and
  * stores what it found. It writes nothing there: the setting is changed
  * afterwards by the host's own program, and until then the host goes on with
- * the key it has. Where the settings are is worked out here; a caller names
- * the host and its profile, never a file.
+ * the key it has. Where the settings are is worked out here; the
+ * file a caller names is compared with that and never opened.
  */
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { CredentialStore } from '../core/credentials/store.js';
+import { AGENT_TITLE, type AgentHost } from '../core/credentials/agent-access.js';
 import { getHermesEnvPath, isHermesProfileName } from '../hermes/config-writer.js';
 import { isOpenClawProfileName, openclawPaths } from '../openclaw/config-file.js';
 import type { ProjectKeyItem } from '../credential-prompt.js';
 import { assignment } from './env-file.js';
 import { LOCAL_ADDRESS, isVendorAddress, openclawRoutable } from './openclaw-routes.js';
-import { KeyError, fresh, openOwn } from './keys.js';
-
-export type HostName = 'hermes' | 'openclaw';
-export const isHostName = (v: unknown): v is HostName => v === 'hermes' || v === 'openclaw';
+import { fresh, type CredentialStore } from '../core/credentials/store.js';
+import { KeyError, openOwn } from './keys.js';
 
 export interface HostKey extends ProjectKeyItem { value: string }
 
 /** The settings whose requests a host can send through the proxy: name in the file, service. */
-const MOVABLE: Record<HostName, ReadonlyArray<readonly [string, string]>> = {
+const MOVABLE: Record<AgentHost, ReadonlyArray<readonly [string, string]>> = {
   hermes: [['ANTHROPIC_API_KEY', 'anthropic'], ['OPENAI_API_KEY', 'openai']],
   openclaw: [['models.providers.anthropic.apiKey', 'anthropic'], ['models.providers.openai.apiKey', 'openai'], ['channels.telegram.botToken', 'telegram']],
 };
@@ -43,10 +41,10 @@ function isKey(value: unknown): value is string {
  * than in the daemon's environment would have one file's keys stored and
  * another file's settings changed.
  */
-export async function hostKeys(host: HostName, profile: string | undefined, expected: string, home: string = os.homedir()): Promise<HostKey[]> {
+export async function hostKeys(host: AgentHost, profile: string | undefined, expected: string, home: string = os.homedir()): Promise<HostKey[]> {
   if (profile !== undefined && !(host === 'hermes' ? isHermesProfileName : isOpenClawProfileName)(profile)) throw new KeyError('profile_invalid', 'Not the name of a profile');
   const file = host === 'hermes' ? getHermesEnvPath(home, profile) : openclawPaths(profile).configPath;
-  if (expected !== file) throw new KeyError('host_elsewhere', `Here ${host === 'hermes' ? 'Hermes' : 'OpenClaw'} keeps its settings in ${expected}, and aquaman was started where they are in ${file}`, 'Run in this terminal: aquaman stop, then aquaman start');
+  if (expected !== file) throw new KeyError('host_elsewhere', `Here ${AGENT_TITLE[host]} keeps its settings in ${expected}, and aquaman was started where they are in ${file}`, 'Run in this terminal: aquaman stop, then aquaman start');
   const { text } = await openOwn(file);
   let read: (name: string) => unknown;
   let routable = (_service: string): boolean => true;
@@ -63,7 +61,7 @@ export async function hostKeys(host: HostName, profile: string | undefined, expe
     routable = (service) => openclawRoutable(config, service);
     read = (name) => name.split('.').reduce<any>((node, part) => (node !== null && typeof node === 'object' ? node[part] : undefined), config);
   }
-  const project = `${host === 'hermes' ? 'Hermes' : 'OpenClaw'}${profile ? ` (${profile})` : ''}`;
+  const project = `${AGENT_TITLE[host]}${profile ? ` (${profile})` : ''}`;
   return MOVABLE[host].flatMap(([name, service]) => {
     const value = read(name);
     return isKey(value) && routable(service) ? [{ name, service, file, project, value }] : [];

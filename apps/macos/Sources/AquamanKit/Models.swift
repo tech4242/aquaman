@@ -73,20 +73,11 @@ public struct AgentKey: Codable, Hashable, Identifiable {
   public var last_used: String?
   public var uses_today: Int
   public var id: String { "\(host) \(profile ?? "") \(name)" }
-  var called: String { (host == "hermes" ? "Hermes" : "OpenClaw") + (profile.map { " (\($0))" } ?? "") }
+  var called: String { hostTitle(host) + (profile.map { " (\($0))" } ?? "") }
 }
 
-public struct Use: Codable, Hashable {
-  public var at: String
-  public var caller: String
-  public var service: String
-  public var method: String
-  public var path: String
-  public var status: Int
-}
-
-public struct KeysReply: Codable {
-  public struct Daemon: Codable { public var running: Bool; public var starts_at_login: Bool }
+public struct KeysReply: Codable, Equatable {
+  public struct Daemon: Codable, Equatable { public var running: Bool; public var starts_at_login: Bool }
   public var v: Int
   public var version: String
   public var daemon: Daemon
@@ -95,7 +86,6 @@ public struct KeysReply: Codable {
   public var fix: String?
   public var keys: [VaultKey]
   public var agents: [AgentKey]
-  public var recent: [Use]
 }
 
 /** What `start`, `move`, `keys restore|replace|revoke` and `service` answer. */
@@ -127,8 +117,6 @@ public struct Agent: Codable, Hashable, Identifiable {
   public var projects: [Binding]?
   public var backups: [String]?
   public var problem: Problem?
-  public var last_used: String?
-  public var uses_today: Int
   public var id: String { name }
   var hasSwitch: Bool { name == "openclaw" || name == "hermes" }
 }

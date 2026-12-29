@@ -10,10 +10,12 @@ class Aquaman < Formula
   depends_on "node"
 
   def install
-    # keytar, which talks to the Keychain, sets up its native part in an install script.
-    system "npm", "install", *std_npm_args(ignore_scripts: false)
-    bin.install_symlink libexec/"bin/aquaman-coder"
-    bin.install_symlink libexec/"lib/node_modules/aquaman-coder/node_modules/aquaman-proxy/dist/cli/index.js" => "aquaman"
+    # Everything comes from the lockfile inside the package, by checksum. keytar,
+    # which talks to the Keychain, is built here by its install script.
+    system "npm", "ci", "--omit=dev", *std_npm_args(prefix: false, ignore_scripts: false)
+    libexec.install Dir["*"]
+    bin.install_symlink libexec/"dist/cli/index.js" => "aquaman-coder"
+    bin.install_symlink libexec/"node_modules/aquaman-proxy/dist/cli/index.js" => "aquaman"
   end
 
   def caveats

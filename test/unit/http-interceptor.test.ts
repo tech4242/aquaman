@@ -162,10 +162,10 @@ describe('HttpInterceptor', () => {
         },
       });
 
-      const passedHeaders = fetchCalls[0].init?.headers as Record<string, string>;
+      const passedHeaders = fetchCalls[0].init?.headers as Headers;
       expect(passedHeaders).toBeDefined();
-      expect(passedHeaders['Authorization']).toBeUndefined();
-      expect(passedHeaders['Content-Type']).toBe('application/json');
+      expect(passedHeaders.get('Authorization')).toBeNull();
+      expect(passedHeaders.get('Content-Type')).toBe('application/json');
     });
 
     it('handles URL input types', async () => {

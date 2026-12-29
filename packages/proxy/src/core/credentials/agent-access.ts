@@ -8,7 +8,8 @@
  * written; giving access back is asked of a person before it gets here.
  */
 
-import type { CredentialStore } from './store.js';
+import { fresh, type CredentialStore } from './store.js';
+import { isVaultLocked } from './vault-lock.js';
 import { OneAtATime } from './one-at-a-time.js';
 import { RESERVED_SERVICE, AGENT_ACCESS_KEY } from './reserved.js';
 
@@ -17,18 +18,23 @@ export type AgentHost = (typeof AGENT_HOSTS)[number];
 export const isAgentHost = (v: unknown): v is AgentHost => (AGENT_HOSTS as readonly unknown[]).includes(v);
 export const AGENT_TITLE: Record<AgentHost, string> = { openclaw: 'OpenClaw', hermes: 'Hermes' };
 
+/** How long a vault that could not be read is left alone. */
+const FAILED_MS = 30_000;
+
 export class AgentAccess {
   private readonly changes = new OneAtATime();
   private off: Set<AgentHost> | null = null;
   private reading: Promise<void> | null = null;
+  private failed: { err: unknown; at: number } | null = null;
   /** Cut off in this process, whatever the vault says: a write that failed does not give access back. */
   private readonly here = new Set<AgentHost>();
+  /** How often each was cut off, so that a yes given before the last cut does not undo it. */
+  private readonly cuts = new Map<AgentHost, number>();
 
   constructor(private store: CredentialStore) {}
 
   private async read(): Promise<Set<AgentHost>> {
-    const cached = this.store as CredentialStore & { getFresh?: (service: string, key: string) => Promise<string | null> };
-    const raw = cached.getFresh ? await cached.getFresh(RESERVED_SERVICE, AGENT_ACCESS_KEY) : await this.store.get(RESERVED_SERVICE, AGENT_ACCESS_KEY);
+    const raw = await fresh(this.store, RESERVED_SERVICE, AGENT_ACCESS_KEY);
     if (raw === null) return new Set();
     let parsed: { v?: unknown; off?: unknown } | null;
     try { parsed = JSON.parse(raw); } catch { parsed = null; }
@@ -37,17 +43,29 @@ export class AgentAccess {
     return new Set(parsed.off.filter(isAgentHost));
   }
 
-  /** Reads the record once; after that it is answered from memory. Throws when the vault cannot be read. */
+  /**
+   * Reads the record once; after that it is answered from memory. Throws when
+   * the vault cannot be read, and then does not ask it again at once: an agent
+   * sends one request after the other, and each reading may ask the person.
+   */
   async load(): Promise<void> {
     if (this.off !== null) return;
+    if (this.failed !== null && Date.now() - this.failed.at < FAILED_MS) throw this.failed.err;
     this.reading ??= this.changes.run(async () => {
-      try { this.off ??= await this.read(); } finally { this.reading = null; }
+      try {
+        this.off ??= await this.read();
+        this.failed = null;
+      } catch (err) {
+        // A locked vault answers without starting anything, and may be open the next moment.
+        if (!isVaultLocked(err)) this.failed = { err, at: Date.now() };
+        throw err;
+      } finally { this.reading = null; }
     });
     await this.reading;
   }
 
   /** The next request reads the record again. */
-  forget(): void { this.off = null; }
+  forget(): void { this.off = null; this.failed = null; }
 
   isOff(host: AgentHost): boolean { return this.here.has(host) || this.off?.has(host) === true; }
 
@@ -60,7 +78,8 @@ export class AgentAccess {
   }
 
   async set(host: AgentHost, allowed: boolean): Promise<void> {
-    if (!allowed) this.here.add(host);
+    if (!allowed) { this.here.add(host); this.cuts.set(host, (this.cuts.get(host) ?? 0) + 1); }
+    const cuts = this.cuts.get(host);
     await this.changes.run(async () => {
       const next = await this.read();
       if (next.has(host) === allowed) {
@@ -68,7 +87,8 @@ export class AgentAccess {
         await this.store.set(RESERVED_SERVICE, AGENT_ACCESS_KEY, JSON.stringify({ v: 1, off: [...next].sort() }));
       }
       this.off = next;
-      if (allowed) this.here.delete(host);
+      this.failed = null;
+      if (allowed && this.cuts.get(host) === cuts) this.here.delete(host);
     });
   }
 }

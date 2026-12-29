@@ -92,9 +92,9 @@ describe('aquaman agents', () => {
     const r = await run('agents', '--json');
     expect(r.code).toBe(0);
     expect(r.json.agents).toEqual([
-      { name: 'openclaw', title: 'OpenClaw', version: '2026.12.23', connected: true, routes: ['anthropic'], access: 'on', uses_today: 0 },
-      { name: 'hermes', title: 'Hermes', version: expect.any(String), connected: true, routes: ['anthropic'], access: 'on', uses_today: 0 },
-      { name: 'claude-code', title: 'Claude Code', version: '2.1.358', connected: true, projects: [{ project: 'shop', name: 'GITHUB_TOKEN', service: 'github', key: 'token', routed: false }], uses_today: 0 },
+      { name: 'openclaw', title: 'OpenClaw', version: '2026.12.23', connected: true, routes: ['anthropic'], access: 'on' },
+      { name: 'hermes', title: 'Hermes', version: expect.any(String), connected: true, routes: ['anthropic'], access: 'on' },
+      { name: 'claude-code', title: 'Claude Code', version: '2.1.358', connected: true, projects: [{ project: 'shop', name: 'GITHUB_TOKEN', service: 'github', key: 'token', routed: false }] },
     ]);
     expect(r.out).not.toContain(SHARED);
   }, 60_000);
@@ -108,7 +108,7 @@ describe('aquaman agents', () => {
     expect([await call(SHARED), await call(hermes)]).toEqual([403, 200]);
     expect(r.out).not.toMatch(/aqm_/);
     const listed = await run('agents', '--json');
-    expect(listed.json.agents.map((a: any) => [a.name, a.access, a.uses_today])).toEqual([['openclaw', 'off', 0], ['hermes', 'on', 1], ['claude-code', undefined, 0]]);
+    expect(listed.json.agents.map((a: any) => [a.name, a.access])).toEqual([['openclaw', 'off'], ['hermes', 'on'], ['claude-code', undefined]]);
   }, 60_000);
 
   it('cutting Hermes off gives OpenClaw its own token, which its resolver then answers with', async () => {

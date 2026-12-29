@@ -93,6 +93,7 @@ export {
   encryptWithPassword,
   decryptWithPassword,
   getConfigDir,
+  writeConfigText,
   getConfigPath,
   agentToken,
   agentTokensIn,

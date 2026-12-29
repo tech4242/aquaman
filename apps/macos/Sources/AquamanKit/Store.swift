@@ -10,6 +10,8 @@ public struct Notice: Equatable {
   public var text: String
   /** A command or a step that helps, as the engine words it. */
   public var fix: String?
+  /** Whether the fix is a command to paste, and not a sentence. */
+  var isCommand: Bool { fix.map(isCommandLine) ?? false }
   public init(_ kind: Kind, _ text: String, fix: String? = nil) { self.kind = kind; self.text = text; self.fix = fix.map { $0.hasPrefix("Run: ") ? String($0.dropFirst(5)) : $0 } }
 }
 
@@ -19,9 +21,14 @@ public struct Notice: Equatable {
   @Published public private(set) var vault: KeysReply?
   @Published public private(set) var busy: String?
   @Published public private(set) var scanning = false
+  /** The last look did not finish, so what is shown may be out of date or nothing. */
+  @Published public private(set) var lookFailed = false
   @Published public var notice: Notice?
   @Published public private(set) var agents: [Agent]?
   @Published public private(set) var activity: [Activity]?
+  @Published private(set) var activityFailed = false
+  /** Keys in AI chats that the person says they replaced, by `ref`. */
+  @Published private(set) var replaced: [String] { didSet { memory.set(replaced, forKey: "replaced") } }
   /** Whether the activity log is whole; nil while nobody looked. */
   @Published public private(set) var logIsWhole: Bool?
   @Published public private(set) var checks: [String: CheckReply] = [:]
@@ -51,14 +58,15 @@ public struct Notice: Equatable {
   public init(tool: Tool, memory: UserDefaults = .standard, appVersion: String? = nil) {
     self.tool = tool; self.memory = memory; self.appVersion = appVersion
     chats = memory.bool(forKey: "chats")
+    replaced = memory.stringArray(forKey: "replaced") ?? []
   }
 
   // MARK: what is shown
 
   func keys(_ action: String) -> [FoundKey] { scan?.keys.filter { $0.action == action } ?? [] }
-  var onlyInChats: [FoundKey] { scan?.keys.filter { $0.action == nil && $0.replace } ?? [] }
-  func found(_ ref: String) -> FoundKey? { scan?.keys.first { $0.ref == ref } }
-  func stored(_ id: String) -> VaultKey? { vault?.keys.first { $0.id == id } }
+  /** Keys that are in a chat's history and were not replaced yet. */
+  var exposed: [FoundKey] { scan?.keys.filter { $0.replace && !replaced.contains($0.ref) } ?? [] }
+  func setReplaced(_ key: FoundKey) { if !replaced.contains(key.ref) { replaced.append(key.ref) } }
   func agent(_ name: String) -> Agent? { agents?.first { $0.name == name } }
   var running: Bool { vault?.daemon.running ?? false }
   var used: Bool { memory.bool(forKey: "used") }
@@ -92,19 +100,21 @@ public struct Notice: Equatable {
   }
   /** What is on screen is read again; a failure here is said by the reading of the keys. */
   public func readActivity() async {
-    if let r = try? await tool.ask(ActivityReply.self, ["audit", "tail", "-n", "1000", "--json"]) { activity = r.entries }
+    let r = try? await tool.ask(ActivityReply.self, ["audit", "tail", "-n", "1000", "--json"])
+    if let r, r.entries != activity { activity = r.entries }
+    if activityFailed != (r == nil) { activityFailed = r == nil }
   }
   private func verifyLog() async { logIsWhole = (try? await tool.ask(VerifyReply.self, ["audit", "verify", "--chain-only", "--json"]))?.valid }
 
   /** Asks the agent's doctor. It can open the vault, so it runs only when the person asks. */
   func check(_ agent: Agent) async {
     let doctor = ["openclaw": ["openclaw", "doctor"], "hermes": ["hermes", "doctor"]][agent.name] ?? ["coder", "doctor"]
-    await working("Checking \(agent.title)…") { checks[agent.name] = try await tool.ask(CheckReply.self, doctor + ["--json"]) }
+    await working("Checking \(agent.title)…", keepsChecks: true) { checks[agent.name] = try await tool.ask(CheckReply.self, doctor + ["--json"]) }
     await readAgents()
   }
 
   func setAccess(_ agent: Agent, _ on: Bool) async {
-    await working(on ? "Answer the window to go on…" : "Ending \(agent.title)'s access…") {
+    await working(on ? "Answer the question that just appeared…" : "Ending \(agent.title)'s access…") {
       let r = try await tool.ask(Outcome.self, ["agents", on ? "on" : "off", agent.name] + (on ? ["--timeout", Self.waits] : []) + ["--json"])
       notice = Self.refusal(r) ?? Notice(.done, (on ? "\(agent.title) can use your keys again." : "\(agent.title) can no longer use any of your keys. They are still in your vault.") + (r.note.map { " \($0)." } ?? ""))
     }
@@ -128,7 +138,7 @@ public struct Notice: Equatable {
       var now = try await tool.ask(KeysReply.self, ["keys", "--json"])
       // Without an answer from the vault the list is not known, which is not the same as empty.
       if now.error != nil, now.keys.isEmpty { now.keys = vault?.keys ?? [] }
-      vault = now
+      if now != vault { vault = now }
       if let v = vault, !v.keys.isEmpty || !v.agents.isEmpty { memory.set(true, forKey: "used") }
     } catch { if notice == nil { show(error) } }
   }
@@ -138,17 +148,22 @@ public struct Notice: Equatable {
     scanning = true; defer { scanning = false }
     repeat {
     again = false
-    do { scan = try await tool.ask(ScanReply.self, ["scan", "--json"] + (chats ? ["--chats"] : [])) } catch { show(error) }
+    do {
+      scan = try await tool.ask(ScanReply.self, ["scan", "--json"] + (chats ? ["--chats"] : []))
+      lookFailed = false
+      memory.set(true, forKey: "looked")
+    } catch { lookFailed = true; show(error) }
     } while again
-    memory.set(true, forKey: "looked")
     if let id = selected, entry(id) == nil { selected = nil }
   }
 
   // MARK: doing
 
-  private func working(_ label: String, _ work: () async throws -> Void) async {
+  private func working(_ label: String, keepsChecks: Bool = false, _ work: () async throws -> Void) async {
     guard busy == nil else { return }
     busy = label; notice = nil
+    // What a doctor found was true before this.
+    if !keepsChecks { checks = [:] }
     do { try await work() } catch { show(error) }
     busy = nil
     await refresh()
@@ -159,6 +174,8 @@ public struct Notice: Equatable {
     if let e = r.error { notice = Notice(.problem, e, fix: r.fix ?? r.human_steps?.first); return false }
     memory.set(true, forKey: "used")
     if let step = r.human_steps?.first { notice = Notice(.info, step) }
+    // Only a running aquaman says who may use keys. A failure here is not the answer to what was asked for.
+    if let now = try? await tool.ask(AgentsReply.self, ["agents", "--json"]) { agents = now.agents }
     return true
   }
 
@@ -166,7 +183,7 @@ public struct Notice: Equatable {
 
   public func move(_ keys: [FoundKey]) async {
     var changed = false
-    await working("Answer the window to go on…") {
+    await working("Answer the question that just appeared…") {
       guard try await started() else { return }
       let targets = keys.compactMap(\.target)
       var moved = 0
@@ -208,14 +225,15 @@ public struct Notice: Equatable {
   func moveHost(_ key: FoundKey) async {
     guard let args = Self.hostArguments(key.command) else { return }
     var changed = false
-    await working("Answer the window to go on…") {
+    await working("Answer the question that just appeared…") {
       guard try await started() else { return }
       let r = try await tool.ask(Outcome.self, args + ["--timeout", Self.waits, "--json"])
       if let n = Self.refusal(r) { notice = n; changed = r.status == "partly"; return }
       changed = true
-      let name = args[1] == "hermes" ? "Hermes" : "OpenClaw"
+      let name = hostTitle(args[1])
       var text = "\(name)'s keys are in your vault. \(r.note ?? "Restart \(name) so that it reads its new settings")."
       if let copy = r.copies?.first { text += " Once everything works, delete its backup, which still holds the old key: \(tilde(copy))" }
+      if r.plugin_install != nil { text += " Optional: to see aquaman inside \(name), paste this in Terminal." }
       notice = Notice(.done, text, fix: r.plugin_install)
     }
     if changed { selected = nil }
@@ -246,7 +264,7 @@ public struct Notice: Equatable {
 
   private func question(_ args: [String], done: String, rescan: Bool = false) async {
     var ok = false
-    await working("Answer the window to go on…") {
+    await working("Answer the question that just appeared…") {
       let r = try await tool.ask(Outcome.self, args + ["--timeout", Self.waits, "--json"])
       notice = Self.refusal(r) ?? Notice(.done, done)
       ok = notice?.kind == .done
@@ -257,7 +275,7 @@ public struct Notice: Equatable {
 
   func setLogin(_ on: Bool) async {
     var ok = false
-    await working(on ? "Answer the window to go on…" : "Changing…") {
+    await working(on ? "Answer the question that just appeared…" : "Changing…") {
       if on { guard try await started() else { return } }
       let r = try await tool.ask(Outcome.self, ["service", on ? "install" : "uninstall", "--json"])
       if let n = Self.refusal(r) { notice = n; return }
@@ -275,7 +293,7 @@ public struct Notice: Equatable {
   nonisolated static func refusal(_ r: Outcome) -> Notice? {
     switch r.status {
     case "declined": return Notice(.info, "Nothing was changed. \(r.reason.map { "\($0)." } ?? "")".trimmingCharacters(in: .whitespaces))
-    case "pending": return Notice(.info, "Nothing was changed. \(r.reason.map { "\($0)." } ?? "Nobody answered the window.")", fix: r.fix)
+    case "pending": return Notice(.info, "Nothing was changed. \(r.reason.map { "\($0)." } ?? "Nobody answered the question.")", fix: r.fix)
     case "nothing": return Notice(.info, "There was nothing to move.")
     default:
       if let e = r.error { return Notice(.problem, e, fix: r.fix) }
@@ -290,6 +308,12 @@ public struct Notice: Equatable {
     notice = Notice(.problem, error.localizedDescription, fix: (error as? ToolError)?.fix)
   }
 }
+
+/** Only what starts one of the programs aquaman works with is offered for copying. */
+func isCommandLine(_ text: String) -> Bool { ["aquaman ", "brew ", "openclaw ", "hermes "].contains { text.hasPrefix($0) } && !text.contains(where: { ";|&`$<>\n".contains($0) }) }
+
+/** An agent host as it is written: "openclaw" is OpenClaw. */
+func hostTitle(_ host: String) -> String { ["openclaw": "OpenClaw", "hermes": "Hermes"][host] ?? host }
 
 /** A path as a person reads it. */
 public func tilde(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }

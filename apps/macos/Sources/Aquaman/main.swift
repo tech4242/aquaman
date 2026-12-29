@@ -14,6 +14,7 @@ import SwiftUI
   var item: NSStatusItem!
   var watching: AnyCancellable?
   var timer: Timer?
+  private var reading = false
 
   func applicationDidFinishLaunching(_ note: Notification) {
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -32,10 +33,26 @@ import SwiftUI
     store.openAtLogin = { on in
       do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { NSLog("aquaman: open at login: \(error.localizedDescription)") }
     }
+    NSApp.mainMenu = Self.menu()
     Task { await store.open() }
     // Opened by hand, it shows itself: an icon in a full menu bar is easily missed.
     if !openedAtLogin { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.open() } }
     watch(every: 300)
+  }
+
+  /** Without one there is no Cmd-C, Cmd-V, Cmd-W or Cmd-Q. */
+  private static func menu() -> NSMenu {
+    func sub(_ title: String, _ items: [(String, Selector, String)?]) -> NSMenuItem {
+      let m = NSMenu(title: title)
+      for i in items { if let (name, action, key) = i { m.addItem(withTitle: name, action: action, keyEquivalent: key) } else { m.addItem(.separator()) } }
+      let item = NSMenuItem(); item.submenu = m
+      return item
+    }
+    let all = NSMenu()
+    all.addItem(sub("Aquaman", [("Hide Aquaman", #selector(NSApplication.hide(_:)), "h"), nil, ("Quit Aquaman", #selector(NSApplication.terminate(_:)), "q")]))
+    all.addItem(sub("Edit", [("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")]))
+    all.addItem(sub("Window", [("Close", #selector(NSWindow.performClose(_:)), "w"), ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")]))
+    return all
   }
 
   private var openedAtLogin: Bool {
@@ -72,7 +89,7 @@ import SwiftUI
     let fresh = window?.isVisible != true
     window?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
-    if fresh { Task { await store.lookAround() }; watch(every: 5) }
+    if fresh { Task { await store.lookAround() }; watch(every: 15) }
   }
   func windowWillClose(_ note: Notification) { NSApp.setActivationPolicy(.accessory); watch(every: 300) }
 
@@ -81,9 +98,11 @@ import SwiftUI
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: true) { _ in
       Task { @MainActor in
-        guard self.store.busy == nil else { return }
+        guard self.store.busy == nil, !self.reading else { return }
+        self.reading = true; defer { self.reading = false }
         await self.store.refresh()
-        if self.window?.isVisible == true, self.store.page != .settings, self.store.page != .keys { await self.store.readActivity() }
+        guard self.window?.isVisible == true else { return }
+        switch self.store.page { case .activity, .agent: await self.store.readActivity(); default: break }
       }
     }
   }
@@ -99,7 +118,7 @@ import SwiftUI
 
   func popoverDidShow(_ note: Notification) {
     Task { await store.refresh(); if store.agents == nil { await store.lookAround() } }
-    watch(every: 5)
+    watch(every: 15)
   }
   func popoverDidClose(_ note: Notification) { if window?.isVisible != true { watch(every: 300) } }
   func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { open(); return false }

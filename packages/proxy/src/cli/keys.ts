@@ -14,11 +14,11 @@ import { KEYS_PATH } from '../caller.js';
 import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
 import { assignment, readPlain } from '../move/env-file.js';
 import { hostFile, hostReady, pluginInstall, pluginPresent, wireHost } from './hosts.js';
-import { backupsWithKeys, isHostName, type HostName } from '../move/hosts.js';
+import { backupsWithKeys } from '../move/hosts.js';
+import { AGENT_TITLE, isAgentHost, type AgentHost } from '../core/credentials/agent-access.js';
+import { activityIn, usage, type LogEntry } from './activity.js';
 import { KEYS_PER_DIALOG } from '../move/keys-endpoint.js';
 import { change, codeRequest, companions, isEnvFile, scanForKeys, LOCAL_TOKEN, type FoundKey, type ScanResult } from '../move/scan.js';
-
-export interface LogEntry { id: string; timestamp: Date | string; type: string; data: unknown }
 
 export interface KeyCliHelpers {
   version: string;
@@ -151,26 +151,13 @@ function stateOf(file: string, name: string): 'ok' | 'changed' | 'gone' {
   return found.ok && LOCAL_TOKEN.test(found.line.value) ? 'ok' : 'changed';
 }
 
-interface Use { at: string; caller: string; service: string; method: string; path: string; status: number }
-
-/** Finished requests in the log, newest first. */
-export function usesIn(entries: LogEntry[]): Use[] {
-  const out: Use[] = [];
-  for (const e of entries) {
-    const d = e.data as { phase?: string; method?: string; caller?: string; service?: string; path?: string; status?: number };
-    if (e.type !== 'credential_access' || d.method === undefined || d.phase === 'intent' || d.service === 'aquaman-proxy') continue;
-    out.push({ at: new Date(e.timestamp).toISOString(), caller: d.caller ?? '', service: d.service ?? '', method: d.method, path: d.path ?? '', status: d.status ?? 0 });
-  }
-  return out.reverse();
-}
-
 /** The agent hosts whose keys were moved. Names only, and only to show them: nothing is decided on this file. */
-interface AgentKey { host: HostName; profile?: string; service: string; name: string }
+interface AgentKey { host: AgentHost; profile?: string; service: string; name: string }
 const agentsFile = (): string => path.join(getConfigDir(), 'agents.json');
 export function agentKeys(): AgentKey[] {
   try {
     const all = JSON.parse(fs.readFileSync(agentsFile(), 'utf-8'));
-    return Array.isArray(all) ? all.filter((a) => isHostName(a?.host) && typeof a.service === 'string' && typeof a.name === 'string') : [];
+    return Array.isArray(all) ? all.filter((a) => isAgentHost(a?.host) && typeof a.service === 'string' && typeof a.name === 'string') : [];
   } catch { return []; }
 }
 function noteAgentKeys(added: AgentKey[]): void {
@@ -214,8 +201,8 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
     process.exit(({ declined: 2, pending: 3, failed: 1, partly: 1 } as Record<string, number>)[r.status] ?? (r.error ? 1 : 0));
   };
   /** An agent host: its keys to the vault first, then its settings through its own program, then its plugin. */
-  const moveHost = async (host: HostName, profile: string | undefined, waits: number, json: boolean): Promise<void> => {
-    const called = host === 'hermes' ? 'Hermes' : 'OpenClaw';
+  const moveHost = async (host: AgentHost, profile: string | undefined, waits: number, json: boolean): Promise<void> => {
+    const called = AGENT_TITLE[host];
     const ready = await hostReady(host, profile);
     if (!ready.ok) fail(json, { ...ready, status: 'failed', code: 'host_not_ready' });
     if (!json) console.log(`Reading ${called}'s settings. If they hold a key that can be moved, a window asks you to confirm.`);
@@ -290,8 +277,8 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
     .action(async (what: string[], opts: { json?: boolean; timeout: string; profile?: string; preview?: boolean }) => {
       const json = Boolean(opts.json);
       const waits = seconds(opts.timeout, json);
-      if (what.length === 1 && isHostName(what[0]) && opts.preview) fail(json, { error: '--preview shows changes to .env files; the settings of Hermes and OpenClaw are changed by their own programs' });
-      if (what.length === 1 && isHostName(what[0])) return moveHost(what[0], opts.profile, waits, json);
+      if (what.length === 1 && isAgentHost(what[0]) && opts.preview) fail(json, { error: '--preview shows changes to .env files; the settings of Hermes and OpenClaw are changed by their own programs' });
+      if (what.length === 1 && isAgentHost(what[0])) return moveHost(what[0], opts.profile, waits, json);
       if (opts.profile !== undefined) fail(json, { error: '--profile goes with hermes or openclaw: aquaman move hermes --profile <name>' });
       const { items, problems } = moveItems(what, process.cwd());
       if (items.length === 0) fail(json, { error: problems.join('\n') });
@@ -330,24 +317,18 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
       const daemon = { running: pid !== null, ...(pid === null ? {} : { pid }), starts_at_login: helpers.loginItemPresent() };
       const listed = pid === null ? null : await helpers.proxyPost(socketPath(), KEYS_PATH, { action: 'list' }, 60_000);
       const answer: any = listed && !('error' in listed) ? listed.json : null;
-      let uses: Use[] = [];
-      try { uses = usesIn(await helpers.readLog()); } catch { /* no log yet */ }
-      const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
-      const list = ((answer?.keys ?? []) as any[]).map((k) => {
-        const mine = uses.filter((u) => u.caller === `project:${k.project}` && u.service === k.service);
-        return { ...k, state: k.ended ? 'ended' : stateOf(k.file, k.name), ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length };
-      });
+      const activity = await helpers.readLog().then(activityIn, () => []);
+      const list = ((answer?.keys ?? []) as any[]).map((k) => ({
+        ...k, state: k.ended ? 'ended' : stateOf(k.file, k.name), ...usage(activity, (u) => u.caller === `project:${k.project}` && u.service === k.service),
+      }));
       // A host set up before each had a token of its own uses the shared one; what that was used for is known by its service only.
-      const agents = agentKeys().map((a) => {
-        const mine = uses.filter((u) => (u.caller === `agent:${a.host}` || u.caller === 'loopback') && u.service === a.service);
-        return { ...a, ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length };
-      });
+      const agents = agentKeys().map((a) => ({ ...a, ...usage(activity, (u) => (u.caller === `agent:${a.host}` || u.caller === 'loopback') && u.service === a.service) }));
       const problem = pid === null ? { error: 'aquaman is not running, so apps whose keys were moved cannot reach their services', fix: 'aquaman start' }
         : listed && 'error' in listed ? (listed.code === 'bad_response' ? { error: 'An older version of aquaman is still running', fix: 'aquaman start' } : { error: listed.error })
         : answer?.keys === undefined ? { error: answer?.error ?? 'The daemon did not answer', code: answer?.code, fix: answer?.fix }
         : answer.origin === null ? { error: 'The address apps send their requests to is not switched on', fix: 'aquaman start' } : null;
       if (json) {
-        console.log(JSON.stringify({ v: 1, version: helpers.version, daemon, backend: loadConfig().credentials.backend, ...(problem ?? {}), origin: answer?.origin ?? null, dialogs: answer?.dialogs ?? false, keys: list, agents, recent: uses.slice(0, 20) }, null, 2));
+        console.log(JSON.stringify({ v: 1, version: helpers.version, daemon, backend: loadConfig().credentials.backend, ...(problem ?? {}), origin: answer?.origin ?? null, dialogs: answer?.dialogs ?? false, keys: list, agents }, null, 2));
         process.exit(0);
       }
       if (problem) { console.error(problem.error); if (problem.fix) console.error(`Fix: ${command(problem.fix)}`); if (list.length === 0) process.exit(4); }

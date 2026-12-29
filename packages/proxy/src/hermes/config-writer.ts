@@ -124,7 +124,7 @@ export function hermesSecretSourceRefs(homeDir: string = os.homedir()): { path: 
   try {
     parsed = parseYaml(raw);
   } catch (err: any) {
-    return { path: configPath, refs: [], error: `cannot parse ${configPath}: ${err?.message ?? err}` };
+    return { path: configPath, refs: [], error: `${configPath} is not valid YAML${err?.linePos?.[0]?.line ? `, line ${err.linePos[0].line}` : ''}` };
   }
   const env = parsed?.secrets?.aquaman?.env;
   const refs = new Set<string>();

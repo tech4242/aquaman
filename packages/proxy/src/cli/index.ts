@@ -22,6 +22,7 @@ import {
   configFileProblem,
   readServingConfig,
   getConfigDir,
+  writeConfigText,
   getConfigPath,
   agentToken,
   agentTokensIn,
@@ -78,7 +79,8 @@ import { registerKeyCommands } from './keys.js';
 import { stablePath } from '../stable-path.js';
 import { ProjectTokens } from '../core/credentials/project-tokens.js';
 import { AgentAccess } from '../core/credentials/agent-access.js';
-import { activityIn, registerAgentCommands } from './agents.js';
+import { activityIn } from './activity.js';
+import { registerAgentCommands } from './agents.js';
 import { printChecksAsJson } from './checks.js';
 import type { KeyCliHelpers } from './keys.js';
 import type { CredentialProxyOptions } from '../daemon.js';
@@ -315,7 +317,7 @@ function writeBrokerAllowedRefs(refs: string[], mode: 'allow' | 'revoke'): Recor
     else current.delete(ref);
   }
   raw.broker = { ...(raw.broker && typeof raw.broker === 'object' ? raw.broker : {}), allowedRefs: [...current].sort() };
-  fs.writeFileSync(configPath, yamlStringify(raw), { encoding: 'utf-8', mode: 0o600 });
+  writeConfigText(configPath, yamlStringify(raw));
   return raw;
 }
 
@@ -1796,7 +1798,7 @@ hermes
     const config = loadConfig();
     const lb = config.loopback;
     let ok = true;
-    const fail = (msg: string) => { ok = false; console.log(`  ✗ ${msg}`); };
+    const fail = (msg: string) => { ok = false; console.log(`  ✗ ${msg.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')}`); };
     const pass = (msg: string) => console.log(`  ✓ ${msg}`);
 
     console.log('Hermes integration diagnostic\n');
@@ -2171,7 +2173,7 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
   } else {
     const config = getDefaultConfig();
     config.credentials.backend = (await detectDefaultBackend()) as typeof config.credentials.backend;
-    fs.writeFileSync(configPath, yamlStringify(config), { encoding: 'utf-8', mode: 0o600 });
+    writeConfigText(configPath, yamlStringify(config));
     fs.mkdirSync(path.join(getConfigDir(), 'audit'), { recursive: true, mode: 0o700 });
     result.config = { path: configPath, created: true };
   }
@@ -2224,11 +2226,7 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
     if (changed) {
       enableLoopback = () => {
         raw.loopback = next;
-        // The file now holds a token: written whole, readable by this user only.
-        const tmp = `${configPath}.${randomBytes(8).toString('hex')}.tmp`;
-        fs.writeFileSync(tmp, yamlStringify(raw), { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-        fs.renameSync(tmp, configPath);
-        fs.chmodSync(configPath, 0o600);
+        writeConfigText(configPath, yamlStringify(raw));
       };
     }
     result.loopback = { enabled: !changed, url: `http://${next.host}:${next.port}`, changed: false };
@@ -2464,7 +2462,7 @@ settings and no permission prompt changes. Credentials are added later, by a per
       console.log('Use --force to overwrite.');
     } else {
       const config = getDefaultConfig();
-      fs.writeFileSync(configPath, yamlStringify(config), { encoding: 'utf-8', mode: 0o600 });
+      writeConfigText(configPath, yamlStringify(config));
       console.log(`Created ${configPath}`);
     }
 
@@ -2914,7 +2912,7 @@ openclaw
               try {
                 parsed = JSON.parse(existing);
               } catch (err) {
-                console.error(`\n  \u2717 ${openclawJsonPath} is not strict JSON (${err instanceof Error ? err.message : String(err)}).`);
+                console.error(`\n  \u2717 ${openclawJsonPath} is not strict JSON.`);
                 console.error('    aquaman left it unchanged: it reads the file to decide what to change and cannot read comments or trailing commas.');
                 console.error('    OpenClaw rewrites the file as standard JSON on its next config write. Or remove them yourself (keep a copy), then run: aquaman openclaw setup');
                 process.exit(1);
@@ -3390,7 +3388,7 @@ openclaw
             console.log(`  \u2713 ${aqua('Plugin')} configured in openclaw.json`);
           } else {
             console.log(`  \u2717 ${aqua('Plugin')} not configured in openclaw.json`);
-            console.log('    \u2192 Run: aquaman setup');
+            console.log('    \u2192 Run: aquaman openclaw setup');
             issues++;
           }
         } catch {
@@ -4225,7 +4223,7 @@ function updateOpenShellDriverConfig(enabled: boolean, socketPath?: string): voi
   const current = raw.openshell?.driver && typeof raw.openshell.driver === 'object' ? raw.openshell.driver : {};
   raw.openshell = { ...(raw.openshell && typeof raw.openshell === 'object' ? raw.openshell : {}), driver: { ...current, enabled } };
   if (socketPath) raw.openshell.driver.socketPath = socketPath;
-  fs.writeFileSync(configPath, yamlStringify(raw), { encoding: 'utf-8', mode: 0o600 });
+  writeConfigText(configPath, yamlStringify(raw));
 }
 
 openshell

@@ -23,7 +23,7 @@ import type { ProjectToken, ProjectTokens } from '../core/credentials/project-to
 import type { CredentialStore } from '../core/credentials/store.js';
 import { AGENT_TITLE, isAgentHost, type AgentAccess, type AgentHost } from '../core/credentials/agent-access.js';
 import { OneAtATime } from '../core/credentials/one-at-a-time.js';
-import { hostKeys, isHostName, takeHostKey } from './hosts.js';
+import { hostKeys, takeHostKey } from './hosts.js';
 import { dirname } from 'node:path';
 import { KeyError, checkRestore, isVaultState, linesWith, moveKey, planTogether, restoreKey, type MovePlan } from './keys.js';
 
@@ -221,7 +221,7 @@ async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: Pro
 
 async function take(body: Record<string, unknown>, ctx: KeysContext): Promise<Reply> {
   const { host, profile, file } = body;
-  if (!isHostName(host) || (profile !== undefined && typeof profile !== 'string') || typeof file !== 'string') return [400, { error: 'Give a host, hermes or openclaw, and the file its settings are in', code: 'host_invalid' }];
+  if (!isAgentHost(host) || (profile !== undefined && typeof profile !== 'string') || typeof file !== 'string') return [400, { error: 'Give a host, hermes or openclaw, and the file its settings are in', code: 'host_invalid' }];
   const read = (): ReturnType<typeof hostKeys> => hostKeys(host, profile, file);
   const found = await read();
   if (found.length === 0) return [200, { status: 'nothing', results: [] }];

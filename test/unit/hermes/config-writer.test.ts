@@ -303,7 +303,7 @@ describe('hermesSecretSourceRefs (v0.15.0 doctor input)', () => {
   it('is empty without a config file and reports a malformed one', () => {
     expect(hermesSecretSourceRefs(home).refs).toEqual([]);
     fs.writeFileSync(path.join(home, '.hermes', 'config.yaml'), 'secrets: [\n');
-    expect(hermesSecretSourceRefs(home).error).toMatch(/cannot parse/);
+    expect(hermesSecretSourceRefs(home).error).toMatch(/is not valid YAML/);
   });
 });
 
