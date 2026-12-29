@@ -1016,7 +1016,9 @@ export class CredentialProxy {
     // else reads the path, so policy rules match the method (`/sendMessage`,
     // not `/bot<TOKEN>/sendMessage`) and nothing observable records the token
     // the client presented.
-    const serviceSegments = pathParts.slice(1);
+    const sentSegments = pathParts.slice(1);
+    const rooted = serviceDef.apiRoot !== undefined && ServiceRegistry.isBuiltinService(service) && sentSegments.length > 0 && sentSegments[0] !== serviceDef.apiRoot;
+    const serviceSegments = rooted ? [serviceDef.apiRoot!, ...sentSegments] : sentSegments;
     const credentialSlot = authMode === 'url-path' && serviceDef.authPathTemplate
       ? findUrlPathCredentialSlot(serviceSegments, serviceDef.authPathTemplate)
       : null;
@@ -1033,7 +1035,7 @@ export class CredentialProxy {
       id: requestId,
       service,
       method: req.method || 'GET',
-      path: credentialSlot ? `/${service}${remainingPath}` : url,
+      path: credentialSlot || rooted ? `/${service}${remainingPath}` : url,
       timestamp: new Date(),
       authenticated: false,
       caller: callerLabel(caller),

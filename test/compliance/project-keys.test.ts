@@ -129,6 +129,19 @@ describe('keys of projects', () => {
     expect(upstream.getLastRequest()!.headers['x-goog-api-key']).toBe(gemini);
   });
 
+  it('a client that leaves out the version of the Anthropic API gets it, and policy and the log see the whole path', async () => {
+    const file = project('bot', `ANTHROPIC_API_KEY=${anthropicKey()}\n`);
+    await move(file, 'ANTHROPIC_API_KEY');
+    const send = (p: string) => call(p, env(file, 'ANTHROPIC_API_KEY'), { method: 'POST' });
+    for (const p of ['/anthropic/messages', '/anthropic/v1/messages']) {
+      expect((await send(p)).status).toBe(200);
+      expect(upstream.getLastRequest()!.url ?? upstream.getLastRequest()!.path).toBe('/v1/messages');
+    }
+    expect(new Set(log.filter((e) => e.phase).map((e) => e.path))).toEqual(new Set(['/anthropic/v1/messages']));
+    await start({ policyConfig: { anthropic: { defaultAction: 'allow', rules: [{ method: '*', path: '/v1/messages', action: 'deny' }] } } });
+    for (const p of ['/anthropic/messages', '/anthropic/v1/messages']) expect((await send(p)).status).toBe(403);
+  });
+
   it('putting it back gives the first file byte for byte, and ends the token', async () => {
     const before = `A=1\r\nexport OPENAI_API_KEY='${openaiKey()}'\r\nB=2`;
     const file = project('shop', before, '.env.local', 0o640);

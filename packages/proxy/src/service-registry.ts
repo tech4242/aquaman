@@ -46,6 +46,12 @@ export interface ServiceDefinition {
   /** OAuth client credentials config for authMode 'oauth' */
   oauthConfig?: OAuthConfig;
   /**
+   * The first segment every path of the API has. Clients disagree on whether
+   * it belongs to the base URL, so a request that comes without it gets it,
+   * before policy and the audit log see the path. Builtin definitions only.
+   */
+  apiRoot?: string;
+  /**
    * Floor for the upstream idle timeout, in ms. A long-polling API holds the
    * connection open with no bytes flowing, which the proxy's default 30s idle
    * timeout would kill mid-poll. The effective timeout is the larger of this
@@ -82,6 +88,7 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     description: 'Anthropic Claude API',
     authMode: 'header',
     hostPatterns: ['api.anthropic.com'],
+    apiRoot: 'v1',
     minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
