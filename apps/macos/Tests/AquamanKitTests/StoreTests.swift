@@ -8,13 +8,36 @@ final class Script: Tool, @unchecked Sendable {
   /** Commands are run several at a time. */
   var asked: [[String]] { get { lock.withLock { said } } set { lock.withLock { said = newValue } } }
   var answers: [String: (Int32, String)] = [:]
+  /** What is answered from then on, once a command was run. */
+  var after: [String: [String: (Int32, String)]] = [:]
+  /** Commands that wait until this is empty. */
+  var held: Set<String> { get { lock.withLock { holding } } set { lock.withLock { holding = newValue } } }
+  private var holding: Set<String> = []
   func run(_ args: [String]) async throws -> Reply {
     lock.withLock { said.append(args) }
     let key = answers.keys.sorted { $0.count > $1.count }.first { args.joined(separator: " ").hasPrefix($0) }
     var (code, text) = key.map { answers[$0]! } ?? (1, "")
+    while held.contains(args[0]) { try await Task.sleep(nanoseconds: 10_000_000) }
+    if let next = after.first(where: { args.joined(separator: " ").hasPrefix($0.key) }) { answers.merge(next.value) { _, new in new } }
     // Every answer has a version; a row that is about another one writes it.
     if text.hasPrefix("{"), !text.contains(#""v":"#) { text = #"{"v":1,"# + text.dropFirst() }
     return Reply(code: code, out: Data(text.utf8), err: key == nil ? "error: unknown command '\(args[0])'" : "")
+  }
+}
+
+extension Script {
+  /** What the app may ask for, by command. The engine's tests hold the real command to the same list. */
+  static let known: [String: [String]] = {
+    let root = (1...5).reduce(URL(fileURLWithPath: #filePath)) { at, _ in at.deletingLastPathComponent() }
+    return try! JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: root.appendingPathComponent("test/fixtures/app-contract/commands.json")))
+  }()
+  /** Commands that were asked for and are not on that list. */
+  var strangers: [[String]] {
+    asked.filter { args in
+      let two = args.prefix(2).joined(separator: " ")
+      guard let options = Self.known[two] ?? Self.known[args[0]] else { return true }
+      return args.contains { $0.hasPrefix("-") && !options.contains($0) }
+    }
   }
 }
 
@@ -24,13 +47,14 @@ final class Script: Tool, @unchecked Sendable {
   var store: Store!
 
   override func setUp() async throws {
-    memory = UserDefaults(suiteName: "sh.aquaman.tests")!
-    memory.removePersistentDomain(forName: "sh.aquaman.tests")
+    memory = Memory()
     script.answers["keys --json"] = (0, vault(running: true))
     script.answers["start --json"] = (0, #"{"ok":true}"#)
     script.answers["scan --json"] = (0, scan([key("a"), key("b")]))
     store = Store(tool: script, memory: memory)
   }
+
+  override func tearDown() async throws { XCTAssertEqual(script.strangers, []) }
 
   func vault(running: Bool, keys: String = "") -> String {
     #"{"v":1,"version":"2.0.0","daemon":{"running":\#(running),"starts_at_login":false,"can_start_at_login":true},"backend":"keychain","keys":[\#(keys)],"agents":[]}"#
@@ -376,6 +400,33 @@ final class Script: Tool, @unchecked Sendable {
       await store.refresh()
       XCTAssertEqual(store.goesTo.contains("on this Mac"), local, backend)
     }
+  }
+
+  func testAnOlderReadingNeverReplacesANewerOne() async {
+    script.held = ["keys"]
+    let first = Task { await store.refresh() }
+    while script.asked.isEmpty { await Task.yield() }
+    let more = (0..<3).map { _ in Task { await store.refresh() } }
+    for _ in 0..<20 { await Task.yield() }
+    XCTAssertEqual(script.asked.count, 1, "one reading at a time")
+    script.after["keys"] = ["keys --json": (0, vault(running: false))]
+    script.held = []
+    await first.value
+    for m in more { await m.value }
+    XCTAssertEqual(script.asked.count, 2, "whoever waited shares the next one")
+    XCTAssertEqual(store.vault?.daemon.running, false)
+  }
+
+  func testARealCommandIsRunWithItsAnswerAndItsCode() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let command = folder.appendingPathComponent("aquaman").path
+    try "#!/bin/sh\necho \"{\\\"v\\\":1,\\\"status\\\":\\\"$1 $2\\\"}\"\nexit 3\n".write(toFile: command, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: command)
+    let (answer, code) = try await CommandLineTool(path: command).answer(Outcome.self, ["keys", "a b;c"])
+    XCTAssertEqual(answer.status, "keys a b;c")
+    XCTAssertEqual(code, 3)
   }
 
   func testOnlyOnePlainCommandIsOfferedForCopying() {

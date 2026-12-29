@@ -118,13 +118,13 @@ extension Store {
     }
     let copies = (agents ?? []).flatMap { $0.backups ?? [] }
     if let first = copies.first {
-      out.append(Todo(title: "OpenClaw kept \(copies.count == 1 ? "a backup" : "\(copies.count) backups") with an old key", detail: "Once OpenClaw works, you can delete \(copies.count == 1 ? (first as NSString).lastPathComponent : "them").", button: "Show in Finder", urgent: false) { _ in reveal(copies) })
+      out.append(Todo(title: "OpenClaw kept \(copies.count == 1 ? "a backup" : "\(copies.count) backups") with an old key", detail: "Once OpenClaw works, you can delete \(copies.count == 1 ? (first as NSString).lastPathComponent : "them").", button: "Show in Finder", urgent: false) { _ in Outside.reveal(copies) })
     }
     if scan?.unread.time == true || lookFailed {
       out.append(Todo(title: "The last look for keys did not finish", detail: scan == nil ? "Nothing is known about your files yet." : "There may be more keys than shown.", button: "Look again", urgent: false) { s in Task { await s.look() } })
     }
     if let denied = scan?.unread.denied, !denied.isEmpty {
-      out.append(Todo(title: "macOS did not let aquaman look everywhere", detail: "Not opened: \(denied.prefix(3).map(tilde).joined(separator: ", ")).", button: "Open Settings", urgent: false) { _ in openAddress("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") })
+      out.append(Todo(title: "macOS did not let aquaman look everywhere", detail: "Not opened: \(denied.prefix(3).map(tilde).joined(separator: ", ")).", button: "Open Settings", urgent: false) { _ in Outside.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!) })
     }
     if let v = vault, used, !v.daemon.starts_at_login, v.daemon.can_start_at_login {
       out.append(Todo(title: "aquaman does not start when you log in", detail: "After a restart, your apps cannot reach their services until you open it.", button: "Turn on", urgent: false) { s in Task { await s.setLogin(true) } })

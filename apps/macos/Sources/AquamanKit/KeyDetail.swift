@@ -94,7 +94,7 @@ struct PlaceRow: View {
         Small([place.name, place.where == "chat" ? "AI chat" : nil, place.days < 1 ? "changed today" : "changed \(plural(place.days, "day")) ago"].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
       }
       Spacer(minLength: 4)
-      IconButton("folder", "Show in Finder") { reveal([place.file]) }
+      IconButton("folder", "Show in Finder") { Outside.reveal([place.file]) }
     }.padding(.horizontal, 11).padding(.vertical, 7)
   }
 }

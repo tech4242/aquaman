@@ -9,7 +9,9 @@ It looks for keys only after you asked it to once. The command it runs is the on
 
 ```bash
 npm run build && apps/macos/build.sh          # build/Aquaman.app, using this checkout's command
-(cd apps/macos && swift test)
+apps/macos/coverage.sh                        # the tests, and how much of the app they reach
 ```
+
+The tests press the window's real buttons through what macOS tells VoiceOver (`Tests/AquamanKitTests/Screen.swift`), with written answers in place of the command. That the real command prints those forms and takes what the app asks for is held by `test/fixtures/app-contract` on both sides. Everything that reaches outside the app's window goes through `Outside` (`Pieces.swift`), so a test never touches the clipboard, Finder or the login items. How the pages look is not tested: `Snapshots` draws them, for a person to look at.
 
 macOS 14 or later. `build.sh --release` builds for Apple silicon and Intel and uses the installed command. Without a Developer ID (`SIGN_IDENTITY`) the app is signed ad hoc, and macOS refuses it on any Mac it was downloaded to.

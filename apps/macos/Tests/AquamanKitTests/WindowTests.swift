@@ -1,0 +1,390 @@
+import SwiftUI
+import XCTest
+@testable import AquamanKit
+
+/** A person's way through the window: every row presses the real buttons, with the commands' answers written here. */
+@MainActor final class WindowTests: XCTestCase {
+  let script = Script()
+  var memory: UserDefaults!
+  var store: Store!
+  var outer: Outer!
+  var screen: Screen!
+
+  override func setUp() async throws {
+    memory = Memory()
+    outer = Outer()
+    script.answers = ["keys --json": Say.keys(), "start --json": (0, #"{"ok":true}"#), "agents --json": Say.agents(), "scan --json": Say.scan(),
+                      "audit tail": Say.log(), "audit verify": (0, #"{"valid":true}"#)]
+    store = Store(tool: script, memory: memory, appVersion: "2.0.0")
+    store.openAtLogin = { Outside.openAtLogin($0) }
+    screen = Screen(MainWindow(store: store))
+  }
+  override func tearDown() async throws { screen.close(); XCTAssertEqual(script.strangers, []) }
+
+  private func asked(_ start: String) -> [[String]] { script.asked.filter { $0.joined(separator: " ").hasPrefix(start) } }
+
+  // MARK: moving a key and back
+
+  func testTheFirstLookThenAMoveThenBackIntoTheFile() async throws {
+    let change = #""change":{"before":["OPENAI_API_KEY=(your key)"],"after":["OPENAI_API_KEY=aqm_pt_x","OPENAI_BASE_URL=http://127.0.0.1:1/openai"]},"#
+    script.answers["keys --json"] = Say.keys(running: false)
+    script.answers["scan --json"] = Say.scan(Say.found("shop", "move", change))
+    script.answers["move"] = (0, #"{"status":"moved","results":[{"name":"OPENAI_API_KEY","file":"/p/shop/.env","status":"moved"}]}"#)
+    script.after["move"] = ["scan --json": Say.scan(), "keys --json": Say.keys(Say.kept("a1", "shop"))]
+    script.answers["keys restore"] = (0, #"{"status":"restored"}"#)
+    script.after["keys restore"] = ["keys --json": Say.keys(), "scan --json": Say.scan(Say.found("shop", "move", change))]
+    await store.lookAround()
+    try await screen.expect("Welcome to the reef", "Which keys are lying around?")
+    XCTAssertEqual(asked("scan").count, 0)
+
+    try await screen.press("Look for keys")
+    try await screen.expect("1 key can move to your vault now", "shop. The apps need no change.")
+    try await screen.press("Review")
+    try await screen.press("OPENAI_API_KEY")
+    try await screen.expect("ends in wxyz", "Keychain, on this Mac", ".env, before and after", "OPENAI_API_KEY=(your key)", "OPENAI_BASE_URL=http://127.0.0.1:1/openai", "/p/shop/.env:4", "changed 3 days ago")
+    XCTAssertEqual(asked("start").count, 0)
+    try await screen.press("Move to your vault")
+    try await screen.expect("1 key is in your vault.")
+    XCTAssertEqual(asked("move"), [["move", "/p/shop/.env:OPENAI_API_KEY", "--timeout", "120", "--json"]])
+    try await screen.press("Close")
+    try await screen.gone("1 key is in your vault.")
+
+    try await screen.press("In your vault")
+    try await screen.press("OPENAI_API_KEY")
+    try await screen.expect("/p/shop/.env holds a local token.")
+    try await screen.press("Put it back into the file…")
+    try await screen.expect("is back in /p/shop/.env as plain text")
+    XCTAssertEqual(asked("keys restore"), [["keys", "restore", "a1", "--timeout", "120", "--json"]])
+    try await screen.press("In plain text")
+    try await screen.expect("Plain text")
+  }
+
+  func testNothingElseCanBePressedWhileAQuestionIsOpen() async throws {
+    script.answers["scan --json"] = Say.scan(Say.found("a", "move"), Say.found("b", "move"))
+    script.answers["move"] = (2, #"{"status":"declined","reason":"You said no"}"#)
+    script.held = ["move"]
+    await store.lookAround(again: true)
+    store.show(key: "f:\(store.scan!.keys[0].ref)")
+    try await screen.until("the key's own button") { screen.canPress("Move to your vault") }
+    try await screen.press("Move 2 keys")
+    try await screen.expect("Answer the question that just appeared…")
+    XCTAssertFalse(screen.canPress("Move 2 keys"))
+    XCTAssertFalse(screen.canPress("Move to your vault"))
+    script.held = []
+    try await screen.expect("Nothing was changed. You said no.")
+    try await screen.until("the button again") { screen.canPress("Move 2 keys") }
+  }
+
+  func testReplacingEndingAndTakingAKeyOffTheList() async throws {
+    script.answers["keys --json"] = Say.keys(Say.kept("a1", "shop"))
+    script.answers["keys replace"] = (0, #"{"status":"replaced"}"#)
+    script.answers["keys revoke"] = (0, #"{"status":"revoked"}"#)
+    script.after["keys revoke"] = ["keys --json": Say.keys(Say.kept("a1", "shop", state: "ended")), "keys revoke": (0, #"{"status":"removed"}"#)]
+    script.answers["audit tail"] = Say.log(Say.entry("1", "project:shop", "POST /v1/responses", extra: #""status":200,"sent":true,"to":"api.openai.com""#))
+    await store.lookAround()
+    store.show(key: "v:a1")
+    try await screen.expect("Last requests", "POST /v1/responses", "Allowed")
+    try await screen.press("Replace the key…")
+    try await screen.expect("The new key is in use.")
+    XCTAssertEqual(asked("keys replace"), [["keys", "replace", "a1", "--timeout", "120", "--json"]])
+
+    try await screen.press("End access…")
+    try await screen.expect("shop stops working with this key at once.")
+    try await screen.press("Cancel")
+    try await screen.gone("shop stops working with this key at once.")
+    XCTAssertEqual(asked("keys revoke").count, 0)
+    try await screen.press("End access…")
+    try await screen.expect("shop stops working with this key at once.")
+    try await screen.until("the button that ends it") { screen.has("End access") }
+    try await screen.press("End access")
+    try await screen.expect("shop can no longer use this key. It is still in your vault", "You can put it back into /p/shop/.env")
+    XCTAssertFalse(screen.has("Replace the key…"))
+    script.after["keys revoke"] = ["keys --json": Say.keys()]
+    try await screen.press("Take it off the list")
+    try await screen.expect("OPENAI_API_KEY of shop is off the list.")
+    XCTAssertEqual(asked("keys revoke").count, 2)
+  }
+
+  func testAKeyWhoseFileIsGoneOrWasChangedSaysWhatToDo() async throws {
+    script.answers["keys --json"] = Say.keys([Say.kept("g", "old", state: "gone"), Say.kept("c", "edited", state: "changed")].joined(separator: ","))
+    await store.lookAround()
+    try await screen.expect("2 project files no longer hold aquaman's stand-in")
+    try await screen.press("Review")
+    try await screen.expect("/p/old/.env is not there.")
+    XCTAssertFalse(screen.has("Put it back into the file…"))
+    store.show(key: "v:c")
+    try await screen.expect("The file no longer holds the local token")
+  }
+
+  // MARK: keys that need more than a move
+
+  func testAKeyInCodeIsForTheCodingAgent() async throws {
+    script.answers["scan --json"] = Say.scan(Say.found("bot", "code", #""request":"Read the address from OPENAI_BASE_URL.","#))
+    await store.lookAround(again: true)
+    store.page = .keys
+    try await screen.expect("Code needs a change")
+    try await screen.press("OPENAI_API_KEY")
+    try await screen.press("Copy for your agent")
+    try await screen.expect("Copied")
+    XCTAssertEqual(outer.copied, ["Read the address from OPENAI_BASE_URL."])
+    try await screen.press("Show in Finder")
+    XCTAssertEqual(outer.revealed, [["/p/bot/.env"]])
+  }
+
+  func testAKeyInAChatIsReplacedByThePerson() async throws {
+    let places = (0..<10).map { Say.place("c\($0)", where: "chat", days: 0) }.joined(separator: ",")
+    script.answers["scan --json"] = Say.scan(Say.found("x", nil, replace: true, places: places), Say.found("y", "stays", #""why":"Its app was not found.","#, replace: true, places: Say.place("y") + "," + Say.place("z", where: "chat")),
+                                             Say.found("w", "move", replace: true, places: Say.place("w") + "," + Say.place("z", where: "chat", days: 1)))
+    await store.lookAround(again: true)
+    try await screen.expect("3 keys are in your AI chats")
+    store.show(key: "f:\(store.scan!.keys[0].ref)")
+    try await screen.expect("You wrote this key into a chat", "Found in 10 places", "and 2 more", "AI chat · changed today")
+    try await screen.press("I have replaced it")
+    try await screen.expect("You said that you replaced it.")
+    store.show(key: "f:\(store.scan!.keys[1].ref)")
+    try await screen.expect("Its app was not found.", "It is also in 1 AI chat. Make a new key at OpenAI, put it where this one is used")
+    store.show(key: "f:\(store.scan!.keys[2].ref)")
+    try await screen.expect("Once it is moved, make a new key at OpenAI", "changed 1 day ago")
+    XCTAssertEqual(store.exposed.count, 2)
+  }
+
+  func testAnAgentsKeyIsMovedByItsOwnProgram() async throws {
+    let host = Say.found("h", "host", #""host":"hermes","profile":"work","#), other = Say.found("c", "host", #""host":"cursor","why":"Cursor keeps it.","command":"aquaman request aquaman://openai/api_key","#)
+    script.answers["scan --json"] = Say.scan(host, other)
+    script.answers["agents --json"] = Say.agents(Say.agent("hermes", "Hermes", #""connected":true,"access":"on""#))
+    script.answers["move hermes"] = (0, #"{"status":"moved","copies":["/h/.env.bak"],"plugin_install":"hermes plugins install aquaman --enable"}"#)
+    script.after["move hermes"] = ["scan --json": Say.scan(other), "keys --json": Say.keys(agents: #"{"host":"hermes","profile":"work","service":"openai","name":"OPENAI_API_KEY","uses_today":0}"#)]
+    await store.lookAround(again: true)
+    try await screen.press("Hermes")
+    try await screen.expect("Still holds a key", "It can read a key in its own settings.", "Keys it can read in its own settings")
+    try await screen.press("OPENAI_API_KEY")
+    try await screen.press("Move to your vault")
+    try await screen.expect("Hermes's keys are in your vault. Restart Hermes", "delete its backup, which still holds the old key: /h/.env.bak", "hermes plugins install aquaman --enable")
+    XCTAssertEqual(asked("move"), [["move", "hermes", "--profile", "work", "--timeout", "120", "--json"]])
+    try await screen.press("Copy")
+    XCTAssertEqual(outer.copied, ["hermes plugins install aquaman --enable"])
+
+    try await screen.until("the end of the move") { store.busy == nil && !store.scanning && store.scan?.keys.count == 1 }
+    store.selected = store.entries.first { $0.id.hasPrefix("a:") }?.id
+    try await screen.expect("The key is in your vault. Hermes (work) sends its requests to aquaman")
+    try await screen.press("Open Hermes (work)")
+    XCTAssertEqual(store.page, .agent("hermes"))
+    store.show(key: "f:\(store.scan!.keys[0].ref)")
+    try await screen.expect("Cursor keeps it.")
+    try await screen.press("Copy the command")
+    XCTAssertEqual(outer.copied.last, "aquaman request aquaman://openai/api_key")
+  }
+
+  func testAnAgentsKeyIsMovedFromTheOverview() async throws {
+    script.answers["scan --json"] = Say.scan(Say.found("c", "host", #""host":"openclaw","#))
+    script.answers["move openclaw"] = (1, #"{"status":"partly","error":"OpenClaw refused the change","fix":"openclaw doctor"}"#)
+    await store.lookAround(again: true)
+    try await screen.expect("OpenClaw can read your OpenAI key")
+    try await screen.press("Move it")
+    try await screen.expect("OpenClaw refused the change", "openclaw doctor")
+    XCTAssertEqual(asked("move"), [["move", "openclaw", "--timeout", "120", "--json"]])
+    script.answers["scan --json"] = Say.scan(Say.found("c", "host", #""host":"cursor","why":"Cursor keeps it.","#))
+    await store.look()
+    store.page = .overview
+    try await screen.press("Review")
+    try await screen.expect("Cursor keeps it.")
+  }
+
+  // MARK: the list
+
+  func testTheListIsSearchedAndSaysWhyItIsEmpty() async throws {
+    store.page = .keys
+    try await screen.expect("Nobody has looked for keys yet.")
+    script.answers["scan --json"] = (1, "")
+    try await screen.press("Look for keys")
+    try await screen.expect("The last look did not finish.")
+    script.answers["scan --json"] = Say.scan()
+    try await screen.press("Look for keys")
+    try await screen.expect("No keys were found.")
+    try await screen.press("In plain text")
+    try await screen.expect("No keys in plain text.")
+    try await screen.press("In your vault")
+    try await screen.expect("Nothing is in your vault yet.")
+    try await screen.press("All")
+    script.answers["scan --json"] = Say.scan(Say.found("shop", "move"), Say.found("blog", "move"))
+    await store.look()
+    try await screen.expect("/p/shop/.env", "/p/blog/.env")
+    screen.type("blog")
+    try await screen.gone("/p/shop/.env")
+    screen.type("nothing like it")
+    try await screen.expect("No key has that name.")
+  }
+
+  func testAnotherLookIsShownWhileItRuns() async throws {
+    script.held = ["scan"]
+    try await screen.press("Check again")
+    try await screen.expect("Looking…", "Reading files on this Mac…")
+    XCTAssertFalse(screen.canPress("Check again"))
+    try await screen.press("Keys")
+    try await screen.expect("Looking…")
+    script.held = []
+    try await screen.expect("No keys were found.")
+  }
+
+  // MARK: activity
+
+  func testActivityIsReadByWhoAskedAndWhatWasBlocked() async throws {
+    try await screen.press("Activity")
+    try await screen.expect("One moment…")
+    script.answers["audit tail"] = (1, "")
+    await store.readActivity()
+    try await screen.expect("The activity log could not be read.")
+    script.answers["audit tail"] = Say.log()
+    script.answers["agents --json"] = Say.agents(Say.agent("openclaw", "OpenClaw", #""connected":true,"access":"on""#))
+    await store.lookAround()
+    try await screen.expect("Nothing has used your keys yet.")
+    script.answers["audit tail"] = Say.log(
+      Say.entry("1", "project:shop", "POST /v1/shop", extra: #""status":200,"sent":true,"to":"api.openai.com""#),
+      Say.entry("2", "agent:openclaw", "POST /v1/claw", result: "failed", extra: #""status":429,"sent":true"#),
+      Say.entry("3", "loopback", "DELETE /v1/files", result: "blocked", extra: #""error":"denied by a rule","sent":false"#),
+      Say.entry("4", "route", "GET /v1/lost", result: "failed", extra: #""sent":true"#),
+      Say.entry("5", "route", "GET /v1/open", result: "unknown", extra: #""sent":true"#),
+      Say.entry("6", "operator", "key moved", kind: "change"))
+    await store.readActivity()
+    try await screen.expect("POST /v1/shop", "api.openai.com", "Project shop", "Failed, 429", "Your own service", "Blocked", "Not sent", "No answer yet", "You", "Done")
+    try await screen.press("Projects")
+    try await screen.gone("POST /v1/claw")
+    try await screen.expect("POST /v1/shop")
+    try await screen.press("Blocked")
+    try await screen.expect("DELETE /v1/files")
+    try await screen.gone("POST /v1/shop")
+    // The word is on the filter too: once there, and once as this line's result.
+    XCTAssertEqual(screen.text.components(separatedBy: "\n").filter { $0 == "Blocked" }.count, 2)
+    XCTAssertFalse(screen.shows("Allowed"))
+  }
+
+  // MARK: agents
+
+  func testCheckingAnAgentAndCuttingItOff() async throws {
+    let on = #""connected":true,"routes":["anthropic"]"#
+    script.answers["agents --json"] = Say.agents(Say.agent("openclaw", "OpenClaw", on + #","access":"on""#))
+    script.answers["openclaw doctor"] = (1, #"{"ok":false,"checks":[{"result":"ok","text":"The proxy answers"},{"result":"note","text":"Nothing else"},{"result":"problem","text":"The plugin is missing","fix":["aquaman openclaw setup","Then restart it; or not"]}]}"#)
+    script.answers["audit tail"] = Say.log(Say.entry("1", "agent:openclaw", "POST /v1/messages"))
+    script.answers["agents off openclaw"] = (0, #"{"status":"off","note":"One request was ended"}"#)
+    script.after["agents off"] = ["agents --json": Say.agents(Say.agent("openclaw", "OpenClaw", on + #","access":"off""#))]
+    script.answers["agents on openclaw"] = (0, #"{"status":"on"}"#)
+    script.after["agents on"] = ["agents --json": Say.agents(Say.agent("openclaw", "OpenClaw", on + #","access":"on""#))]
+    await store.lookAround()
+    try await screen.press("OpenClaw")
+    try await screen.expect("Connected", "It holds a local token", "Requests go through aquaman", "Recent activity", "POST /v1/messages")
+
+    try await screen.press("Check connection")
+    try await screen.expect("Connection checked", "The plugin is missing", "Needs a look")
+    XCTAssertFalse(screen.shows("The proxy answers"))
+    try await screen.press("Show all 3 checks")
+    try await screen.expect("The proxy answers", "Nothing else")
+    try await screen.press("Show less")
+    try await screen.gone("The proxy answers")
+    try await screen.press("Copy")
+    XCTAssertEqual(outer.copied, ["aquaman openclaw setup"])
+
+    XCTAssertTrue(screen.isOn("May use your keys"))
+    try await screen.press("May use your keys")
+    try await screen.expect("OpenClaw can no longer use any of your keys. They are still in your vault. One request was ended.", "Access ended", "aquaman refuses its requests.", "What it can use once you turn it on")
+    XCTAssertEqual(asked("agents off"), [["agents", "off", "openclaw", "--json"]])
+    try await screen.press("May use your keys")
+    try await screen.expect("OpenClaw can use your keys again.", "Connected")
+    XCTAssertEqual(asked("agents on"), [["agents", "on", "openclaw", "--timeout", "120", "--json"]])
+  }
+
+  func testEachAgentSaysHowItIsConnected() async throws {
+    script.answers["agents --json"] = Say.agents(
+      Say.agent("openclaw", "OpenClaw", #""connected":false"#), Say.agent("hermes", "Hermes", #""problem":{"text":"Hermes did not answer","fix":"hermes doctor"}"#),
+      Say.agent("claude-code", "Claude Code", #""connected":true,"projects":[{"project":"shop","name":"GITHUB_TOKEN","service":"github","key":"token","routed":true}]"#), Say.agent("codex", "Codex", #""connected":false"#))
+    await store.lookAround()
+    try await screen.press("OpenClaw")
+    try await screen.expect("Not connected", "aquaman gives it nothing yet.", "aquaman openclaw setup", "Start aquaman to see or change whether OpenClaw may use your keys.", "No request under its own name yet.", "Nothing yet.")
+    try await screen.press("Hermes")
+    try await screen.expect("Its settings could not be read.", "Hermes did not answer", "hermes doctor")
+    try await screen.press("Claude Code")
+    try await screen.expect("one command at a time", "GITHUB_TOKEN", "GitHub · shop · the app gets a local token")
+    try await screen.press("Codex")
+    try await screen.expect("aquaman coder setup codex")
+    script.answers["agents --json"] = Say.agents()
+    await store.readAgents()
+    try await screen.expect("This agent is not on this Mac any more.")
+  }
+
+  // MARK: overview and settings
+
+  func testWhatNeedsThePersonIsDoneFromTheOverview() async throws {
+    memory.set(true, forKey: "used")
+    script.answers["keys --json"] = Say.keys(running: false)
+    script.after["start"] = ["keys --json": Say.keys()]
+    script.answers["service install"] = (0, #"{"status":"installed"}"#)
+    script.after["service install"] = ["keys --json": Say.keys(login: true)]
+    script.answers["agents --json"] = Say.agents(Say.agent("openclaw", "OpenClaw", #""connected":true,"access":"on","backups":["/h/openclaw.json.bak"]"#))
+    script.answers["scan --json"] = Say.scan(unread: #"{"denied":["/p/private"],"size":0,"time":false}"#)
+    await store.lookAround(again: true)
+    try await screen.expect("aquaman is not running", "Not running")
+    try await screen.press("Start")
+    try await screen.expect("aquaman is running", "Your vault opens", "The activity log checks out", "Running on this Mac")
+    try await screen.press("Show in Finder")
+    XCTAssertEqual(outer.revealed, [["/h/openclaw.json.bak"]])
+    try await screen.press("Open Settings")
+    XCTAssertEqual(outer.opened.count, 1)
+    try await screen.press("Turn on")
+    try await screen.expect("Starts when you log in")
+    XCTAssertEqual(outer.login, [true])
+    try await screen.until("the agent's line") { screen.has("OpenClaw") }
+  }
+
+  func testAProblemOfTheVaultHasACommandASentenceOrAnotherTry() async throws {
+    script.answers["keys --json"] = Say.keys(more: #""error":"The vault is locked","fix":"Run: aquaman unlock","#)
+    await store.lookAround()
+    try await screen.expect("The vault is locked", "paste: aquaman unlock")
+    try await screen.press("Copy")
+    XCTAssertEqual(outer.copied, ["aquaman unlock"])
+    script.answers["keys --json"] = Say.keys(more: #""error":"The vault did not open","fix":"Unlock 1Password, then try again","#)
+    await store.refresh()
+    try await screen.expect("Unlock 1Password, then try again")
+    script.answers["keys --json"] = Say.keys(more: #""error":"The key list is old","#)
+    try await screen.press("Try again")
+    try await screen.expect("Starting it again usually helps.")
+    script.after["start"] = ["keys --json": Say.keys()]
+    try await screen.press("Start again")
+    try await screen.expect("Your vault opens")
+  }
+
+  func testSettings() async throws {
+    script.answers["service uninstall"] = (0, #"{"status":"uninstalled"}"#)
+    script.answers["service install"] = (3, #"{"status":"pending","fix":"aquaman service install"}"#)
+    script.answers["keys --json"] = Say.keys(login: true)
+    script.after["service uninstall"] = ["keys --json": Say.keys()]
+    await store.lookAround(again: true)
+    try await screen.press("Settings")
+    try await screen.expect("Mac Keychain", "2.0.0", "This app")
+    XCTAssertTrue(screen.isOn("Start at login"))
+    try await screen.press("Start at login")
+    try await screen.until("the switch off") { !screen.isOn("Start at login") && screen.canPress("Start at login") }
+    XCTAssertEqual(outer.login, [false])
+    XCTAssertEqual(asked("start").count, 1, "the apps still need the one that runs")
+    try await screen.press("Start at login")
+    try await screen.expect("Nothing was changed. Nobody answered the question.")
+    XCTAssertEqual(outer.login, [false])
+    try await screen.press("Look in AI chats too")
+    try await screen.until("a look into the chats") { asked("scan --json --chats").count == 1 }
+    try await screen.press("Help")
+    XCTAssertEqual(outer.opened, ["https://aquaman.sh/docs"])
+    try await screen.press("Quit")
+    XCTAssertEqual(outer.quits, 1)
+  }
+
+  func testEveryControlHasANameOnEveryPage() async throws {
+    script.answers["keys --json"] = Say.keys(Say.kept("a1", "shop"))
+    script.answers["scan --json"] = Say.scan(Say.found("shop", "move"))
+    script.answers["agents --json"] = Say.agents(Say.agent("openclaw", "OpenClaw", #""connected":true,"access":"on""#))
+    await store.lookAround(again: true)
+    for (page, title) in [(Page.overview, "Overview"), (.keys, "Search"), (.activity, "Every request"), (.agent("openclaw"), "May use your keys"), (.settings, "Start at login")] {
+      store.page = page
+      if page == .keys { store.selected = store.entries.first?.id }
+      try await screen.expect(title)
+      XCTAssertEqual(screen.nameless, [], "\(page)")
+    }
+  }
+}

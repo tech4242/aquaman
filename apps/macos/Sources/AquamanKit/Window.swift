@@ -150,6 +150,8 @@ struct TodoRow: View {
 
 /** The octopus in its sea, drawn in squares like the website. */
 struct Sea: View {
+  /** Off in tests, whose windows nobody sees and nothing slows down. */
+  static var moves = true
   let title: String, detail: String
   @Environment(\.accessibilityReduceMotion) private var still
   @Environment(\.colorScheme) private var scheme
@@ -179,7 +181,7 @@ struct Sea: View {
       }
     })
     .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine)
-    .onAppear { up = true }
+    .onAppear { up = Self.moves }
   }
 }
 
@@ -194,7 +196,7 @@ struct Keys: View {
     VStack(spacing: 0) {
       Bar("Keys") {
         Picker("Show", selection: $store.filter) { ForEach(Entry.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
-        TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 150)
+        TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 150).accessibilityLabel("Search")
         if ready.count > 1 { Button("Move \(ready.count) keys") { Task { await store.move(ready) } }.buttonStyle(.borderedProminent).disabled(store.busy != nil) }
       }
       HStack(spacing: 0) {
@@ -326,7 +328,7 @@ struct AgentPage: View {
             Divider()
             Toggle(isOn: Binding(get: { access == "on" }, set: { on in Task { await store.setAccess(agent, on) } })) {
               VStack(alignment: .leading, spacing: 1) { Text("May use your keys"); Small("Off takes effect at once, also for requests under way. Turning it on again asks you.") }.frame(maxWidth: .infinity, alignment: .leading)
-            }.toggleStyle(.switch).disabled(store.busy != nil).padding(13)
+            }.toggleStyle(.switch).accessibilityLabel("May use your keys").disabled(store.busy != nil).padding(13)
           }
         } }
         if !held.isEmpty { Section("Keys it can read in its own settings") { Rows(held) { k in
@@ -404,12 +406,12 @@ struct SettingsPage: View {
   @ObservedObject var store: Store
   var body: some View {
     VStack(spacing: 0) {
-      Bar("Settings") { Button("Help") { openAddress("https://aquaman.sh/docs") } }
+      Bar("Settings") { Button("Help") { Outside.open(URL(string: "https://aquaman.sh/docs")!) } }
       PageBody {
         Card { VStack(spacing: 0) {
           Toggle(isOn: Binding(get: { store.vault?.daemon.starts_at_login ?? false }, set: { on in Task { await store.setLogin(on) } })) {
             VStack(alignment: .leading, spacing: 1) { Text("Start at login"); Small("Apps and agents whose keys are in your vault need aquaman running.") }.frame(maxWidth: .infinity, alignment: .leading)
-          }.toggleStyle(.switch).disabled(store.busy != nil || store.vault == nil).padding(13)
+          }.toggleStyle(.switch).accessibilityLabel("Start at login").disabled(store.busy != nil || store.vault == nil).padding(13)
           Divider()
           ChatSwitch(store: store).padding(13)
         } }
@@ -422,7 +424,7 @@ struct SettingsPage: View {
         HStack {
           Small("Quitting closes this window and the menu. aquaman goes on working for your apps.")
           Spacer()
-          Button("Quit") { NSApp.terminate(nil) }
+          Button("Quit") { Outside.quit() }
         }
       }
     }

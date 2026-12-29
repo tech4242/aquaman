@@ -91,7 +91,7 @@ jobs:
       - run: npm test
       - name: Mac app
         if: runner.os == 'macOS'
-        run: swift test --package-path apps/macos
+        run: apps/macos/coverage.sh
 
   coverage:
     name: Coverage

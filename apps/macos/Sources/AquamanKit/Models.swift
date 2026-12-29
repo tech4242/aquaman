@@ -143,8 +143,8 @@ public struct Activity: Codable, Hashable, Identifiable {
 public struct ActivityReply: Codable { public var entries: [Activity] }
 
 /** What a doctor found. The one for coding agents names its checks and says ok or not; the others say it in words. */
-public struct CheckReply: Codable {
-  public struct Check: Codable, Hashable {
+public struct CheckReply: Decodable {
+  public struct Check: Decodable, Hashable {
     public var result: String?
     public var text: String?
     public var name: String?
@@ -155,13 +155,12 @@ public struct CheckReply: Codable {
     var said: String { text ?? [name, detail].compactMap { $0 }.joined(separator: ": ") }
   }
   /** One command, or several lines. */
-  public struct Fix: Codable, Hashable {
+  public struct Fix: Decodable, Hashable {
     public var lines: [String]
     public init(from decoder: Decoder) throws {
       let c = try decoder.singleValueContainer()
       if let many = try? c.decode([String].self) { lines = many } else { lines = [try c.decode(String.self)] }
     }
-    public func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(lines) }
   }
   public var ok: Bool
   public var checks: [Check]

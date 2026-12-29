@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 struct NoticeView: View {
@@ -125,7 +126,7 @@ struct CopyButton: View {
   init(_ title: String, _ text: String, main: Bool = false) { self.title = title; self.text = text; self.main = main }
   var body: some View {
     let button = Button {
-      copy(text)
+      Outside.copy(text)
       done = true
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { done = false }
     } label: { Text(done ? "Copied" : title).frame(maxWidth: main ? .infinity : nil) }
@@ -133,15 +134,28 @@ struct CopyButton: View {
   }
 }
 
-@MainActor func copy(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
-@MainActor func reveal(_ files: [String]) { NSWorkspace.shared.activateFileViewerSelecting(files.map { URL(fileURLWithPath: $0) }) }
-@MainActor func openAddress(_ address: String) { if let url = URL(string: address) { NSWorkspace.shared.open(url) } }
+/** What reaches beyond this app's own window, in one place: a test puts its own in. */
+@MainActor enum Outside {
+  static var copy: (String) -> Void = { NSPasteboard.general.clearContents(); NSPasteboard.general.setString($0, forType: .string) }
+  static var reveal: ([String]) -> Void = { files in NSWorkspace.shared.activateFileViewerSelecting(files.map { URL(fileURLWithPath: $0) }) }
+  static var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
+  static var quit: () -> Void = { NSApp.terminate(nil) }
+  static var comeForward: () -> Void = { NSApp.activate(ignoringOtherApps: true) }
+  /** Whether macOS really shows it depends on the menu bar being visible. */
+  static var showMenu: (NSPopover, NSView) -> Void = { menu, icon in
+    menu.show(relativeTo: icon.bounds, of: icon, preferredEdge: .minY)
+    menu.contentViewController?.view.window?.makeKey()
+  }
+  static var openAtLogin: (Bool) -> Void = { on in
+    do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { NSLog("aquaman: open at login: \(error.localizedDescription)") }
+  }
+}
 
 struct ChatSwitch: View {
   @ObservedObject var store: Store
   var body: some View {
     Toggle(isOn: $store.chats) {
       VStack(alignment: .leading, spacing: 1) { Text("Look in AI chats too"); Small("Your messages to Claude Code and Codex on this Mac.") }.frame(maxWidth: .infinity, alignment: .leading)
-    }.toggleStyle(.switch).onChange(of: store.chats) { if store.scan != nil { Task { await store.look() } } }
+    }.toggleStyle(.switch).accessibilityLabel("Look in AI chats too").onChange(of: store.chats) { if store.scan != nil { Task { await store.look() } } }
   }
 }

@@ -1,0 +1,61 @@
+{
+  "keys": [
+    "--json"
+  ],
+  "keys restore": [
+    "--json",
+    "--timeout"
+  ],
+  "keys replace": [
+    "--json",
+    "--timeout"
+  ],
+  "keys revoke": [
+    "--json"
+  ],
+  "start": [
+    "--json"
+  ],
+  "scan": [
+    "--chats",
+    "--json"
+  ],
+  "move": [
+    "--json",
+    "--profile",
+    "--timeout"
+  ],
+  "agents": [
+    "--json"
+  ],
+  "agents off": [
+    "--json"
+  ],
+  "agents on": [
+    "--json",
+    "--timeout"
+  ],
+  "audit tail": [
+    "--json",
+    "-n"
+  ],
+  "audit verify": [
+    "--chain-only",
+    "--json"
+  ],
+  "openclaw doctor": [
+    "--json"
+  ],
+  "hermes doctor": [
+    "--json"
+  ],
+  "coder doctor": [
+    "--json"
+  ],
+  "service install": [
+    "--json"
+  ],
+  "service uninstall": [
+    "--json"
+  ]
+}
