@@ -8,6 +8,8 @@
  * byte: line endings, comments, order and a missing last line break stay.
  */
 
+import * as fs from 'node:fs';
+
 export interface EnvLine {
   /** 1-based. */
   line: number;
@@ -21,6 +23,35 @@ export interface EnvLine {
   end: string;
   /** Offset of the line in the text. */
   at: number;
+}
+
+/**
+ * A plain file's text, or null. A project's folder can hold anything under
+ * any name: a pipe or a device is not waited on, and nothing past `max` bytes
+ * is read. Links are followed, since these files are only looked at.
+ */
+export function readPlain(file: string, max = 1024 * 1024): string | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    return st.isFile() && st.size <= max ? fs.readFileSync(fd, 'utf-8') : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** Where the value of a line without quotes ends: before a comment that follows white space, or before trailing white space. */
+function bareEnd(rest: string): number {
+  let end = rest.trimEnd().length;
+  for (let at = rest.indexOf('#'); at !== -1; at = rest.indexOf('#', at + 1)) {
+    if (at === 0 || !/\s/.test(rest[at - 1]!)) continue;
+    end = rest.slice(0, at).trimEnd().length;
+    break;
+  }
+  return end;
 }
 
 const ASSIGNMENT = /^(\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=[ \t]*)(.*)$/;
@@ -55,9 +86,9 @@ export function envLines(text: string): EnvLine[] {
       value = rest.slice(1, close);
       tail = rest.slice(close);
     } else {
-      const comment = /\s+#.*$|\s+$/.exec(rest);
-      value = comment ? rest.slice(0, comment.index) : rest;
-      tail = comment ? comment[0] : '';
+      const end = bareEnd(rest);
+      value = rest.slice(0, end);
+      tail = rest.slice(end);
     }
     out.push({ line: number, name: match[2]!, value, head, tail, end, at: start });
   }
@@ -88,6 +119,9 @@ export function withValue(text: string, name: string, value: string, after?: str
   if (!PLAIN.test(value)) throw new Error(`not a plain value for ${name}`);
   const found = assignment(text, name);
   if (found.ok) return replaceLine(text, found.line, `${found.line.head}${value}${found.line.tail}${found.line.end}`);
+  const empty = envLines(text).filter((l) => l.name === name);
+  // For a name that may be missing, a line that sets nothing is as good as none, and is filled in.
+  if (after !== undefined && empty.length === 1 && empty[0]!.value === '' && /^["'`]?$/.test(empty[0]!.tail)) return replaceLine(text, empty[0]!, `${empty[0]!.head}${value}${empty[0]!.tail}${empty[0]!.end}`);
   if (found.reason !== 'missing' || after === undefined) throw new Error(`${name} cannot be changed: ${found.reason}`);
   const anchor = assignment(text, after);
   if (!anchor.ok) throw new Error(`${after} cannot be changed: ${anchor.reason}`);

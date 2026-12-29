@@ -16,12 +16,17 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { CredentialStore } from './store.js';
 import { OneAtATime } from './one-at-a-time.js';
+import { isVaultLocked } from './vault-lock.js';
 import { RESERVED_SERVICE, PROJECT_TOKENS_KEY } from './reserved.js';
 
 export const PROJECT_TOKEN_PREFIX = 'aqm_pt_';
 const TOKEN = /^aqm_pt_[0-9a-f]{48}$/;
+/** One of them anywhere in a text. */
+export const PROJECT_TOKEN_ANYWHERE = /aqm_pt_[0-9a-f]{48}/;
 /** A token that is not known makes the record be read again, but not more often than this. */
 const REREAD_MS = 5000;
+const REREAD_MAX_MS = 15 * 60_000;
+const FAILED_MAX_MS = 2 * 60_000;
 
 export interface ProjectToken {
   /** What commands and the audit log call it; not a secret. */
@@ -38,6 +43,8 @@ export interface ProjectToken {
   /** The variable that carries the proxy's address, on a line aquaman added. */
   address: string;
   made: string;
+  /** Taken back by the person: it opens nothing, and the record only says where the key can be put back. */
+  ended?: true;
 }
 
 export function isProjectToken(text: string): boolean {
@@ -59,6 +66,8 @@ export class ProjectTokens {
   private readonly changes = new OneAtATime();
   private known: ProjectToken[] | null = null;
   private readAt = 0;
+  private wait = REREAD_MS;
+  private failed: unknown = null;
   private reading: Promise<void> | null = null;
 
   constructor(private store: CredentialStore) {}
@@ -76,40 +85,60 @@ export class ProjectTokens {
       t !== null && typeof t === 'object' && typeof t.token === 'string' && TOKEN.test(t.token) && [t.id, t.project, t.service, t.key, t.file, t.name, t.address, t.made].every(text));
   }
 
-  /** Reads the record if it was not read yet, or if `again` and the last reading is a while ago. */
+  /**
+   * Reads the record if it was not read yet, or if `again` and the last
+   * reading is a while ago. Whoever can reach the listener can ask for this
+   * with a made-up token, and a reading can start the vault's tool, which may
+   * ask the person: so every reading that did not help makes the wait before
+   * the next one longer, and a vault that failed is not asked again at once.
+   * A reading waits its turn among the changes, so that it never puts back
+   * what a change just took away.
+   */
   async load(again = false): Promise<void> {
-    if (this.known !== null && !(again && Date.now() - this.readAt >= REREAD_MS)) return;
-    this.reading ??= (async () => {
+    const waited = Date.now() - this.readAt >= this.wait;
+    if (this.known !== null && !(again && waited)) return;
+    if (this.failed !== null && !waited) throw this.failed;
+    this.reading ??= this.changes.run(async () => {
+      const before = this.known;
       try {
         this.known = await this.read();
+        const news = before === null || this.known.some((t) => !before.some((b) => b.token === t.token));
+        this.wait = news ? REREAD_MS : Math.min(this.wait * 2, REREAD_MAX_MS);
+        this.failed = null;
+      } catch (err) {
+        // A locked vault answers without starting anything, and may be open the next moment.
+        if (!isVaultLocked(err)) {
+          this.wait = this.failed === null ? REREAD_MS : Math.min(this.wait * 2, FAILED_MAX_MS);
+          this.failed = err;
+        }
+        throw err;
+      } finally {
         this.readAt = Date.now();
-      } finally { this.reading = null; }
-    })();
+        this.reading = null;
+      }
+    });
     await this.reading;
   }
 
   /** Forget the copy in memory; the next request reads the record. */
   forget(): void {
     this.known = null;
+    this.failed = null;
+    this.wait = REREAD_MS;
   }
 
   /** The record of the first of these texts that is a token, from memory. */
   find(presented: readonly string[]): ProjectToken | undefined {
     for (const text of presented) {
       if (!TOKEN.test(text)) continue;
-      const hit = this.known?.find((t) => same(t.token, text));
+      const hit = this.known?.find((t) => !t.ended && same(t.token, text));
       if (hit) return hit;
     }
     return undefined;
   }
 
   byId(id: string): ProjectToken | undefined {
-    return this.known?.find((t) => t.id === id);
-  }
-
-  /** Every token there is, for the check that none of them goes upstream. */
-  tokens(): string[] {
-    return (this.known ?? []).map((t) => t.token);
+    return this.known?.find((t) => t.id === id && !t.ended);
   }
 
   async list(): Promise<ProjectToken[]> {
@@ -121,6 +150,8 @@ export class ProjectTokens {
     const next = alter(await this.read());
     await this.store.set(RESERVED_SERVICE, PROJECT_TOKENS_KEY, JSON.stringify({ v: 1, tokens: next }));
     this.known = next;
+    this.failed = null;
+    this.wait = REREAD_MS;
     this.readAt = Date.now();
   }
 
@@ -141,14 +172,23 @@ export class ProjectTokens {
     return made;
   }
 
-  /** Ends a token at once. Returns its record, or undefined when there is none. */
-  async remove(id: string): Promise<ProjectToken | undefined> {
+  /** Ends a token at once and keeps its record, which says where its key can be put back. */
+  async end(id: string): Promise<void> {
+    await this.alter(id, (all) => all.map((t) => (t.id === id ? { ...t, ended: true as const } : t)));
+  }
+
+  /** Ends a token at once and forgets it. */
+  async remove(id: string): Promise<void> {
+    await this.alter(id, (all) => all.filter((t) => t.id !== id));
+  }
+
+  private alter(id: string, how: (all: ProjectToken[]) => ProjectToken[]): Promise<void> {
     return this.changes.run(async () => {
-      let gone: ProjectToken | undefined;
+      // From memory first: it stops working even if the vault cannot be reached.
+      if (this.known) this.known = how(this.known);
       const now = await this.read();
-      gone = now.find((t) => t.id === id);
-      if (gone) await this.change((all) => all.filter((t) => t.id !== id));
-      return gone;
+      if (now.some((t) => t.id === id)) await this.change(how);
+      else this.known = now;
     });
   }
 }

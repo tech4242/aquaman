@@ -15,7 +15,7 @@ pip install -U aquaman-hermes                     # Hermes users
 aquaman now deals with the keys you already have. It finds the ones that lie in plain text and moves them into your vault, and your projects keep working.
 
 - **`aquaman scan` finds keys in plain text:** in the `.env` files of your projects, shell start-up files and the settings of coding agents, Hermes and OpenClaw, and with `--chats` in what you typed to Claude Code and Codex. It reads only, needs no daemon and prints no key.
-- **`aquaman move .env` moves them into your vault.** The file gets a local token and aquaman's address in their place, so the app needs no change. You approve it in a window that names every key and project.
+- **`aquaman move .env` moves them into your vault.** The file gets a local token and aquaman's address in their place, so the app needs no change. You approve it in a window that names every key and project. `--preview` shows the lines before and after, and changes nothing.
 - **`aquaman move hermes` and `aquaman move openclaw`** do the same for an agent's keys, through the agent's own program.
 - **`aquaman keys`** lists what was moved and when it was used, and replaces, restores or ends one.
 - **`aquaman start`** starts aquaman in the background with everything the above needs.

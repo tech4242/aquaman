@@ -18,6 +18,9 @@ public struct MoveTarget: Codable, Hashable {
   public var service: String
 }
 
+/** The lines a move changes, without the key. */
+public struct Change: Codable, Hashable { public var before: [String]; public var after: [String] }
+
 public struct FoundKey: Codable, Hashable, Identifiable {
   public var id: String
   public var kind: String
@@ -29,6 +32,7 @@ public struct FoundKey: Codable, Hashable, Identifiable {
   public var target: MoveTarget?
   public var command: String?
   public var request: String?
+  public var change: Change?
   public var replace: Bool
 
   /** The same key in the next scan, whose ids are new ones. */
@@ -96,7 +100,7 @@ public struct KeysReply: Codable {
 
 /** What `start`, `move`, `keys restore|replace|revoke` and `service` answer. */
 public struct Outcome: Codable {
-  public struct One: Codable { public var name: String?; public var file: String?; public var status: String; public var error: String?; public var fix: String? }
+  public struct One: Codable { public var name: String?; public var file: String?; public var status: String; public var error: String?; public var fix: String?; public var still: [Int]? }
   public var status: String?
   public var error: String?
   public var fix: String?

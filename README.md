@@ -21,7 +21,15 @@ cd ~/code/my-app && aquaman init --agent claude-code      # or: --agent codex
 
 That is the whole setup for a coding agent. When a task needs a key, the agent runs `aquaman request aquaman://github/token --env GITHUB_TOKEN`, you type the value into a dialog, and from then on commands in that project get it injected while the transcript shows `[REDACTED:injected-value]`. If the key is already an item in your vault, `--from 'op://Private/GitHub/token'` points the reference at it and you approve the item instead of typing.
 
-Keys that are in `.env` files already can be moved: `aquaman scan` finds them, `aquaman move .env` puts them into your vault, and the project keeps working with a local token in their place ([guide](https://aquaman.sh/docs/move-keys/)).
+Keys that are in `.env` files already can be moved. `aquaman scan` finds them, and `aquaman move .env` puts them into your vault and changes two lines:
+
+```diff
+- OPENAI_API_KEY=sk-proj-Zq7L…
++ OPENAI_API_KEY=aqm_pt_4f1c…
++ OPENAI_BASE_URL=http://127.0.0.1:8585/openai/v1
+```
+
+The new value works only on this machine, only for that service and only while aquaman runs, which adds the real key to each request ([guide](https://aquaman.sh/docs/move-keys/)).
 
 Three things aquaman does:
 

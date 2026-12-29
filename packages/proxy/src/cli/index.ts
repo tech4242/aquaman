@@ -612,7 +612,7 @@ program
 
       // --- Vault & core (agent-agnostic) ---
       lines.push(aqua('Vault & core (agent-agnostic)'));
-      const vaultCore = ['setup', 'doctor', 'status', 'daemon', 'stop', 'service', 'unlock', 'lock', 'init', 'request'];
+      const vaultCore = ['start', 'scan', 'move', 'keys', 'setup', 'doctor', 'status', 'daemon', 'stop', 'service', 'unlock', 'lock', 'init', 'request'];
       for (const name of vaultCore) {
         const c = byName.get(name);
         if (c) lines.push(renderCmd(c));
@@ -1089,6 +1089,13 @@ openclaw
       return;
     }
 
+    // One proxy serves this machine, and the daemon's already serves OpenClaw.
+    if ((await proxyState(path.join(getConfigDir(), 'proxy.sock')))?.role === 'daemon') {
+      console.error('The aquaman daemon is running and serves OpenClaw too, so there is nothing to start here.');
+      console.error('Start OpenClaw itself: openclaw gateway');
+      process.exit(1);
+    }
+
     console.log('Starting aquaman...\n');
 
     // Initialize audit logger
@@ -1290,7 +1297,19 @@ program
   .description('Run the credential proxy daemon (for advanced users)')
   .option('--wait-for-config', 'With a config file the daemon refuses, wait until it is corrected instead of exiting (the login item starts the daemon this way)')
   .action(async (daemonOpts: { waitForConfig?: boolean }) => {
-    if (daemonOpts.waitForConfig) await waitForUsableConfig();
+    if (daemonOpts.waitForConfig) {
+      await waitForUsableConfig();
+      // The login item beside a daemon started some other way: it takes over when that one ends. Exiting would make the service manager start it again and again.
+      const socket = path.join(getConfigDir(), 'proxy.sock');
+      const before = await proxyState(socket);
+      if (before?.role === 'daemon') {
+        console.log(`Another aquaman daemon is running (PID ${before.pid}). Waiting until it ends.`);
+        for (let now: typeof before | null = before; now?.role === 'daemon'; now = await proxyState(socket)) {
+          const { pid } = now;
+          while (isProcessRunning(pid)) await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+    }
     // Check if daemon is already running
     // A pid file can outlive its daemon (a crash, a power loss), and after a
     // reboot its number may belong to some other process. Only a proxy that
@@ -1308,8 +1327,8 @@ program
 
     // One proxy serves this machine. A gateway's own is asked to end; the plugin starts it again and it joins this daemon.
     const other = await proxyState(socketPath);
-    if (other?.role === 'daemon') {
-      console.error(`Daemon is already running (PID ${other.pid}). Use 'aquaman stop' first.`);
+    if (other && other.role !== 'openclaw') {
+      console.error(other.role === 'daemon' ? `Daemon is already running (PID ${other.pid}). Use 'aquaman stop' first.` : `Another aquaman proxy is running (PID ${other.pid}), started by aquaman openclaw start. Stop that first.`);
       process.exit(1);
     }
 
@@ -2171,7 +2190,7 @@ function proxyPid(socketPath: string): Promise<number | null> {
  * repeat; a run that stops with an error leaves the file and the daemon as it
  * found them. What only a person can do is added to `result.human_steps`.
  */
-async function bringUp(result: Record<string, any>, say: (line: string) => void, loopback: boolean, json: boolean, finish: (code: number) => never): Promise<void> {
+async function bringUp(result: Record<string, any>, say: (line: string) => void, loopback: boolean, json: boolean, finish: (code: number) => never, replaceOthers = false): Promise<void> {
   // 1. Config
   ensureConfigDir();
   const configPath = getConfigPath();
@@ -2200,7 +2219,7 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
   let running = await proxyHealthy(socketPath);
   let started = false;
   let restartFor: number | null = null;
-  if (running) {
+  if (running && replaceOthers) {
     const now = await proxyState(socketPath);
     if (now?.role === 'openclaw') {
       // A gateway's own proxy answers no question of a person; the daemon started below takes its place.
@@ -2301,7 +2320,7 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
     process.kill(restartFor, 'SIGTERM');
     for (let i = 0; i < 50 && isProcessRunning(restartFor); i++) await new Promise((r) => setTimeout(r, 100));
     if (isProcessRunning(restartFor)) {
-      result.error = 'The running daemon did not stop, so it could not be started again';
+      result.error = 'The running daemon did not stop, so ' + (replaceOthers ? 'it could not be started again' : 'the loopback listener is not on yet');
       result.fix = 'Run: aquaman stop, then this command again';
       if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
       finish(1);
@@ -2319,16 +2338,18 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
     fs.closeSync(log);
     for (let i = 0; i < 40 && !running; i++) {
       await new Promise((r) => setTimeout(r, 250));
-      running = (await proxyState(socketPath))?.role === 'daemon';
+      running = replaceOthers ? (await proxyState(socketPath))?.role === 'daemon' : await proxyHealthy(socketPath);
     }
     started = running;
     result.daemon = { running, started, socket: socketPath, log: logPath };
     if (!running) {
       result.error = `The daemon did not start. See ${logPath}`;
-      let lastLine = '';
-      try { lastLine = fs.readFileSync(logPath, 'utf-8').trim().split('\n').pop() ?? ''; } catch { /* no log */ }
-      if (lastLine) result.error += `: ${lastLine.slice(0, 300)}`;
-      result.fix = 'Run `aquaman daemon` in a terminal to see the error, then `aquaman doctor`';
+      let said: string[] = [];
+      try { said = fs.readFileSync(logPath, 'utf-8').trim().split('\n'); } catch { /* no log */ }
+      const why = said.map((l) => l.includes('\u2717')).lastIndexOf(true);
+      const reason = why === -1 ? said.at(-1) : said[why]!.replace(/^\s*\u2717\s*/, '');
+      if (reason) result.error += `: ${reason.slice(0, 300)}`;
+      result.fix = (why === -1 ? undefined : /^\s*\u2192\s*(.+)/.exec(said[why + 1] ?? '')?.[1]) ?? 'Run `aquaman daemon` in a terminal to see the error, then `aquaman doctor`';
       if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
       finish(1);
     }
@@ -4464,6 +4485,12 @@ async function startProxyOrExit(proxy: { start(): Promise<void> }): Promise<void
   try {
     await proxy.start();
   } catch (err) {
+    const { code, port } = err as NodeJS.ErrnoException & { port?: number };
+    if (code === 'EADDRINUSE' && port) {
+      console.error(`  \u2717 Another program uses port ${port}, where apps reach aquaman`);
+      console.error(`    \u2192 See which one: lsof -nP -iTCP:${port} -sTCP:LISTEN. Quit it and start aquaman again. If no key was moved yet you can set another loopback.port in ${getConfigPath()} instead`);
+      process.exit(1);
+    }
     if (!(err instanceof SocketPathError)) throw err;
     console.error(`  \u2717 ${err.message}`);
     console.error(`    \u2192 ${err.fix}`);
@@ -5400,7 +5427,7 @@ registerKeyCommands(program, {
       if (json) console.log(JSON.stringify(result, null, 2));
       process.exit(code);
     };
-    await bringUp(result, (line) => { if (!json) console.log(line); }, true, json, finish);
+    await bringUp(result, (line) => { if (!json) console.log(line); }, true, json, finish, true);
     result['ok'] = true;
     return result;
   },

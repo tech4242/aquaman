@@ -16,6 +16,14 @@ class Aquaman < Formula
     bin.install_symlink libexec/"lib/node_modules/aquaman-coder/node_modules/aquaman-proxy/dist/cli/index.js" => "aquaman"
   end
 
+  def caveats
+    <<~EOS
+      Before you uninstall: apps whose keys you moved need aquaman running.
+      Put the keys back first (aquaman keys, aquaman keys restore <id>), then
+      aquaman service uninstall
+    EOS
+  end
+
   test do
     ENV["AQUAMAN_CONFIG_DIR"] = testpath/"config"
     (testpath/"app/.env").write "OPENAI_API_KEY=#{"sk-"}proj-#{"Zq7Lx2Vb9N" * 6}\n"

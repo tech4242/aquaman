@@ -1,6 +1,22 @@
 # Move the keys out of your .env files
 
-aquaman finds the API keys that lie around in plain text on your machine and moves them into your vault. Your projects keep working without a change: the `.env` file gets a local token where the key was, and aquaman puts the real key into each request.
+aquaman finds the API keys that lie around in plain text on your machine and moves them into your vault. What changes is two lines of a `.env` file:
+
+```diff
+- OPENAI_API_KEY=sk-proj-Zq7L…
++ OPENAI_API_KEY=aqm_pt_4f1c…
++ OPENAI_BASE_URL=http://127.0.0.1:8585/openai/v1
+```
+
+**Before**, whatever opens the file has your key. **After**, it has a token that works only on this machine, only for this one service, and only while aquaman runs.
+
+What happens when your app then makes a request:
+
+1. Its client library sends the request, with the token, to aquaman on your own machine.
+2. aquaman checks the token and your request rules, takes the real key from your vault and puts it in the token's place.
+3. The request goes on to OpenAI, and a line about it goes into the log. The answer comes back to your app.
+
+The app never holds the key. `aquaman move .env --preview` shows the lines for your own file and changes nothing, and `aquaman keys restore` puts the key back.
 
 ```bash
 npm install -g aquaman-proxy aquaman-coder
@@ -13,35 +29,30 @@ aquaman move .env     # in a project: move the keys that can be moved
 
 `aquaman scan` looks through the `.env` files of your projects, your shell's start-up files and the settings of Claude Code, Codex, Cursor, Claude Desktop, Hermes and OpenClaw. It needs no daemon, changes nothing, sends nothing anywhere and never prints a key, only its last four characters.
 
-- `aquaman scan ~/code/shop` looks only there.
+- `aquaman scan ~/code/shop` looks only there; a `.env` file can be named too.
 - `aquaman scan --chats` also looks at the messages you typed to Claude Code and Codex. It is off unless you ask for it.
 - `--json` prints one JSON object.
+- Folders named `build`, `dist`, `env`, `out`, `target`, `vendor` or `node_modules` are not looked into, nor are files of settings under other names than `.env…` and `.envrc`.
 
 Each key is listed with what can be done about it:
 
 | Group | What it means |
 |---|---|
 | Ready to move | `aquaman move` can take it now, and the project needs no change |
-| After a one-line change | The project's client library takes its address only in code. The scan prints a request to paste to your coding agent |
+| After a small change to the code | The code names the vendor's address itself, or the client library takes its address only in code. The scan prints a request to paste to your coding agent |
 | In an agent's own settings | A key of Hermes or OpenClaw, with the command that moves it |
 | Written in an AI chat | It is in that chat's history, so moving it is not enough. Make a new key at the vendor and delete the old one |
-| Stays where it is | With the reason: a database password, a key a container uses, a key that is built into a web page |
+| Stays where it is | With the reason: a database password, a key a container uses, a key that is built into a web page, a key your shell's start-up file sets as well |
 
 ## Move them
 
 `aquaman move .env` opens a window that names each key and its project. Say yes, and for each one:
 
 1. The key goes into your vault and is read back.
-2. The line in the file gets a local token, and the address of aquaman is added beside it:
-
-   ```bash
-   OPENAI_API_KEY=aqm_pt_…
-   OPENAI_BASE_URL=http://127.0.0.1:8585/openai/v1
-   ```
-
+2. The line in the file gets a local token, and aquaman's address is added below it.
 3. Everything else in the file stays as it was, comments and order included.
 
-Restart the app if it is running, so that it reads the file again. `aquaman move .env:OPENAI_API_KEY` moves one key only.
+Restart the app if it is running, so that it reads the file again. `aquaman move .env:OPENAI_API_KEY` moves one key, and `aquaman move .` everything in the folder. Keys for one service in the same folder, in `.env` and `.env.local` say, share one address, so they are moved and put back together.
 
 The token works only on this machine, only while aquaman runs, and only for the one service it was made for. It is not a secret of the vendor's: in a chat, a screenshot or a commit it opens nothing elsewhere. Do not deploy the file; on a server the variable holds that platform's own secret, as before.
 
@@ -67,10 +78,10 @@ Both take `--profile <name>`. aquaman reads the agent's settings once, after you
 aquaman keys                  # what is in the vault for which project, and when it was last used
 aquaman keys replace <id>     # type a new key from the vendor into a window; projects need no change
 aquaman keys restore <id>     # write the key back into the file, as plain text
-aquaman keys revoke <id>      # end a project's token at once; the key stays in the vault
+aquaman keys revoke <id>      # end a project's token at once; restore still puts the key back
 ```
 
-`replace`, `restore` and `move` ask you in a window. All of them take `--json`; exit codes are 0 done, 1 not possible, 2 you said no, 3 nobody answered, 4 aquaman is not running.
+`replace`, `restore` and `move` ask you in a window. All of them take `--json`; exit codes are 0 done, 1 not possible, 2 you said no, 3 nobody answered, 4 aquaman is not running. `aquaman keys --json` ends with 0 and says it in `daemon`.
 
 A [request policy](app-through-proxy.md) for the service applies to moved keys as well, and every request is in `aquaman audit tail` under the project's name.
 

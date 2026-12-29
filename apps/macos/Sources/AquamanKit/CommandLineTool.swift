@@ -60,19 +60,31 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     return here
   }
 
-  static func terminalPath() -> [String] {
-    let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+  static func terminalPath(shell: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh", environment: [String: String]? = nil, limit: TimeInterval = 5) -> [String] {
     guard ["/bin/zsh", "/bin/bash"].contains(shell) else { return [] }
     let p = Process(), out = Pipe()
     p.executableURL = URL(fileURLWithPath: shell)
     p.arguments = ["-lic", "printf '\\n__PATH__%s\\n' \"$PATH\""]
+    if let environment { p.environment = environment }
     p.standardInput = FileHandle.nullDevice; p.standardOutput = out; p.standardError = FileHandle.nullDevice
     guard (try? p.run()) != nil else { return [] }
-    // A start-up file that waits for something must not hold up the app.
-    DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
-    let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    p.waitUntilExit()
-    guard let line = text.split(separator: "\n").last(where: { $0.hasPrefix("__PATH__") }) else { return [] }
+    // Read up to the line that was asked for and no further: a start-up file
+    // that waits, or leaves something running that keeps the pipe open, must
+    // not hold up the app.
+    let reader = out.fileHandleForReading
+    let end = Date() + limit
+    var text = "", line: Substring?
+    while line == nil, Date() < end {
+      var ready = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+      guard poll(&ready, 1, 200) > 0 else { continue }
+      let more = reader.availableData
+      if more.isEmpty { break }
+      text += String(decoding: more, as: UTF8.self)
+      line = text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().last { $0.hasPrefix("__PATH__") }
+    }
+    try? reader.close()
+    if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+    guard let line else { return [] }
     return line.dropFirst(8).split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
   }
 

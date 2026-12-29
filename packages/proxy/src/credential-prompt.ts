@@ -97,6 +97,15 @@ export interface ProjectKeyRequest {
   timeoutSeconds?: number;
 }
 
+/** As many lines as a dialog shows; a replaced key can be used in more places than that, and their number is said. */
+const SHOWN_MAX = 10;
+
+/** A path on one line. A long one loses its middle, so that its real end is what stands at the end. */
+function displayPath(file: string): string {
+  const clean = displayText(file, 4096);
+  return clean.length > 160 ? `${clean.slice(0, 60)}…${clean.slice(-99)}` : clean;
+}
+
 /** The text of the dialog about project keys. Names and paths come from the file system, so each is one bounded line below aquaman's own wording. */
 export function projectKeyMessage(request: ProjectKeyRequest, passwordFollows = false): string {
   const many = request.items.length > 1;
@@ -118,7 +127,8 @@ export function projectKeyMessage(request: ProjectKeyRequest, passwordFollows = 
     said[0]!, '', `${said[1]!} Cancel if you did not expect this.`, '',
     passwordFollows ? PASSWORD_FOLLOWS : 'aquaman never asks for your login, Apple ID or password-manager password.',
     '',
-    ...request.items.map((i) => `${displayText(i.name, 64)} for ${displayText(i.service, 64)}, in ${displayText(i.file, 160)}`),
+    ...request.items.slice(0, SHOWN_MAX).map((i) => `${displayText(i.name, 64)} for ${displayText(i.service, 64)}, in ${displayPath(i.file)}`),
+    ...(request.items.length > SHOWN_MAX ? [`and ${request.items.length - SHOWN_MAX} more`] : []),
   ].join('\n');
 }
 
@@ -506,7 +516,8 @@ export function polkitPrompter(
         const typed = await valueBox.askProjectKey(request);
         if (typed.outcome !== 'entered') return typed;
         const item = request.items[0]!;
-        const approved = await ask('key-replace', { service: item.service, project: item.project }, request.timeoutSeconds);
+        const others = new Set(request.items.map((i) => i.project)).size - 1;
+        const approved = await ask('key-replace', { service: item.service, project: item.project + (others > 0 ? ` and ${others} more` : '') }, request.timeoutSeconds);
         return approved.outcome === 'approved' ? typed : approved;
       }
       // One password per key: the prompt names one file, and an approval is for what it named.

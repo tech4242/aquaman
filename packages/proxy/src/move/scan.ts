@@ -12,9 +12,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomBytes, createHmac } from 'node:crypto';
-import { assignment, envLines } from './env-file.js';
+import { assignment, envLines, readPlain } from './env-file.js';
+import { projectLabel, PROJECT_TOKEN_PREFIX } from '../core/credentials/project-tokens.js';
 import { openclawRoutable } from './openclaw-routes.js';
-import { KEY_KINDS, looksMadeUp, entropy, type KeyKind } from './kinds.js';
+import { KEY_KINDS, SWAP_TARGETS, looksMadeUp, recognise, entropy, type KeyKind, type SwapTarget } from './kinds.js';
 
 export type PlaceKind = 'env' | 'shell' | 'agent' | 'chat';
 
@@ -76,6 +77,8 @@ export interface ScanOptions {
   home?: string;
   /** Folders to look for projects in, instead of the home folder's own. */
   roots?: string[];
+  /** `.env` files to look at, and nothing else beside `roots`. */
+  envs?: string[];
   chats?: boolean;
   /** How long to go on looking, in milliseconds. */
   budgetMs?: number;
@@ -87,10 +90,12 @@ const SKIP_DIR = new Set([
   'Library', 'Applications', 'Movies', 'Music', 'Pictures', 'Public', 'DerivedData', 'Pods',
 ]);
 const ENV_FILE = /^\.env(?:\.[A-Za-z0-9_-]+)*$/;
+/** Read by direnv: shell code, so its keys are shown and never changed. */
+const DIRENV = '.envrc';
 const ENV_EXAMPLE = /\.(?:example|sample|template|schema|dist|defaults?|vault|keys|bak|old)$/i;
 const PROJECT_MARK = new Set(['package.json', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml', 'Gemfile', 'composer.json', 'deno.json', '.git']);
 const COMPOSE = /^(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/;
-const SOURCE = /\.(?:[cm]?[jt]sx?|py|rb|go|php|vue|svelte)$/;
+const SOURCE = /\.(?:[cm]?[jt]sx?|py|ipynb|rb|go|php|vue|svelte|java|kt|cs|rs|swift|sh)$/;
 const SHELL_FILES = ['.zshrc', '.zshenv', '.zprofile', '.bashrc', '.bash_profile', '.profile'];
 const DEPTH = 7;
 const FILE_MAX = 1024 * 1024;
@@ -118,18 +123,14 @@ function keysInSettings(text: string, place: Omit<KeyPlace, 'name' | 'line'>): S
       if (url !== '') out.push({ value: url, kind: null, label: 'Database password', place: at, password: true });
       continue;
     }
-    const kind = KEY_KINDS.find((k) => wholeMatch(k.shape, value));
+    const known = recognise(name, value);
     if (looksMadeUp(value)) continue;
-    if (kind) out.push({ value, kind, label: kind.label, place: at });
+    if (known) out.push({ value, ...known, place: at });
     else if (SECRET_NAME.test(name) && !PUBLIC_NAME.test(name) && !/^NPM_CONFIG/i.test(name) && secretLooking(value)) {
       out.push({ value, kind: null, label: name, place: at, password: true });
     }
   }
   return out;
-}
-
-function wholeMatch(shape: RegExp, value: string): boolean {
-  return [...value.matchAll(shape)].some((m) => m[0].length === value.length);
 }
 
 function secretLooking(value: string): boolean {
@@ -144,6 +145,11 @@ function databasePassword(value: string): string | null {
   // A database on this machine or in a container beside the program.
   const local = !host!.includes('.') || /^127\.|^0\.0\.0\.0$|\.localhost$|\.docker\.internal$/.test(host!);
   return local || password!.length < 6 || /[$<{]/.test(password!) || /^(?:password|postgres|changeme|secret|admin|root|test|example)/i.test(password!) ? '' : password!;
+}
+
+/** Whether a file of this name is a `.env` file that holds settings and not an example of them. */
+export function isEnvFile(name: string): boolean {
+  return ENV_FILE.test(name) && !ENV_EXAMPLE.test(name);
 }
 
 interface Folder { dir: string; envs: string[]; compose: string[]; project: boolean }
@@ -164,10 +170,10 @@ class Scan {
   }
 
   /** A plain file's text. A file that is only in the cloud is not fetched to be read. */
-  read(file: string, max: number): { text: string; days: number } | null {
+  read(file: string, max: number, link = false): { text: string; days: number } | null {
     let fd: number | undefined;
     try {
-      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      fd = fs.openSync(file, fs.constants.O_RDONLY | (link ? 0 : fs.constants.O_NOFOLLOW) | fs.constants.O_NONBLOCK);
       const st = fs.fstatSync(fd);
       if (!st.isFile()) return null;
       if (st.size > max || (st.size > 4096 && st.blocks === 0)) { this.tooLarge += 1; return null; }
@@ -203,7 +209,7 @@ function walk(scan: Scan, dir: string, depth: number, each: (folder: Folder) => 
   for (const e of entries) {
     if (PROJECT_MARK.has(e.name)) folder.project = true;
     if (!e.isFile()) continue;
-    if (ENV_FILE.test(e.name) && !ENV_EXAMPLE.test(e.name)) folder.envs.push(path.join(dir, e.name));
+    if (e.name === DIRENV || isEnvFile(e.name)) folder.envs.push(path.join(dir, e.name));
     else if (COMPOSE.test(e.name)) folder.compose.push(path.join(dir, e.name));
   }
   if (folder.project) scan.projects += 1;
@@ -225,27 +231,116 @@ export function projectOf(file: string, home: string = os.homedir()): { dir: str
   return { dir: own, name: path.basename(own) };
 }
 
-/** Whether the project's own code names this variable. Bounded: a project of any size is looked at for a moment. */
-function codeNames(dir: string, variable: string): boolean {
+/** Hands each source file of the project to `see` until it says stop. Bounded: a project of any size is looked at for a moment. */
+function sources(dir: string, see: (text: string) => boolean): void {
   let left = 3000;
+  let bytes = 32 * FILE_MAX;
   const look = (at: string, depth: number): boolean => {
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(at, { withFileTypes: true }); } catch { return false; }
     for (const e of entries) {
-      if (left-- <= 0) return false;
+      if (left-- <= 0) return true;
       const p = path.join(at, e.name);
       if (e.isFile() && SOURCE.test(e.name)) {
-        try {
-          if (fs.statSync(p).size <= FILE_MAX && fs.readFileSync(p, 'utf-8').includes(variable)) return true;
-        } catch { /* gone meanwhile */ }
+        const text = readOr(p);
+        bytes -= text.length;
+        if (bytes < 0 || see(text)) return true;
       } else if (e.isDirectory() && depth > 0 && !e.name.startsWith('.') && !SKIP_DIR.has(e.name) && look(p, depth - 1)) return true;
     }
     return false;
   };
-  return look(dir, 5);
+  look(dir, 5);
+}
+
+const ADDRESS_IN_CODE = /\b(?:base_?url|api_?base|base_?path)["']?\s*[:=]\s*["'`]https?:\/\/([^"'`\s/:]+)/gi;
+const GOOGLE_AI_CLIENT = /google\s+import\s+genai|google[\w./@-]{0,12}genai|google[\w./@-]{0,4}generative-?ai|generativelanguage/i;
+const OTHER_GOOGLE = /\b(?!generativelanguage\.)[a-z0-9-]{1,63}\.googleapis\.com/;
+
+/** What the project's own code says about one key and the address its requests go to. */
+interface CodeFacts {
+  /** It names the variable. */
+  reads: boolean;
+  /** It names the variable of the address. */
+  address: boolean;
+  /** Some file names the vendor's host and not that variable, so its requests go there whatever the variable says. */
+  vendorHost: boolean;
+  /** The client is given another address in the code. */
+  elsewhere: boolean;
+  googleAi: boolean;
+  otherGoogle: boolean;
+}
+
+function factsOf(dir: string, name: string, swap: SwapTarget): CodeFacts {
+  const f: CodeFacts = { reads: false, address: false, vendorHost: false, elsewhere: false, googleAi: false, otherGoogle: false };
+  sources(dir, (text) => {
+    const reads = text.includes(name);
+    const address = text.includes(swap.address);
+    f.reads ||= reads;
+    f.address ||= address;
+    if (!address && text.includes(swap.host)) f.vendorHost = true;
+    // Another client's address stands beside another key's name.
+    if (!address && (reads || !/[A-Z]_API_KEY/.test(text)) && text.toLowerCase().includes(swap.service)) {
+      for (const [, host] of text.matchAll(ADDRESS_IN_CODE)) if (host !== swap.host) f.elsewhere = true;
+    }
+    if (GOOGLE_AI_CLIENT.test(text)) f.googleAi = true;
+    if (reads && OTHER_GOOGLE.test(text)) f.otherGoogle = true;
+    return false;
+  });
+  return f;
 }
 
 export interface Judgement { action: Action; why?: string; service?: string; address?: string }
+
+const DEPLOYMENT = /^\.env\..*(?:prod|staging|preview)/i;
+
+/** The address aquaman writes for a service, whichever port it had then. */
+export function isOwnAddress(value: string, service: string): boolean {
+  return new RegExp(`^http://127\\.0\\.0\\.1:\\d+/${service}(?:/|$)`).test(value);
+}
+
+function isVendorAddress(value: string, swap: SwapTarget): boolean {
+  try { return new URL(value).host === swap.host; } catch { return false; }
+}
+
+/** The `.env` files of a folder, as they stand beside each other: a program reads several of them together. */
+function envFilesOf(dir: string): string[] {
+  try { return fs.readdirSync(dir).filter(isEnvFile).sort(); } catch { return []; }
+}
+
+/**
+ * The other keys in this folder's `.env` files whose requests go wherever the
+ * same address variable points. The variable is one for all of them, so they
+ * are moved, and put back, together: a key left behind would be sent to
+ * aquaman, which refuses it.
+ */
+export function companions(file: string, name: string, service: string): Array<{ file: string; name: string }> {
+  const dir = path.dirname(file);
+  const out: Array<{ file: string; name: string }> = [];
+  for (const other of envFilesOf(dir)) {
+    const at = path.join(dir, other);
+    for (const line of envLines(readOr(at))) {
+      if ((at === file && line.name === name) || PUBLIC_NAME.test(line.name) || looksMadeUp(line.value)) continue;
+      if (recognise(line.name, line.value)?.kind?.swap?.service === service && !out.some((o) => o.file === at && o.name === line.name)) out.push({ file: at, name: line.name });
+    }
+  }
+  return out;
+}
+
+/** Why a container is the one that reads this file, or null. Compose files are looked for up to the repository's root. */
+function containerReads(file: string, name: string, home: string): string | null {
+  const why = 'It is handed to a container, which cannot reach an address of this Mac.';
+  const own = path.dirname(file);
+  for (let dir = own, up = 0; up < 8 && dir !== path.dirname(dir) && dir !== home; dir = path.dirname(dir), up++) {
+    let names: string[];
+    try { names = fs.readdirSync(dir); } catch { return null; }
+    for (const compose of names.filter((n) => COMPOSE.test(n))) {
+      const text = readOr(path.join(dir, compose));
+      if (dir === own ? text.includes('env_file') || text.includes(name) : text.includes(path.relative(dir, file))) return why;
+    }
+    if (names.includes('.git')) return null;
+  }
+  return null;
+}
 
 /**
  * What can be done about the key under `name` in this `.env` file, and why
@@ -253,45 +348,80 @@ export interface Judgement { action: Action; why?: string; service?: string; add
  * anything, so a scan's answer is never relied on.
  */
 export function judge(file: string, name: string, kind: KeyKind | null, home: string = os.homedir()): Judgement {
-  if (PUBLIC_NAME.test(name)) return { action: 'stays', why: 'Its name puts it into pages sent to the browser, where anyone can read it. The request has to go through a server of yours.' };
+  const alone = judgeAlone(file, name, kind, home);
+  if (alone.action !== 'move') return alone;
+  for (const other of companions(file, name, alone.service!)) {
+    const base = path.basename(other.file);
+    if (DEPLOYMENT.test(base)) {
+      // A `.local` file is read before it, so its token and address stay together.
+      if (path.basename(file).endsWith('.local')) continue;
+      return { action: 'stays', why: `${base} holds a key for the same service. Run from there, the project would send that one to aquaman, which refuses it.` };
+    }
+    if (!assignment(readOr(other.file), other.name).ok) return { action: 'stays', why: `${other.name} in ${base} goes to the same address, and its line can be read in more than one way.` };
+  }
+  return alone;
+}
+
+function judgeAlone(file: string, name: string, kind: KeyKind | null, home: string): Judgement {
+  const stays = (why: string): Judgement => ({ action: 'stays', why });
+  if (PUBLIC_NAME.test(name)) return stays('Its name puts it into pages sent to the browser, where anyone can read it. The request has to go through a server of yours.');
   const swap = kind?.swap;
-  if (!swap) return { action: 'stays', why: 'The program needs the value itself, so a local token cannot take its place.' };
-  let text: string;
-  try { text = fs.readFileSync(file, 'utf-8'); } catch { return { action: 'stays', why: 'The file cannot be read.' }; }
+  if (!swap) return stays('The program needs the value itself, so a local token cannot take its place.');
+  if (path.basename(file) === DIRENV) return stays('This file is a script that direnv runs. Put the key into a .env file, then it can be moved.');
+  const read = readPlain(file, FILE_MAX);
+  if (read === null) return stays('The file cannot be read.');
+  const text = read;
   const known = { service: swap.service, address: swap.address };
   const own = assignment(text, name);
-  if (!own.ok) return { action: 'stays', why: own.reason === 'twice' ? `${name} is set twice in this file.` : `The line that sets ${name} can be read in more than one way.` };
-  if (/^\.env\..*(?:prod|staging|preview)/i.test(path.basename(file))) return { action: 'stays', why: 'This file is for a deployment, and the address of a key moved here only works on this Mac.' };
-  const dir = path.dirname(file);
-  const project = projectOf(file, home);
-  let siblings: string[] = [];
-  try { siblings = fs.readdirSync(dir); } catch { /* read above, so this is a race */ }
-  for (const sibling of siblings) {
-    if (COMPOSE.test(sibling) && fs.existsSync(path.join(dir, sibling))) {
-      const compose = readOr(path.join(dir, sibling));
-      if (compose.includes('env_file') || compose.includes(name)) return { action: 'stays', why: 'It is handed to a container, which cannot reach an address of this Mac.' };
-    }
-    if (ENV_FILE.test(sibling) && !ENV_EXAMPLE.test(sibling)) {
-      const taken = assignment(readOr(path.join(dir, sibling)), swap.address);
-      if (taken.ok || taken.reason !== 'missing') return { action: 'stays', why: `${swap.address} is set already, in ${sibling}, so the requests go to an address of your own.` };
-    }
+  if (!own.ok) return stays(own.reason === 'twice' ? `${name} is set twice in this file.` : `The line that sets ${name} can be read in more than one way.`);
+  if (DEPLOYMENT.test(path.basename(file))) return stays('This file is for a deployment, and the address of a key moved here only works on this Mac.');
+  for (const shell of SHELL_FILES) {
+    const set = envLines(readOr(path.join(home, shell))).find((l) => (l.name === name || l.name === swap.address) && l.value !== '');
+    if (set) return stays(`~/${shell} sets ${set.name} too, and programs started from a terminal use that one. Take the line out there first.`);
   }
-  if (swap.automatic && swap.names.includes(name)) return { action: 'move', ...known };
-  if (!codeNames(project.dir, name)) return { action: 'stays', why: `Nothing in this project's own code reads ${name}, so what uses it cannot be pointed at aquaman.` };
-  if (codeNames(project.dir, swap.address)) return { action: 'move', ...known };
-  return {
-    action: 'code', ...known,
-    why: `The code has to read the address from ${swap.address} first. That is a one-line change your coding agent can make.`,
-  };
+  const container = containerReads(file, name, home);
+  if (container) return stays(container);
+  const dir = path.dirname(file);
+  for (const sibling of envFilesOf(dir)) {
+    const lines = envLines(readOr(path.join(dir, sibling))).filter((l) => l.name === swap.address);
+    if (lines.length === 0 || (lines.length === 1 && isOwnAddress(lines[0]!.value, swap.service))) continue;
+    const vendors = lines.length === 1 && (lines[0]!.value === '' || isVendorAddress(lines[0]!.value, swap));
+    if (vendors && path.join(dir, sibling) === file) continue;
+    return stays(vendors ? `${swap.address} is set in ${sibling}, which is read together with this file. Take that line out first.`
+      : `${swap.address} is set already, in ${sibling}, so the requests go to an address of your own.`);
+  }
+  const code = factsOf(projectOf(file, home).dir, name, swap);
+  const usual = swap.names.includes(name);
+  if (swap.service === 'gemini') {
+    if (code.otherGoogle) return stays('The code uses it for another service of Google, which needs the value itself.');
+    if (name === 'GOOGLE_API_KEY' && !code.googleAi) return stays('Many services of Google take a key like this, and nothing in this project shows that it is for Gemini.');
+  }
+  if (code.elsewhere) return stays('The code sends requests with this client to another address, so aquaman would not get them.');
+  if (!(swap.automatic && usual) && !code.reads) return stays(`Nothing in this project's own code reads ${name}, so what uses it cannot be pointed at aquaman.`);
+  if (code.vendorHost || (!(swap.automatic && usual) && !code.address)) {
+    return {
+      action: 'code', ...known,
+      why: `The code has to read the address from ${swap.address} first. That is a small change your coding agent can make.`,
+    };
+  }
+  return { action: 'move', ...known };
 }
 
 function readOr(file: string): string {
-  try { return fs.statSync(file).size <= FILE_MAX ? fs.readFileSync(file, 'utf-8') : ''; } catch { return ''; }
+  return readPlain(file, FILE_MAX) ?? '';
+}
+
+/** The lines a move changes, before and after, with nothing of the key but its end. */
+export function change(name: string, tail: string | undefined, service: string, origin: string): { before: string[]; after: string[] } {
+  const swap = SWAP_TARGETS.get(service)!;
+  return { before: [`${name}=…${tail ?? ''}`], after: [`${name}=${PROJECT_TOKEN_PREFIX}…`, `${swap.address}=${origin}/${service}${swap.path}`] };
 }
 
 /** What to hand a coding agent for a key whose address is only in the code. */
-export function codeRequest(service: string, name: string, address: string, project: string): string {
-  return `In the project "${project}", make the ${service} client take its base URL from the environment variable ${address} when it is set, and use the vendor's normal address when it is not. Keep reading the key from ${name}. Change nothing else, and do not open or print the .env file.`;
+export function codeRequest(service: string, name: string, address: string, folder: string): string {
+  // The folder's name goes into words an agent acts on, so only plain characters of it do.
+  const project = projectLabel(folder);
+  return `In the project "${project}", make every request to ${service} take its base URL from the environment variable ${address} when it is set, and use the vendor's normal address when it is not. Keep reading the key from ${name}. Change nothing else, and do not open or print the .env file.`;
 }
 
 // ---- agent hosts ----
@@ -471,8 +601,9 @@ export function scanForKeys(options: ScanOptions = {}): ScanResult {
       }
     }
   };
+  for (const file of options.envs ?? []) onFolder({ dir: path.dirname(file), envs: [file], compose: [], project: false });
   if (options.roots) for (const root of options.roots) walk(scan, path.resolve(root), DEPTH, onFolder);
-  else {
+  else if (!options.envs) {
     // Files of the home folder itself, then each folder in it that is not one of the system's.
     onFolder({ dir: home, envs: ['.env', '.env.local'].map((n) => path.join(home, n)).filter((f) => fs.existsSync(f)), compose: [], project: false });
     for (const e of scan.list(home)) {
@@ -480,7 +611,8 @@ export function scanForKeys(options: ScanOptions = {}): ScanResult {
     }
     for (const name of SHELL_FILES) {
       const file = path.join(home, name);
-      const got = fs.existsSync(file) ? scan.read(file, FILE_MAX) : null;
+      // Often a link into a folder of settings that is kept elsewhere.
+      const got = fs.existsSync(file) ? scan.read(file, FILE_MAX, true) : null;
       if (got) scan.seen.push(...keysInSettings(got.text, { where: 'shell', file, days: got.days }));
     }
     for (const { file, host, form } of hostFiles(scan)) {
@@ -519,7 +651,7 @@ function result(scan: Scan): ScanResult {
     inFiles.forEach((place, at) => {
       const entry: FoundKey = { id: id(at), ...base, places: [place, ...inFiles.filter((p) => p !== place), ...chats] };
       if (place.where === 'env') {
-        const judged = judge(place.file, place.name!, first.kind, scan.home);
+        const judged = judge(place.file, place.name!, sightings.find((s) => s.place === place)!.kind, scan.home);
         entry.action = judged.action;
         if (judged.why) entry.why = judged.why;
         if (judged.service && (judged.action === 'move' || judged.action === 'code')) entry.target = { file: place.file, name: place.name!, service: judged.service, address: judged.address! };

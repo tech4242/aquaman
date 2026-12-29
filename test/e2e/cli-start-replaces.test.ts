@@ -3,7 +3,7 @@
  * running and knows nothing of the new commands. Here it is a stand-in that
  * answers `/_health` the way such a daemon does.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -56,6 +56,26 @@ describe('aquaman start beside another proxy', () => {
     await start({ status: 'ok', version: '9.9.9', role: 'openclaw' }, false);
     expect(await run('start')).toMatchObject({ code: 0, json: { daemon: { started: true } } });
     expect((await run('keys')).json.error).toBeUndefined();
+  }, 60_000);
+
+  it('names the port when another program has it', async () => {
+    other = spawn(process.execPath, ['-e', "require('net').createServer().listen(0, '127.0.0.1', function () { console.log(this.address().port) })"], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const port = String(await new Promise((r) => other.stdout!.once('data', r))).trim();
+    const config = path.join(home, 'config.yaml');
+    fs.writeFileSync(config, fs.readFileSync(config, 'utf-8').replace(/port: \d+/, `port: ${port}`));
+    expect(await run('start')).toMatchObject({ code: 1, json: { error: expect.stringContaining(`Another program uses port ${port}`), fix: expect.stringContaining('lsof') } });
+  }, 60_000);
+
+  it('a login item beside a running daemon waits its turn instead of ending', async () => {
+    await start({ status: 'ok', version: '2', role: 'daemon' }, false);
+    const child = spawn(process.execPath, [CLI, 'daemon', '--wait-for-config'], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    try {
+      await vi.waitFor(() => expect(out).toContain('Waiting until it ends'), 15_000);
+      other.kill('SIGKILL');
+      await vi.waitFor(async () => expect((await run('keys')).json.error).toBeUndefined(), { timeout: 20_000, interval: 500 });
+    } finally { child.kill('SIGTERM'); }
   }, 60_000);
 
   it('ends nothing it cannot be sure of', async () => {

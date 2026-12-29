@@ -76,13 +76,40 @@ describe('aquaman scan, move and keys', () => {
     expect(fs.readFileSync(env, 'utf-8')).toBe(ENV.replace(KEY, NEW_KEY));
   }, 60_000);
 
-  it('a revoked token is gone from the list, and the key is still in the vault', async () => {
+  it('the preview is what a move then does, and changes nothing', async () => {
+    const r = JSON.parse((await run('move', '--preview', '--json')).out);
+    expect(r).toMatchObject({ status: 'preview', results: [{ file: env, name: 'OPENAI_API_KEY', before: [`OPENAI_API_KEY=…${KEY.slice(-4)}`] }] });
+    expect(fs.readFileSync(env, 'utf-8')).toBe(ENV);
+    expect((await run('move', '--preview')).out).toMatch(/- OPENAI_API_KEY=…\S{4}\n {2}\+ OPENAI_API_KEY=aqm_pt_…\n {2}\+ OPENAI_BASE_URL=/);
     await run('move');
-    const id = JSON.parse((await run('keys', '--json')).out).keys[0].id as string;
-    expect((await run('keys', 'revoke', id)).code).toBe(0);
-    expect(JSON.parse((await run('keys', '--json')).out).keys).toEqual([]);
-    expect(await Promise.all((await store.list('openai')).map((i) => store.get(i.service, i.key)))).toContain(KEY);
-    expect((await run('keys', 'revoke', id)).code).toBe(1);
+    // Port and token aside, since this proxy has a port of its own.
+    const plain = (l: string): string => l.replace(/aqm_pt_[0-9a-f]{48}|aqm_pt_…/, 'T').replace(/127\.0\.0\.1:\d+/, 'P').replace(/"/g, '');
+    const now = fs.readFileSync(env, 'utf-8').split('\n').map(plain);
+    const was = ENV.split('\n').map(plain);
+    expect(now.filter((l) => !was.includes(l))).toEqual(r.results[0].after.map(plain));
+    expect(was.filter((l) => !now.includes(l))).toHaveLength(1);
+  }, 60_000);
+
+  it('access that was ended can be put back into the file, or taken off the list', async () => {
+    await run('move', '.');
+    const list = async (): Promise<any[]> => JSON.parse((await run('keys', '--json')).out).keys;
+    const [{ id }] = await list();
+    expect((await run('keys', 'revoke', id)).out).toContain(`aquaman keys restore ${id}`);
+    expect(await list()).toMatchObject([{ id, state: 'ended' }]);
+    expect((await run('keys')).out).toContain('Its access was ended');
+    expect((await run('keys', 'restore', id)).code).toBe(0);
+    expect(fs.readFileSync(env, 'utf-8')).toBe(ENV);
+    await run('move');
+    const [again] = await list();
+    for (const code of [0, 0, 1]) expect((await run('keys', 'revoke', again.id)).code).toBe(code);
+    expect(await list()).toEqual([]);
+  }, 60_000);
+
+  it('a file or a folder can be named, and one that cannot be moved is not passed over in silence', async () => {
+    expect((await run('scan', '.env')).out).toContain('OPENAI_API_KEY');
+    expect((await run('scan', 'package.json')).code).toBe(1);
+    const r = await run('move', '.', 'typo/.env', '--json');
+    expect([r.code, JSON.parse(r.out)]).toMatchObject([1, { status: 'partly', results: [{ status: 'moved' }, { status: 'failed', error: expect.stringContaining('typo') }] }]);
   }, 60_000);
 
   const ends: Array<[string, () => Promise<void> | void, number]> = [

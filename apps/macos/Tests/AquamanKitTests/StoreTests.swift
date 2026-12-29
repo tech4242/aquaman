@@ -91,7 +91,64 @@ final class Script: Tool, @unchecked Sendable {
     script.answers["move"] = (1, #"{"status":"partly","results":[{"name":"A","status":"moved"},{"name":"B","status":"failed","error":"The file changed","fix":"Look again"}]}"#)
     await store.look()
     await store.move(store.keys("move"))
-    XCTAssertEqual(store.notice, Notice(.problem, "B: The file changed", fix: "Look again"))
+    XCTAssertEqual(store.notice, Notice(.problem, "1 key is in your vault. Restart the app that uses it if it is running. B: The file changed", fix: "Look again"))
+  }
+
+  func testAnErrorOfTheVaultIsShownAndTheListStays() async {
+    let one = #"{"id":"a1","project":"shop","service":"openai","name":"OPENAI_API_KEY","file":"/p/shop/.env","state":"ok","uses_today":0}"#
+    script.answers["keys --json"] = (0, vault(running: true, keys: one))
+    await store.refresh()
+    store.screen = .vault("a1")
+    script.answers["keys --json"] = (0, vault(running: true).replacingOccurrences(of: #""origin""#, with: #""error":"The vault is locked","fix":"Run: aquaman unlock","origin""#))
+    await store.refresh()
+    XCTAssertEqual(store.vault?.keys.count, 1)
+    XCTAssertEqual(store.vault?.error, "The vault is locked")
+    XCTAssertEqual(store.screen, .vault("a1"))
+    XCTAssertEqual(Notice(.problem, "x", fix: "Run: aquaman unlock").fix, "aquaman unlock")
+  }
+
+  func testKeysOfOneFolderStayInOneQuestion() {
+    let at = { (n: Int, f: String) in MoveTarget(file: "/p/\(n)/\(f)", name: "OPENAI_API_KEY", service: "openai") }
+    let all = (0..<9).map { at($0, ".env") } + [at(9, ".env"), at(10, ".env"), at(9, ".env.local")]
+    XCTAssertEqual(Store.questions(all).map(\.count), [9, 3])
+    XCTAssertEqual(Set(Store.questions(all).flatMap { $0 }).count, 12)
+  }
+
+  func testWhatWasMovedIsSaidWhenTheRestIsDeclined() async {
+    script.answers["scan --json"] = (0, scan((0..<11).map { key("p\($0)") }))
+    script.answers["move /p/p0"] = (0, #"{"status":"moved","results":[{"name":"X","status":"moved"}]}"#)
+    script.answers["move /p/p10"] = (2, #"{"status":"declined","reason":"You said no"}"#)
+    await store.look()
+    await store.move(store.keys("move"))
+    XCTAssertEqual(store.notice?.text, "1 key is in your vault. Restart the app that uses it if it is running. The others were not changed.")
+  }
+
+  func testTurningOffStartAtLoginKeepsItRunning() async {
+    await store.refresh()
+    script.answers["service uninstall"] = (0, #"{"status":"uninstalled"}"#)
+    await store.setLogin(false)
+    XCTAssertEqual(commands().suffix(3), ["service", "start", "keys"])
+  }
+
+  func testAScanAskedForDuringAScanIsMadeAfterIt() async {
+    async let a: Void = store.look()
+    async let b: Void = store.look()
+    _ = await (a, b)
+    XCTAssertEqual(commands(), ["scan", "scan"])
+  }
+
+  func testAStartUpFileThatLeavesSomethingRunningDoesNotHoldItUp() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let rc = home.appendingPathComponent(".zshrc")
+    for (text, found) in [("sleep 8 &\nexport PATH=/x/bin:$PATH", true), ("sleep 8", false)] {
+      try text.write(to: rc, atomically: true, encoding: .utf8)
+      let from = Date()
+      let path = CommandLineTool.terminalPath(shell: "/bin/zsh", environment: ["HOME": home.path, "ZDOTDIR": home.path, "PATH": "/usr/bin:/bin"], limit: 2)
+      XCTAssertEqual(path.contains("/x/bin"), found)
+      XCTAssertLessThan(Date().timeIntervalSince(from), 4)
+    }
   }
 
   func testAnOlderCommandIsSaidToBeOlder() async {

@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleKeys } from './move/keys-endpoint.js';
-import { isProjectToken, type ProjectTokens } from './core/credentials/project-tokens.js';
+import { isProjectToken, PROJECT_TOKEN_ANYWHERE, type ProjectTokens } from './core/credentials/project-tokens.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
 import { type CredentialStore, generateId } from './core/index.js';
@@ -608,8 +608,9 @@ export class CredentialProxy {
   /** True for a header value that is, or wraps, one of this proxy's own tokens. Those never go upstream. */
   private carriesLocalToken(value: string): boolean {
     const lb = this.options.loopback?.token;
-    const tokens = [this.routeToken, ...(lb ? [lb] : []), ...(this.options.projectTokens?.tokens() ?? [])];
-    return textCarries(value, tokens);
+    const tokens = [this.routeToken, ...(lb ? [lb] : [])];
+    // Project tokens by their form: which ones there are may not be known yet.
+    return textCarries(value, tokens, PROJECT_TOKEN_ANYWHERE);
   }
 
   /**

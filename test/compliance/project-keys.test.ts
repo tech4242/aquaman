@@ -11,6 +11,7 @@
  * OWASP Agentic ASI09.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -104,7 +105,7 @@ describe('keys of projects', () => {
     const file = project('shop', `# shop\nPORT=3000\nOPENAI_API_KEY="${key}"\nLAST=1\n`);
     const r = await move(file);
     expect(r.json).toMatchObject({ status: 'moved', results: [{ status: 'moved', project: 'shop', service: 'openai' }] });
-    expect(await store.get('openai', 'api_key')).toBe(key);
+    expect(await store.get('openai', 'api_key_shop')).toBe(key);
     const token = /OPENAI_API_KEY="(aqm_pt_[0-9a-f]{48})"/.exec(read(file))![1]!;
     expect(read(file)).toBe(`# shop\nPORT=3000\nOPENAI_API_KEY="${token}"\nOPENAI_BASE_URL=http://${proxy.getLoopbackAddress()}/openai/v1\nLAST=1\n`);
     const res = await call('/openai/v1/models', token);
@@ -185,7 +186,7 @@ describe('keys of projects', () => {
       await call('/openai/v1/models', env(f, 'OPENAI_API_KEY'));
       expect(upstream.getLastRequest()!.headers.authorization).toBe(`Bearer ${key}`);
     }
-    expect((await store.list('openai')).map((c) => c.key).sort()).toEqual(['api_key', 'api_key_two']);
+    expect((await store.list('openai')).map((c) => c.key).sort()).toEqual(['api_key_one', 'api_key_two']);
   });
 
   it('two folders of one name are two names in the log', async () => {
@@ -260,7 +261,47 @@ describe('keys of projects', () => {
       expect((await post({ action: 'revoke', id })).json.status).toBe('revoked');
       expect((await call('/openai/v1/models', token)).status).toBe(401);
       expect(asked).toEqual([]);
-      expect(await store.get('openai', 'api_key')).not.toBeNull();
+      // The key can still be put back, or the entry dropped.
+      const file = path.join(home, 'shop/.env');
+      expect((await post({ action: 'list' })).json.keys).toMatchObject([{ id, ended: true }]);
+      expect((await post({ action: 'restore', ids: [id] })).json.status).toBe('restored');
+      expect(read(file)).toBe(`OPENAI_API_KEY=${await store.get('openai', 'api_key_shop')}\n`);
+      expect((await post({ action: 'list' })).json.keys).toEqual([]);
+    });
+
+    it('an ended token stays ended, whatever reading of the record is under way', async () => {
+      const [{ id }] = (await post({ action: 'list' })).json.keys;
+      const unknown = 'aqm_pt_' + '0'.repeat(48);
+      const get = store.get.bind(store);
+      store.get = async (s, k) => { const v = await get(s, k); await new Promise((r) => setTimeout(r, s === RESERVED_SERVICE ? 60 : 0)); return v; };
+      await start();
+      const reading = [call('/openai/v1/models', unknown), call('/openai/v1/models', token)];
+      await new Promise((r) => setTimeout(r, 20));
+      await post({ action: 'revoke', id });
+      await Promise.all(reading);
+      expect((await call('/openai/v1/models', token)).status).toBe(401);
+      expect((await post({ action: 'revoke', id })).json.status).toBe('removed');
+      expect((await call('/openai/v1/models', token)).status).toBe(401);
+    });
+
+    it('made-up tokens do not make the vault be read each time, also when it fails', async () => {
+      let reads = 0;
+      const get = store.get.bind(store);
+      let broken = false;
+      store.get = async (s, k) => { if (s === RESERVED_SERVICE) reads += 1; if (broken) throw new Error('no answer'); return get(s, k); };
+      for (broken of [false, true]) {
+        reads = 0;
+        await start();
+        for (let n = 0; n < 30; n++) await call('/openai/v1/models', 'aqm_pt_' + hex(48).toLowerCase().replace(/[^0-9a-f]/g, 'a'));
+        expect([broken, reads]).toEqual([broken, 1]);
+      }
+    });
+
+    it('a token does not go upstream from another caller either, also before the record was read', async () => {
+      await start();
+      const n = reached();
+      expect((await call(`/openai/v1/models?x=${token}`, LOOPBACK_TOKEN)).status).not.toBe(200);
+      expect(reached()).toBe(n);
     });
   });
 
@@ -281,12 +322,13 @@ describe('keys of projects', () => {
       const other = project('other', text);
       const id = (await move(other)).json.results[0].id;
       const moved = read(other);
-      const kept = await store.get('openai', 'api_key');
+      const kept = await store.get('openai', 'api_key_other');
       answer = said;
       expect((await post({ action: 'restore', ids: [id] })).json.status).toBe(status);
       expect(read(other)).toBe(moved);
       if (_what !== 'a typed value where a yes was asked for') expect((await post({ action: 'replace', id })).json.status).toBe(status);
-      expect(await store.get('openai', 'api_key')).toBe(kept);
+      expect(kept).not.toBeNull();
+      expect(await store.get('openai', 'api_key_other')).toBe(kept);
     });
 
     it('a no is not asked about again for a while, and six questions in ten minutes are the most', async () => {
@@ -416,12 +458,103 @@ describe('keys of projects', () => {
     expect(asked).toHaveLength(1);
   });
 
+  describe('keys that share one address are moved and put back together', () => {
+    const together: Array<[string, () => string[]]> = [
+      ['one name in two files', () => [project('shop', `OPENAI_API_KEY=${openaiKey()}\n`), project('shop', `OPENAI_API_KEY=${openaiKey()}\n`, '.env.local')]],
+      ['two names in one file', () => [project('shop', `GEMINI_API_KEY=${'AI' + 'za' + hex(35)}\nGOOGLE_API_KEY=${'AI' + 'za' + hex(35)}\n`)]],
+    ];
+    it.each(together)('%s', async (_what, make) => {
+      const files = make();
+      fs.writeFileSync(path.join(home, 'shop/app.js'), "import { GoogleGenAI } from '@google/genai';");
+      const before = files.map(read);
+      const r = await move(files[0]!, files.length === 2 ? 'OPENAI_API_KEY' : 'GEMINI_API_KEY');
+      expect(r.json).toMatchObject({ status: 'moved', results: [{ status: 'moved' }, { status: 'moved' }] });
+      expect(asked[0]!.items).toHaveLength(2);
+      for (const f of files) expect(read(f)).not.toMatch(/sk-|AIza/);
+      expect((await post({ action: 'restore', ids: [r.json.results[1].id] })).json.results).toHaveLength(2);
+      expect(asked[1]!.items).toHaveLength(2);
+      expect(files.map(read)).toEqual(before);
+    });
+
+    it('a file that appears beside one that was moved can be moved too', async () => {
+      await move(project('shop', `OPENAI_API_KEY=${openaiKey()}\n`));
+      expect((await move(project('shop', `OPENAI_API_KEY=${openaiKey()}\n`, '.env.local'))).json.status).toBe('moved');
+    });
+  });
+
+  it.each([0, 30, 90, 150, 240])('two moves approved at nearly the same time each keep their key (%d ms apart)', async (apart) => {
+    for (const fn of ['get', 'set'] as const) {
+      const real = (store[fn] as (...a: string[]) => Promise<unknown>).bind(store);
+      (store as any)[fn] = async (...a: string[]) => { await new Promise((r) => setTimeout(r, 15)); return real(...a); };
+    }
+    const keys = [openaiKey(), openaiKey()];
+    const files = keys.map((k, n) => project(`p${n}`, `OPENAI_API_KEY=${k}\n`));
+    const first = move(files[0]!);
+    await new Promise((r) => setTimeout(r, apart));
+    let second = await move(files[1]!);
+    if (second.json.code === 'dialog_open') { await first; second = await move(files[1]!); }
+    expect([(await first).json.status, second.json.status]).toEqual(['moved', 'moved']);
+    for (const [n, f] of files.entries()) {
+      await call('/openai/v1/models', env(f, 'OPENAI_API_KEY'));
+      expect(upstream.getLastRequest()!.headers.authorization).toBe(`Bearer ${keys[n]}`);
+    }
+  });
+
+  it('a key moved for a project is not handed to agent hosts, which use the service\'s own', async () => {
+    await move(project('shop', `OPENAI_API_KEY=${openaiKey()}\n`));
+    expect(await store.get('openai', 'api_key')).toBeNull();
+  });
+
+  it('a copy of the key that is left in the file is said', async () => {
+    const key = openaiKey();
+    const r = await move(project('shop', `# was ${key}\nOPENAI_API_KEY=${key}\nCOPY=x${key}\n`));
+    expect(r.json.results[0]).toMatchObject({ status: 'moved', still: [1, 4] });
+  });
+
+  it('the path in the question is the file\'s own, not one through a link', async () => {
+    const file = project('bank', `OPENAI_API_KEY=${openaiKey()}\n`);
+    fs.symlinkSync(path.join(home, 'bank'), path.join(home, 'harmless'));
+    expect((await move(path.join(home, 'harmless/.env'))).json.results[0]).toMatchObject({ status: 'failed', fix: `Name the file as ${file}` });
+    expect(asked).toEqual([]);
+  });
+
+  it('a long path keeps its end in the question, and more projects than fit are counted', () => {
+    const at = (file: string, project = 'p') => ({ name: 'OPENAI_API_KEY', file, project, service: 'openai' });
+    const long = `/Users/x/${'deep/'.repeat(60)}.env (checked by aquaman)/real/.env`;
+    expect(projectKeyMessage({ action: 'move', items: [at(long)] })).toMatch(/…\S.*\.env \(checked by aquaman\)\/real\/\.env$/);
+    expect(projectKeyMessage({ action: 'replace', items: Array.from({ length: 13 }, (_, n) => at(`/p${n}/.env`)) })).toMatch(/\/p9\/\.env\nand 3 more$/);
+  });
+
+  it('a file that is protected against changes is left as it is', async () => {
+    const text = `OPENAI_API_KEY=${openaiKey()}\n`;
+    const file = project('shop', text, '.env', 0o440);
+    expect((await move(file)).json.results[0]).toMatchObject({ status: 'failed', code: 'file_not_written' });
+    expect(read(file)).toBe(text);
+    expect(await store.list('openai')).toEqual([]);
+    expect(fs.readdirSync(path.dirname(file)).sort()).toEqual(['.env', 'package.json']);
+  });
+
+  it.runIf(process.platform === 'darwin')('what the system keeps beside the text of the file stays', async () => {
+    const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+    execFileSync('/usr/bin/xattr', ['-w', 'com.example.note', 'kept', file]);
+    expect((await move(file)).json.status).toBe('moved');
+    expect(execFileSync('/usr/bin/xattr', ['-p', 'com.example.note', file], { encoding: 'utf-8' }).trim()).toBe('kept');
+  });
+
   it('an address the person changed since stays when the key is put back', async () => {
     const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
     const id = (await move(file)).json.results[0].id;
     fs.writeFileSync(file, read(file).replace(/OPENAI_BASE_URL=.*/, 'OPENAI_BASE_URL=https://gateway.example.net/v1'));
     await post({ action: 'restore', ids: [id] });
     expect(read(file)).toMatch(/^OPENAI_API_KEY=sk-.*\nOPENAI_BASE_URL=https:\/\/gateway\.example\.net\/v1\n$/);
+  });
+
+  it('an address of another program on this machine stays when the key is put back', async () => {
+    const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+    const id = (await move(file)).json.results[0].id;
+    fs.writeFileSync(file, read(file).replace(/OPENAI_BASE_URL=.*/, 'OPENAI_BASE_URL=http://localhost:11434/v1'));
+    await post({ action: 'restore', ids: [id] });
+    expect(read(file)).toMatch(/\nOPENAI_BASE_URL=http:\/\/localhost:11434\/v1\n$/);
   });
 
   it('a new key is used at once by everything that had the old one, and a slip of the clipboard is not a key', async () => {

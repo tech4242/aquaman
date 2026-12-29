@@ -9,7 +9,7 @@ public struct Notice: Equatable {
   public var text: String
   /** A command or a step that helps, as the engine words it. */
   public var fix: String?
-  public init(_ kind: Kind, _ text: String, fix: String? = nil) { self.kind = kind; self.text = text; self.fix = fix }
+  public init(_ kind: Kind, _ text: String, fix: String? = nil) { self.kind = kind; self.text = text; self.fix = fix.map { $0.hasPrefix("Run: ") ? String($0.dropFirst(5)) : $0 } }
 }
 
 /** What the panel shows, and the only place that runs commands. */
@@ -27,10 +27,13 @@ public struct Notice: Equatable {
   /** Opens this app at login, or stops doing so. */
   public var openAtLogin: (Bool) -> Void = { _ in }
 
+  private var refreshing: Task<Void, Never>?
+  /** Something changed while a scan was under way, so what it finds is out of date. */
+  private var again = false
   private let tool: Tool
   private let memory: UserDefaults
   /** The most keys one question may show. */
-  static let perQuestion = 10
+  nonisolated static let perQuestion = 10
   static let waits = "120"
 
   public init(tool: Tool, memory: UserDefaults = .standard) {
@@ -56,18 +59,35 @@ public struct Notice: Equatable {
     if vault != nil, !running, memory.bool(forKey: "used") { await start() }
   }
 
+  /** One reading at a time: whoever asks while one is under way gets the next, so an older answer never replaces a newer one. */
   public func refresh() async {
+    if let now = refreshing {
+      await now.value
+      if let next = refreshing { await next.value; return }
+    }
+    let mine = Task { await readKeys(); refreshing = nil }
+    refreshing = mine
+    await mine.value
+  }
+
+  private func readKeys() async {
     do {
-      vault = try await tool.ask(KeysReply.self, ["keys", "--json"])
+      var now = try await tool.ask(KeysReply.self, ["keys", "--json"])
+      // Without an answer from the vault the list is not known, which is not the same as empty.
+      if now.error != nil, now.keys.isEmpty { now.keys = vault?.keys ?? [] }
+      vault = now
       if let v = vault, !v.keys.isEmpty || !v.agents.isEmpty { memory.set(true, forKey: "used") }
       if case .vault(let id) = screen, running, stored(id) == nil { screen = .home }
-    } catch { show(error) }
+    } catch { if notice == nil { show(error) } }
   }
 
   public func look() async {
-    guard !scanning else { return }
+    guard !scanning else { again = true; return }
     scanning = true; defer { scanning = false }
+    repeat {
+    again = false
     do { scan = try await tool.ask(ScanReply.self, ["scan", "--json"] + (chats ? ["--chats"] : [])) } catch { show(error) }
+    } while again
     if case .found(let ref) = screen, found(ref) == nil { screen = .home }
   }
 
@@ -97,20 +117,39 @@ public struct Notice: Equatable {
       guard try await started() else { return }
       let targets = keys.compactMap(\.target)
       var moved = 0
-      for at in stride(from: 0, to: targets.count, by: Self.perQuestion) {
-        let part = targets[at..<min(at + Self.perQuestion, targets.count)].map { "\($0.file):\($0.name)" }
+      var still: [String] = []
+      for part in Self.questions(targets) {
         let r = try await tool.ask(Outcome.self, ["move"] + part + ["--timeout", Self.waits, "--json"])
         moved += r.results?.filter { $0.status == "moved" }.count ?? 0
+        for one in r.results ?? [] { if let lines = one.still, let file = one.file { still.append("\(tilde(file)), line \(lines.map(String.init).joined(separator: ", "))") } }
         if let n = Self.refusal(r) { notice = n; break }
       }
       changed = moved > 0
-      if moved > 0, notice?.kind != .problem {
-        notice = Notice(.done, moved == 1 ? "1 key is in your vault. Restart the app that uses it if it is running." : "\(moved) keys are in your vault. Restart the apps that use them if they are running.")
+      if moved > 0 {
+        var text = moved == 1 ? "1 key is in your vault. Restart the app that uses it if it is running." : "\(moved) keys are in your vault. Restart the apps that use them if they are running."
+        if let place = still.first { text += " The key itself is still written in \(place)." }
+        if let rest = notice { notice = Notice(rest.kind, "\(text) \(rest.kind == .problem ? rest.text : "The others were not changed.")", fix: rest.fix) }
+        else { notice = Notice(.done, text) }
       }
     }
     if changed { screen = .home }
     attention()
     if changed { await look() }
+  }
+
+  /** The keys as questions of at most ten. Those of one folder can share an address and are then moved together, so they stay in one question. */
+  nonisolated static func questions(_ targets: [MoveTarget]) -> [[String]] {
+    var out: [[String]] = []
+    var folders: [String] = []
+    let folder = { (t: MoveTarget) in (t.file as NSString).deletingLastPathComponent }
+    for t in targets where !folders.contains(folder(t)) { folders.append(folder(t)) }
+    for f in folders {
+      let mine = targets.filter { folder($0) == f }.map { "\($0.file):\($0.name)" }
+      if let last = out.last, last.count + mine.count <= perQuestion { out[out.count - 1] = last + mine } else {
+        for at in stride(from: 0, to: mine.count, by: perQuestion) { out.append(Array(mine[at..<min(at + perQuestion, mine.count)])) }
+      }
+    }
+    return out
   }
 
   func moveHost(_ key: FoundKey) async {
@@ -148,7 +187,7 @@ public struct Notice: Equatable {
   func revoke(_ key: VaultKey) async {
     await working("Ending access…") {
       let r = try await tool.ask(Outcome.self, ["keys", "revoke", key.id, "--json"])
-      notice = Self.refusal(r) ?? Notice(.done, "\(key.project) can no longer use this key. It is still in your vault.")
+      notice = Self.refusal(r) ?? Notice(.done, key.state == "ended" ? "\(key.name) of \(key.project) is off the list. The key is still in your vault." : "\(key.project) can no longer use this key. It is still in your vault, and you can put it back into its file.")
     }
   }
 
@@ -168,7 +207,10 @@ public struct Notice: Equatable {
     await working(on ? "Answer the window to go on…" : "Changing…") {
       if on { guard try await started() else { return } }
       let r = try await tool.ask(Outcome.self, ["service", on ? "install" : "uninstall", "--json"])
-      if let n = Self.refusal(r) { notice = n } else { ok = true }
+      if let n = Self.refusal(r) { notice = n; return }
+      ok = true
+      // Taking it out of the login items also ends the one that runs, and the apps still need it.
+      if !on, running { _ = try await started() }
     }
     if ok { openAtLogin(on) }
     if on { attention() }

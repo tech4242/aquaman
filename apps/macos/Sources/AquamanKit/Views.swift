@@ -67,6 +67,16 @@ struct Home: View {
         Button("Start") { Task { await store.start() } }.buttonStyle(.borderedProminent)
       }.padding(12) }
     }
+    if store.running, let problem = store.vault?.error {
+      Card { VStack(alignment: .leading, spacing: 8) {
+        Text(problem).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+        if store.vault?.fix == "aquaman start" { Button("Start again") { Task { await store.start() } }.buttonStyle(.borderedProminent) }
+        else if let fix = store.vault?.fix {
+          let step = Notice(.problem, "", fix: fix).fix!
+          HStack(alignment: .top) { Small(step); Spacer(minLength: 4); CopyButton("Copy", step) }
+        }
+      }.padding(12) }
+    }
     if let scan = store.scan { results(scan) } else { first }
     if let agents = store.vault?.agents, !agents.isEmpty {
       Section("In your vault, for your agents") {
@@ -76,8 +86,8 @@ struct Home: View {
     if let keys = store.vault?.keys, !keys.isEmpty {
       Section("In your vault, for your projects") {
         Rows(keys) { k in
-          Row(title: k.name, detail: k.state == "ok" ? "\(k.project) · \(usage(k.last_used, k.uses_today))" : k.state == "gone" ? "\(k.project) · its file is gone" : "\(k.project) · its file was changed",
-              dot: k.state == "ok" ? .green : .orange) { store.screen = .vault(k.id) }
+          Row(title: k.name, detail: k.state == "ok" ? "\(k.project) · \(usage(k.last_used, k.uses_today))" : k.state == "gone" ? "\(k.project) · its file is not there" : k.state == "ended" ? "\(k.project) · access ended" : "\(k.project) · its file was changed",
+              dot: k.state == "ok" ? .green : k.state == "ended" ? .secondary : .orange) { store.screen = .vault(k.id) }
         }
       }
     }
@@ -112,7 +122,7 @@ struct Home: View {
       }
     }
     group("In an agent's settings", store.keys("host"), .orange)
-    group("Can move after a one-line change", store.keys("code"), .orange)
+    group("Can move after a small change to the code", store.keys("code"), .orange)
     group("Only in AI chats: make a new key", store.onlyInChats, .red)
     group("Stays in its file for now", store.keys("stays"), .secondary)
     if !scan.unread.denied.isEmpty {
@@ -157,9 +167,10 @@ struct FoundDetail: View {
     switch key.action {
     case "move":
       Text("Your vault gets the key. The file gets a local token in its place, which works only on this Mac and only while aquaman runs. The app needs no change.").fixedSize(horizontal: false, vertical: true)
+      if let c = key.change { BeforeAfter(file: key.places.first?.file ?? "", change: c) }
       Main("Move to your vault", store) { await store.move([key]) }
     case "code":
-      Text("The app has to be told where to send its requests, in one line of code. Give this to your coding agent, then look again.").fixedSize(horizontal: false, vertical: true)
+      Text("The app has to be told where to send its requests, in its code. Give this to your coding agent, then look again.").fixedSize(horizontal: false, vertical: true)
       if let r = key.request {
         Card { Text(r).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).padding(10) }
         CopyButton("Copy for your agent", r, main: true)
@@ -174,13 +185,36 @@ struct FoundDetail: View {
     if key.replace {
       Text(key.action == nil
         ? "You wrote this key into a chat, so it is in that chat's history. Make a new key at \(key.label) and delete this one there."
-        : "It is also in \(plural(key.chats.count, "AI chat")). Once it is moved, make a new key at \(key.label), enter it here with Replace, and delete the old one there.")
+        : "It is also in \(plural(key.chats.count, "AI chat")). " + (key.action == "move" || key.action == "code"
+            ? "Once it is moved, make a new key at \(key.label), enter it here with Replace, and delete the old one there."
+            : "Make a new key at \(key.label), put it where this one is used, and delete this one there."))
         .fixedSize(horizontal: false, vertical: true)
     }
     Section(key.places.count == 1 ? "Found in" : "Found in \(key.places.count) places") {
       Rows(Array(key.places.prefix(8).enumerated()).map { Numbered(id: $0.offset, value: $0.element) }) { p in PlaceRow(place: p.value) }
       if key.places.count > 8 { Small("and \(key.places.count - 8) more") }
     }
+  }
+}
+
+/** What the file says now, and what it will say. */
+struct BeforeAfter: View {
+  let file: String
+  let change: Change
+  var body: some View {
+    Section((file as NSString).lastPathComponent + ", before and after") {
+      Card { VStack(alignment: .leading, spacing: 5) {
+        ForEach(change.before, id: \.self) { line("−", $0, .red) }
+        ForEach(change.after, id: \.self) { line("+", $0, .green) }
+      }.padding(10).frame(maxWidth: .infinity, alignment: .leading) }
+      Small("Every other line stays as it is. The new value works only on this Mac, only for this service, and only while aquaman runs.")
+    }
+  }
+  private func line(_ sign: String, _ text: String, _ color: Color) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 7) {
+      Text(sign).foregroundStyle(color)
+      Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }.font(.system(size: 11, design: .monospaced))
   }
 }
 
@@ -210,15 +244,17 @@ struct VaultDetail: View {
   var body: some View {
     Title(key.name, "\(key.project) · \(usage(key.last_used, key.uses_today))")
     if key.state != "ok" {
-      Text(key.state == "gone" ? "The file it was moved out of is gone. If the project is too, end its access." : "The file no longer holds the local token, so the project may be using another key.").fixedSize(horizontal: false, vertical: true)
+      Text(key.state == "ended" ? "\(key.project) can no longer use this key. You can put it back into \(tilde(key.file)) as plain text, or take it off this list."
+        : key.state == "gone" ? "\(tilde(key.file)) is not there. If you moved the folder, it goes on working from its new place. If you deleted it, end its access." : "The file no longer holds the local token, so the project may be using another key.").fixedSize(horizontal: false, vertical: true)
     } else {
       Text("\(tilde(key.file)) holds a local token. aquaman adds the real key to each request and writes it down.").fixedSize(horizontal: false, vertical: true)
     }
     HStack {
-      Button("Replace key…") { Task { await store.replace(key) } }.buttonStyle(.borderedProminent)
-      Button("Put back in file…") { Task { await store.restore(key) } }
+      if key.state != "ended" { Button("Replace key…") { Task { await store.replace(key) } }.buttonStyle(.borderedProminent) }
+      if key.state != "gone" { Button("Put back in file…") { Task { await store.restore(key) } } }
       Spacer()
-      Button("End access", role: .destructive) { ending = true }
+      if key.state == "ended" { Button("Take off the list") { Task { await store.revoke(key) } } }
+      else { Button("End access", role: .destructive) { ending = true } }
     }.disabled(store.busy != nil)
     if ending {
       Card { VStack(alignment: .leading, spacing: 8) {

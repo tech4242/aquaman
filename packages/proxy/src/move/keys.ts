@@ -9,6 +9,8 @@
  * caller sent.
  */
 
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -19,8 +21,8 @@ import { isVaultLocked } from '../core/credentials/vault-lock.js';
 import { isVaultToolError } from '../core/credentials/vault-cli.js';
 import type { ProjectKeyItem } from '../credential-prompt.js';
 import { assignment, withValue, withoutName } from './env-file.js';
-import { KEY_KINDS, SWAP_TARGETS } from './kinds.js';
-import { judge, projectOf } from './scan.js';
+import { SWAP_TARGETS, recognise } from './kinds.js';
+import { companions, isOwnAddress, judge, projectOf } from './scan.js';
 
 const FILE_MAX = 1024 * 1024;
 const ENV_NAME = /^\.env(?:\.[A-Za-z0-9_-]+)*$/;
@@ -78,8 +80,12 @@ export async function openOwn(file: string): Promise<OpenFile> {
 async function replaceFile(file: string, before: string, next: string, mode: number): Promise<void> {
   const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    const out = await fs.promises.open(tmp, 'wx', 0o600);
+    // A copy of the file, so that what the system keeps beside its text (its group, attributes, access list) stays.
+    await promisify(execFile)('/bin/cp', ['-p', file, tmp], { env: { PATH: '/usr/bin:/bin' }, timeout: 10_000 })
+      .catch(() => { throw Object.assign(new Error('not copied'), { code: 'EACCES' }); });
+    const out = await fs.promises.open(tmp, 'r+');
     try {
+      await out.truncate(0);
       await out.writeFile(next, 'utf-8');
       await out.chmod(mode);
       await out.sync();
@@ -89,23 +95,40 @@ async function replaceFile(file: string, before: string, next: string, mode: num
   } catch (err) {
     await fs.promises.rm(tmp, { force: true });
     if (err instanceof KeyError) throw err;
-    throw new KeyError('file_not_written', `The file could not be written (${(err as NodeJS.ErrnoException).code ?? 'unknown error'})`);
+    const code = (err as NodeJS.ErrnoException).code;
+    throw new KeyError('file_not_written', code === 'EACCES' || code === 'EPERM' ? 'The file or its folder is protected against changes, so it was left as it is' : `The file could not be written (${code ?? 'unknown error'})`);
   }
 }
 
 /** What moving this variable would do; throws a `KeyError` when it cannot be moved. Changes nothing. */
 export async function planMove(file: string, name: string, origin: string): Promise<MovePlan> {
   if (!VARIABLE.test(name)) throw new KeyError('name_invalid', 'Not the name of a variable');
+  // The question names the file, so it is asked about the file's own path and no other way to it.
+  const folder = await fs.promises.realpath(path.dirname(file)).catch(() => null);
+  if (folder !== null && path.join(folder, path.basename(file)) !== file) throw new KeyError('file_is_link', 'The path leads through a link, or is spelled differently from the folder it names', `Name the file as ${path.join(folder, path.basename(file))}`);
   const { text } = await openEnv(file);
   const found = assignment(text, name);
   if (!found.ok) throw new KeyError(`name_${found.reason}`, found.reason === 'missing' ? `${name} is not in the file any more` : `The line that sets ${name} is one aquaman does not change (${found.reason === 'twice' ? 'it is set twice' : 'it can be read in more than one way'})`);
   const { value } = found.line;
   if (isProjectToken(value) || value.startsWith('aqm_')) throw new KeyError('already_moved', `${name} holds a local token already`);
-  const kind = KEY_KINDS.find((k) => [...value.matchAll(k.shape)].some((m) => m[0].length === value.length)) ?? null;
-  const judged = judge(file, name, kind);
+  const judged = judge(file, name, recognise(name, value)?.kind ?? null);
   if (judged.action !== 'move') throw new KeyError(judged.action === 'code' ? 'code_first' : 'not_movable', judged.why ?? 'This key cannot be moved');
   const swap = SWAP_TARGETS.get(judged.service!)!;
   return { file, name, value, service: swap.service, address: swap.address, url: `${origin}/${swap.service}${swap.path}`, project: projectLabel(projectOf(file).name) };
+}
+
+/** The plan for this variable, and for the ones beside it that have to be moved with it. */
+export async function planTogether(file: string, name: string, origin: string): Promise<MovePlan[]> {
+  const plans = [await planMove(file, name, origin)];
+  for (const other of companions(file, name, plans[0]!.service)) {
+    try {
+      plans.push(await planMove(other.file, other.name, origin));
+    } catch (err) {
+      // One that nothing in the project reads is sent nowhere, so it is no reason against the other.
+      if (!(err instanceof KeyError) || err.code !== 'not_movable') throw err;
+    }
+  }
+  return plans;
 }
 
 export interface KeyDeps { store: CredentialStore; tokens: ProjectTokens; credentialKey(service: string): string }
@@ -117,14 +140,19 @@ export async function fresh(store: CredentialStore, service: string, key: string
 
 /**
  * Stores the value and says under which key. A stored value is never
- * replaced: when the service's own key holds another one (two projects with a
- * key each), this one is stored beside it under the project's name.
+ * replaced, and a new one never goes under the service's own key: agent hosts
+ * get that one, and the person was asked about a project. Projects that had
+ * one key before go on sharing it.
  */
-async function storeKey({ store, credentialKey }: KeyDeps, plan: MovePlan): Promise<{ key: string; created: boolean }> {
+async function storeKey({ store, tokens, credentialKey }: KeyDeps, plan: MovePlan): Promise<{ key: string; created: boolean }> {
   const own = credentialKey(plan.service);
+  const used = (await tokens.list()).filter((t) => t.service === plan.service).map((t) => t.key);
+  for (const key of new Set([own, ...used])) {
+    if (await fresh(store, plan.service, key) === plan.value) return { key, created: false };
+  }
   const beside = `${own}_${plan.project.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
-  for (let n = 0; n < 50; n++) {
-    const key = n === 0 ? own : n === 1 ? beside : `${beside}_${n}`;
+  for (let n = 1; n < 50; n++) {
+    const key = n === 1 ? beside : `${beside}_${n}`;
     const there = await fresh(store, plan.service, key);
     if (there === plan.value) return { key, created: false };
     if (there !== null) continue;
@@ -152,9 +180,16 @@ export async function moveKey(deps: KeyDeps, plan: MovePlan, origin: string): Pr
   } catch (err) {
     // The file still holds the key, so nothing that was made for it is kept.
     if (made) await deps.tokens.remove(made.id).catch(() => { /* a token without a file opens nothing new */ });
-    if (created) await deps.store.delete(plan.service, key).catch(() => { /* a second copy in the vault is no harm */ });
+    const needed = created && (await deps.tokens.list().catch(() => null))?.some((t) => t.service === plan.service && t.key === key);
+    if (created && needed === false) await deps.store.delete(plan.service, key).catch(() => { /* a second copy in the vault is no harm */ });
     throw err;
   }
+}
+
+/** The lines of the file that still hold a key after it was moved: in a comment, or under another name. */
+export async function linesWith(file: string, value: string): Promise<number[]> {
+  const { text } = await openEnv(file);
+  return text.split('\n').flatMap((line, at) => (line.includes(value) ? [at + 1] : []));
 }
 
 /** The line of the file that holds this token, or a `KeyError` that says what is there instead. */
@@ -179,7 +214,7 @@ export async function restoreKey({ store, tokens }: KeyDeps, token: ProjectToken
   const { text, mode } = await tokenInFile(token);
   const address = assignment(text, token.address);
   // An address the person has changed since is theirs.
-  const ours = address.ok && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\//.test(address.line.value);
+  const ours = address.ok && isOwnAddress(address.line.value, token.service);
   let next: string;
   try {
     next = withValue(text, token.name, value);

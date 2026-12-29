@@ -12,11 +12,11 @@ import * as path from 'node:path';
 import { getConfigDir, loadConfig } from '../core/index.js';
 import { KEYS_PATH } from '../caller.js';
 import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
-import { assignment } from '../move/env-file.js';
+import { assignment, readPlain } from '../move/env-file.js';
 import { hostFile, hostReady, pluginInstall, pluginPresent, wireHost } from './hosts.js';
 import { backupsWithKeys, isHostName, type HostName } from '../move/hosts.js';
 import { KEYS_PER_DIALOG } from '../move/keys-endpoint.js';
-import { codeRequest, scanForKeys, LOCAL_TOKEN, type FoundKey, type ScanResult } from '../move/scan.js';
+import { change, codeRequest, companions, isEnvFile, scanForKeys, LOCAL_TOKEN, type FoundKey, type ScanResult } from '../move/scan.js';
 
 interface LogEntry { timestamp: Date | string; type: string; data: unknown }
 
@@ -86,28 +86,67 @@ function shellWord(text: string): string {
   return `${head}'${rest.replace(/'/g, `'\\''`)}'`;
 }
 
-/** What `aquaman move` is told to move: `<file>` for all it can move there, `<file>:<NAME>` for one. */
+/** Where apps reach aquaman, as the config has it; nothing has to run for this to be known. */
+function originOf(): string {
+  return `http://127.0.0.1:${loadConfig().loopback?.port ?? 8585}`;
+}
+
+/** The keys a move of these would change, the ones that go with them included, each with its lines before and after. */
+function preview(items: Array<{ file: string; name: string }>): Array<Record<string, unknown>> {
+  const folders = [...new Set(items.map((i) => path.dirname(i.file)))];
+  const envs = folders.flatMap((d) => { try { return fs.readdirSync(d).filter(isEnvFile).sort().map((n) => path.join(d, n)); } catch { return []; } });
+  const ready = scanForKeys({ envs }).keys.filter((k) => k.action === 'move');
+  const at = (i: { file: string; name: string }): FoundKey | undefined => ready.find((k) => k.target!.file === i.file && k.target!.name === i.name);
+  const wanted = new Set<FoundKey>();
+  for (const i of items) {
+    const key = at(i);
+    if (!key) continue;
+    wanted.add(key);
+    for (const c of companions(i.file, i.name, key.target!.service)) { const other = at(c); if (other) wanted.add(other); }
+  }
+  return [...wanted].map((k) => ({ file: k.target!.file, name: k.target!.name, service: k.target!.service, ...change(k.target!.name, k.tail, k.target!.service, originOf()) }));
+}
+
+function isFolder(file: string): boolean {
+  try { return fs.statSync(file).isDirectory(); } catch { return false; }
+}
+
+/** What `aquaman move` is told to move: a `.env` file or a folder for all that can be moved there, `<file>:<NAME>` for one. */
 export function moveItems(words: string[], cwd: string): { items: Array<{ file: string; name: string }>; problems: string[] } {
   const items: Array<{ file: string; name: string }> = [];
   const problems: string[] = [];
+  const real = (file: string): string => {
+    // The folder as the system names it, so one file is one file whichever way it was reached.
+    try { return path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file)); } catch { return file; }
+  };
+  const add = (file: string, name: string): void => { if (!items.some((i) => i.file === file && i.name === name)) items.push({ file, name }); };
   for (const word of words.length ? words : ['.env']) {
     const named = /^(.*):([A-Za-z_][A-Za-z0-9_]*)$/.exec(word);
-    const file = path.resolve(cwd, named ? named[1]! : word);
-    let real = file;
-    // The folder as the system names it, so one file is one file whichever way it was reached.
-    try { real = path.join(fs.realpathSync(path.dirname(file)), path.basename(file)); } catch { /* reported by the daemon */ }
-    if (named) { items.push({ file: real, name: named[2]! }); continue; }
-    const found = scanForKeys({ roots: [path.dirname(real)] }).keys.filter((k) => k.target?.file === real && k.action === 'move');
-    if (found.length === 0) problems.push(fs.existsSync(real) ? `${short(real)} has no key that can be moved. To see why: aquaman scan ${shellWord(short(path.dirname(real)))}` : `There is no file ${short(real)}`);
-    for (const k of found) items.push({ file: real, name: k.target!.name });
+    const file = real(path.resolve(cwd, named ? named[1]! : word));
+    if (named) { add(file, named[2]!); continue; }
+    const folder = isFolder(file);
+    const envs = folder ? fs.readdirSync(file).filter(isEnvFile).map((n) => path.join(real(path.join(file, 'x')).slice(0, -2), n)) : [file];
+    const found = scanForKeys({ envs }).keys.filter((k) => k.action === 'move');
+    if (found.length === 0) problems.push(!fs.existsSync(file) ? `There is no file ${short(file)}` : `${short(file)} has no key that can be moved. To see why: aquaman scan ${shellWord(short(folder ? file : path.dirname(file)))}`);
+    for (const k of found) add(k.target!.file, k.target!.name);
   }
   return { items, problems };
 }
 
+/** What to run, without the words before it: a fix is copied into a terminal. */
+const command = (fix: string): string => fix.replace(/^Run: /, '');
+
+/** A time as this machine's clock had it. */
+function localTime(iso: string): string {
+  const d = new Date(iso);
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
 /** Whether the file still holds a local token under the name; the file is read, nothing of it is kept. */
 function stateOf(file: string, name: string): 'ok' | 'changed' | 'gone' {
-  let text: string;
-  try { text = fs.readFileSync(file, 'utf-8'); } catch { return 'gone'; }
+  const text = readPlain(file);
+  if (text === null) return 'gone';
   const found = assignment(text, name);
   return found.ok && LOCAL_TOKEN.test(found.line.value) ? 'ok' : 'changed';
 }
@@ -145,7 +184,7 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
     if (json) console.log(JSON.stringify({ ...result, status: result['status'] ?? 'error' }, null, 2));
     else {
       console.error(String(result['error'] ?? result['reason'] ?? result['status']));
-      if (result['fix']) console.error(`Fix: ${result['fix']}`);
+      if (result['fix']) console.error(`Fix: ${command(String(result['fix']))}`);
     }
     process.exit(code);
   };
@@ -165,11 +204,12 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
     if (json) console.log(JSON.stringify(r, null, 2));
     else {
       for (const one of r.results ?? []) {
-        if (one.status === 'failed') { console.error(`  ✗ ${one.name}: ${one.error}`); if (one.fix) console.error(`    → ${one.fix}`); }
+        if (one.status === 'failed') { console.error(`  ✗ ${one.name}: ${one.error}`); if (one.fix) console.error(`    → ${command(one.fix)}`); }
         else console.log(`  ✓ ${words(one)}`);
+        if (one.still) console.log(`    • The key itself is still written in ${short(one.file)}, line ${one.still.join(', ')}`);
       }
       if (!r.results) (r.error || r.status === 'declined' || r.status === 'pending' ? console.error : console.log)(r.error ?? (r.reason ? `${r.status}: ${r.reason}` : words(r)));
-      if (r.fix) console.error(`Fix: ${r.fix}`);
+      if (r.fix) console.error(`Fix: ${command(r.fix)}`);
     }
     process.exit(({ declined: 2, pending: 3, failed: 1, partly: 1 } as Record<string, number>)[r.status] ?? (r.error ? 1 : 0));
   };
@@ -220,36 +260,64 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
   program
     .command('scan')
     .description('Find API keys in plain text on this machine. Reads only, needs no daemon, sends nothing anywhere, prints no key')
-    .argument('[folders...]', 'Look only in these folders (default: your home folder, shell files and agent settings)')
+    .argument('[folders...]', 'Look only in these folders or .env files (default: your home folder, shell files and agent settings)')
     .option('--chats', 'Also look in Claude Code and Codex chats for keys you typed there')
     .option('--json', 'Print one JSON object and nothing else')
     .action((folders: string[], opts: { chats?: boolean; json?: boolean }) => {
-      for (const f of folders) if (!fs.existsSync(f)) fail(Boolean(opts.json), { error: `There is no folder ${f}` });
-      const roots = folders.map((f) => fs.realpathSync(f));
-      const result = scanForKeys({ chats: Boolean(opts.chats), ...(roots.length ? { roots } : {}) });
-      if (opts.json) console.log(JSON.stringify({ ...result, keys: result.keys.map((k) => (k.action === 'code' ? { ...k, request: handOver(k) } : k)) }, null, 2));
+      const roots: string[] = [];
+      const envs: string[] = [];
+      for (const f of folders) {
+        if (!fs.existsSync(f)) fail(Boolean(opts.json), { error: `There is no file or folder ${f}` });
+        const real = fs.realpathSync.native(f);
+        if (isFolder(real)) roots.push(real);
+        else if (isEnvFile(path.basename(real)) || path.basename(real) === '.envrc') envs.push(real);
+        else fail(Boolean(opts.json), { error: `${short(real)} is not a .env file`, fix: 'Name a folder or a .env file' });
+      }
+      const result = scanForKeys({ chats: Boolean(opts.chats), ...(roots.length ? { roots } : {}), ...(envs.length ? { envs } : {}) });
+      if (opts.json) console.log(JSON.stringify({ ...result, keys: result.keys.map((k) => ({ ...k, ...(k.target ? { change: change(k.target.name, k.tail, k.target.service, originOf()) } : {}), ...(k.action === 'code' ? { request: handOver(k) } : {}) })) }, null, 2));
       else for (const line of renderScan(result, Boolean(opts.chats))) console.log(line);
     });
 
   program
     .command('move')
     .description('Move keys from a .env file, Hermes or OpenClaw into your vault. What uses them keeps working. A person approves it in a dialog')
-    .argument('[what...]', 'A .env file for every key that can be moved, or <file>:<NAME> for one (default: .env here); or hermes, or openclaw')
+    .argument('[what...]', 'A .env file or a folder for every key that can be moved there, or <file>:<NAME> for one (default: .env here); or hermes, or openclaw')
     .option('--profile <name>', 'With hermes or openclaw: the profile whose keys to move')
+    .option('--preview', 'Show the lines before and after, and change nothing')
     .option('--timeout <seconds>', `How long the dialog waits for an answer (${PROMPT_TIMEOUT_MIN_SECONDS}-${PROMPT_TIMEOUT_MAX_SECONDS})`, String(PROMPT_TIMEOUT_SECONDS))
     .option('--json', 'Print one JSON object and nothing else')
     .addHelpText('after', CODES)
-    .action(async (what: string[], opts: { json?: boolean; timeout: string; profile?: string }) => {
+    .action(async (what: string[], opts: { json?: boolean; timeout: string; profile?: string; preview?: boolean }) => {
       const json = Boolean(opts.json);
       const waits = seconds(opts.timeout, json);
+      if (what.length === 1 && isHostName(what[0]) && opts.preview) fail(json, { error: '--preview shows changes to .env files; the settings of Hermes and OpenClaw are changed by their own programs' });
       if (what.length === 1 && isHostName(what[0])) return moveHost(what[0], opts.profile, waits, json);
       if (opts.profile !== undefined) fail(json, { error: '--profile goes with hermes or openclaw: aquaman move hermes --profile <name>' });
       const { items, problems } = moveItems(what, process.cwd());
       if (items.length === 0) fail(json, { error: problems.join('\n') });
+      if (opts.preview) {
+        const changes = preview(items);
+        if (json) console.log(JSON.stringify({ status: 'preview', results: changes, ...(problems.length ? { problems } : {}) }, null, 2));
+        else {
+          for (const c of changes) {
+            console.log(`\n${short(String(c['file']))}`);
+            for (const l of c['before'] as string[]) console.log(`  - ${l}`);
+            for (const l of c['after'] as string[]) console.log(`  + ${l}`);
+          }
+          for (const p of problems) console.error(p);
+          for (const i of items) if (!changes.some((c) => c['file'] === i.file && c['name'] === i.name)) console.error(`${i.name} in ${short(i.file)} cannot be moved. To see why: aquaman scan ${shellWord(short(i.file))}`);
+          if (changes.length) console.log('\nEvery other line stays as it is. Nothing was changed yet.');
+        }
+        process.exit(changes.length ? 0 : 1);
+      }
       if (items.length > KEYS_PER_DIALOG) fail(json, { error: `${items.length} keys at once are more than one question can show`, fix: `Name at most ${KEYS_PER_DIALOG}: aquaman move <file>:<NAME> ...` });
-      if (!json) for (const p of problems) console.error(p);
       if (!json) console.log('A window is asking you to confirm.');
-      outcome(await post({ action: 'move', items }, json, waits), json, (one) => `${one.name} is in your vault. ${short(one.file)} holds a local token now`);
+      const answer = await post({ action: 'move', items }, json, waits);
+      if (problems.length && answer.results) {
+        answer.results.push(...problems.map((error) => ({ status: 'failed', name: 'Not moved', error })));
+        if (answer.status === 'moved') answer.status = 'partly';
+      }
+      outcome(answer, json, (one) => `${one.name} is in your vault. ${short(one.file)} holds a local token now`);
     });
 
   const keys = program
@@ -267,7 +335,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
       const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
       const list = ((answer?.keys ?? []) as any[]).map((k) => {
         const mine = uses.filter((u) => u.caller === `project:${k.project}` && u.service === k.service);
-        return { ...k, state: stateOf(k.file, k.name), ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length };
+        return { ...k, state: k.ended ? 'ended' : stateOf(k.file, k.name), ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length };
       });
       // Agent hosts share one local token, so a use is known by its service and not by the host.
       const agents = agentKeys().map((a) => {
@@ -282,13 +350,16 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         console.log(JSON.stringify({ v: 1, version: helpers.version, daemon, backend: loadConfig().credentials.backend, ...(problem ?? {}), origin: answer?.origin ?? null, dialogs: answer?.dialogs ?? false, keys: list, agents, recent: uses.slice(0, 20) }, null, 2));
         process.exit(0);
       }
-      if (problem) { console.error(problem.error); if (problem.fix) console.error(`Fix: ${problem.fix}`); if (list.length === 0) process.exit(1); }
+      if (problem) { console.error(problem.error); if (problem.fix) console.error(`Fix: ${command(problem.fix)}`); if (list.length === 0) process.exit(4); }
       if (list.length + agents.length === 0) console.log('No keys were moved yet. To find some: aquaman scan');
       for (const k of list) {
-        console.log(`${k.id}  ${k.name.padEnd(24)} ${k.project}  ${k.last_used ? `last used ${k.last_used.slice(0, 16).replace('T', ' ')}` : 'no use recorded'}`);
-        if (k.state !== 'ok') console.log(`          ${k.state === 'gone' ? `The file is gone: ${short(k.file)}` : `The file was changed: ${short(k.file)}`}. To end its token: aquaman keys revoke ${k.id}`);
+        console.log(`${k.id}  ${k.name.padEnd(24)} ${k.project}  ${k.last_used ? `last used ${localTime(k.last_used)}` : 'no use recorded'}`);
+        const file = short(k.file);
+        if (k.state === 'ended') console.log(`          Its access was ended. To put the key back into ${file}: aquaman keys restore ${k.id}. To take it off this list: aquaman keys revoke ${k.id}`);
+        else if (k.state === 'gone') console.log(`          ${file} is not there. If you moved the folder, it goes on working from its new place. If you deleted it: aquaman keys revoke ${k.id}`);
+        else if (k.state === 'changed') console.log(`          ${file} was changed and holds no local token there now. To end its token: aquaman keys revoke ${k.id}`);
       }
-      for (const a of agents) console.log(`${'agent'.padEnd(8)}  ${a.name.padEnd(24)} ${a.host}${a.profile ? ` (${a.profile})` : ''}  ${a.last_used ? `last used ${a.last_used.slice(0, 16).replace('T', ' ')}` : 'no use recorded'}`);
+      for (const a of agents) console.log(`${'agent'.padEnd(8)}  ${a.name.padEnd(24)} ${a.host}${a.profile ? ` (${a.profile})` : ''}  ${a.last_used ? `last used ${localTime(a.last_used)}` : 'no use recorded'}`);
       process.exit(0);
     });
 
@@ -319,10 +390,10 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
 
   keys
     .command('revoke <id>')
-    .description('End a project\'s local token at once. The key stays in your vault')
+    .description('End a project\'s local token at once; the key stays in your vault. For one that was ended: take it off the list')
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (id: string, opts: { json?: boolean }) => {
       const json = wantsJson(opts);
-      outcome(await post({ action: 'revoke', id }, json), json, (r) => `${r.project} can no longer use ${r.service} through aquaman`);
+      outcome(await post({ action: 'revoke', id }, json), json, (r) => (r.status === 'removed' ? `${r.project} is off the list. The key is still in your vault` : `${r.project} can no longer use ${r.service} through aquaman. To put the key back into its file: aquaman keys restore ${id}`));
     });
 }

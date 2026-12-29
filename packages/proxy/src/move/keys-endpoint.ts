@@ -7,7 +7,7 @@
  *   { action: "take", host, profile, file }         an agent host's keys → vault, after a yes; its settings are not changed
  *   { action: "restore", ids: [id] }           vault → .env, after a yes in the daemon's dialog
  *   { action: "replace", id }                  a new key, typed into the daemon's dialog
- *   { action: "revoke", id }                   ends one token at once; nobody is asked, nothing is handed out
+ *   { action: "revoke", id }                   ends one token at once, and forgets one that was ended; nobody is asked, nothing is handed out
  *
  * No answer holds a key or a token. A program that sends one of these gets a
  * dialog in front of the person, never a change without one; the dialogs
@@ -19,8 +19,10 @@ import { clampPromptTimeout, type CredentialPrompter, type ProjectKeyItem, type 
 import type { PromptLimiter } from '../service-consent.js';
 import type { ProjectToken, ProjectTokens } from '../core/credentials/project-tokens.js';
 import type { CredentialStore } from '../core/credentials/store.js';
+import { OneAtATime } from '../core/credentials/one-at-a-time.js';
 import { hostKeys, isHostName, takeHostKey } from './hosts.js';
-import { KeyError, checkRestore, isVaultState, moveKey, planMove, restoreKey, type MovePlan } from './keys.js';
+import { dirname } from 'node:path';
+import { KeyError, checkRestore, isVaultState, linesWith, moveKey, planTogether, restoreKey, type MovePlan } from './keys.js';
 
 /** As many keys as one dialog can show in full. */
 export const KEYS_PER_DIALOG = 10;
@@ -43,7 +45,7 @@ export interface KeysContext {
   lockedBody(err: unknown): Record<string, unknown>;
 }
 
-const shown = (t: ProjectToken): Record<string, unknown> => ({ id: t.id, project: t.project, service: t.service, key: t.key, file: t.file, name: t.name, address: t.address, made: t.made });
+const shown = (t: ProjectToken): Record<string, unknown> => ({ id: t.id, project: t.project, service: t.service, key: t.key, file: t.file, name: t.name, address: t.address, made: t.made, ...(t.ended ? { ended: true } : {}) });
 
 export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx: KeysContext): Promise<void> {
   const reply = (status: number, body: Record<string, unknown>): void => {
@@ -112,7 +114,7 @@ async function ask(ctx: KeysContext, request: Omit<ProjectKeyRequest, 'timeoutSe
   const about = `project-key:${request.action}:${request.items.map((i) => `${i.file}\n${i.name}`).sort().join('\n')}`;
   const declinedAt = limiter.declinedAt.get(about);
   if (declinedAt !== undefined && now - declinedAt < limiter.cooldownMs) {
-    return no({ status: 'declined', reason: 'You said no to this a few minutes ago', again_in_seconds: Math.ceil((limiter.cooldownMs - (now - declinedAt)) / 1000) });
+    return no({ status: 'declined', reason: `You said no to this a few minutes ago. It can be asked again in ${minutes(limiter.cooldownMs - (now - declinedAt))}`, again_in_seconds: Math.ceil((limiter.cooldownMs - (now - declinedAt)) / 1000) });
   }
   limiter.setTimes(limiter.times().filter((t) => now - t < limiter.windowMs));
   if (limiter.isOpen()) return no({ status: 'pending', reason: 'Another question is waiting for an answer', code: 'dialog_open' });
@@ -155,6 +157,12 @@ function together(results: Array<Record<string, unknown>>, done: string): Reply 
   return [200, { status: good === results.length ? done : good > 0 ? 'partly' : 'failed', results }];
 }
 
+const minutes = (ms: number): string => { const n = Math.ceil(ms / 60_000); return `${n} minute${n === 1 ? '' : 's'}`; };
+const TOO_MANY = { error: `Together with the keys beside them that is more than ${KEYS_PER_DIALOG}, the most one question can show`, code: 'items_too_many', fix: 'Name fewer keys at once' };
+
+/** Carries out what was approved, one approval after the other: two that ran together could each take the same free place in the vault. */
+const changes = new OneAtATime();
+
 async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: ProjectTokens): Promise<Reply> {
   const items = body['items'];
   const valid = Array.isArray(items) && items.length > 0 && items.length <= KEYS_PER_DIALOG
@@ -166,27 +174,37 @@ async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: Pro
   const results: Array<Record<string, unknown>> = [];
   for (const { file, name } of items as Array<{ file: string; name: string }>) {
     if (plans.some((p) => p.file === file && p.name === name)) continue;
-    try { plans.push(await planMove(file, name, origin)); } catch (err) { results.push({ file, name, status: 'failed', ...failure(err) }); }
+    try {
+      for (const p of await planTogether(file, name, origin)) if (!plans.some((q) => q.file === p.file && q.name === p.name)) plans.push(p);
+    } catch (err) { results.push({ file, name, status: 'failed', ...failure(err) }); }
   }
   if (plans.length === 0) return together(results, 'moved');
+  if (plans.length > KEYS_PER_DIALOG) return [409, { status: 'failed', ...TOO_MANY }];
   const asked: ProjectKeyItem[] = plans.map(({ name, file, project, service }) => ({ name, file, project, service }));
   const answer = await ask(ctx, { action: 'move', items: asked }, body['timeout_seconds']);
   if (!answer.yes) {
     for (const p of asked) await ctx.audit(p.service, `move ${p.project}`, `${answer.reply[1]['status'] ?? 'refused'}: move ${p.name}`);
     return answer.reply;
   }
-  for (const plan of plans) {
-    const { file, name } = plan;
-    if (!(await ctx.audit(plan.service, `move ${plan.project}`))) { results.push({ file, name, status: 'failed', ...NOT_RECORDED[1] }); continue; }
-    try {
-      const made = await moveKey({ store: ctx.store, tokens, credentialKey: ctx.credentialKey }, plan, origin);
-      results.push({ file, name, status: 'moved', id: made.id, project: made.project, service: made.service });
-    } catch (err) {
-      const why = failure(err);
-      await ctx.audit(plan.service, `move ${plan.project}`, `failed: ${why.code}`);
-      results.push({ file, name, ...why, status: 'failed' });
+  await changes.run(async () => {
+    for (const plan of plans) {
+      const { file, name } = plan;
+      if (!(await ctx.audit(plan.service, `move ${plan.project}`))) { results.push({ file, name, status: 'failed', ...NOT_RECORDED[1] }); continue; }
+      try {
+        const made = await moveKey({ store: ctx.store, tokens, credentialKey: ctx.credentialKey }, plan, origin);
+        results.push({ file, name, status: 'moved', id: made.id, project: made.project, service: made.service });
+      } catch (err) {
+        const why = failure(err);
+        await ctx.audit(plan.service, `move ${plan.project}`, `failed: ${why.code}`);
+        results.push({ file, name, ...why, status: 'failed' });
+      }
     }
-  }
+    for (const plan of plans) {
+      const mine = results.find((r) => r['file'] === plan.file && r['name'] === plan.name && r['status'] === 'moved');
+      const still = mine ? await linesWith(plan.file, plan.value).catch(() => []) : [];
+      if (still.length) mine!['still'] = still;
+    }
+  });
   return together(results, 'moved');
 }
 
@@ -201,23 +219,25 @@ async function take(body: Record<string, unknown>, ctx: KeysContext): Promise<Re
     for (const k of found) await ctx.audit(k.service, `move ${host}`, `${answer.reply[1]['status'] ?? 'refused'}: move ${k.name}`);
     return answer.reply;
   }
-  // The yes was for the keys that were there then.
-  const now = await read();
   const results: Array<Record<string, unknown>> = [];
-  for (const k of found) {
-    const about = { name: k.name, file: k.file, service: k.service };
-    if (now.find((n) => n.name === k.name)?.value !== k.value) { results.push({ ...about, status: 'failed', code: 'file_changed', error: 'The setting was changed while the question was open', fix: 'Try again' }); continue; }
-    if (!(await ctx.audit(k.service, `move ${host}`))) { results.push({ ...about, ...NOT_RECORDED[1] }); continue; }
-    try {
-      await takeHostKey(ctx.store, ctx.credentialKey(k.service), k);
-      ctx.serve(k.service);
-      results.push({ ...about, status: 'stored' });
-    } catch (err) {
-      const why = failure(err);
-      await ctx.audit(k.service, `move ${host}`, `failed: ${why.code}`);
-      results.push({ ...about, ...why, status: 'failed' });
+  await changes.run(async () => {
+    // The yes was for the keys that were there then.
+    const now = await read();
+    for (const k of found) {
+      const about = { name: k.name, file: k.file, service: k.service };
+      if (now.find((n) => n.name === k.name)?.value !== k.value) { results.push({ ...about, status: 'failed', code: 'file_changed', error: 'The setting was changed while the question was open', fix: 'Try again' }); continue; }
+      if (!(await ctx.audit(k.service, `move ${host}`))) { results.push({ ...about, ...NOT_RECORDED[1] }); continue; }
+      try {
+        await takeHostKey(ctx.store, ctx.credentialKey(k.service), k);
+        ctx.serve(k.service);
+        results.push({ ...about, status: 'stored' });
+      } catch (err) {
+        const why = failure(err);
+        await ctx.audit(k.service, `move ${host}`, `failed: ${why.code}`);
+        results.push({ ...about, ...why, status: 'failed' });
+      }
     }
-  }
+  });
   return together(results, 'stored');
 }
 
@@ -241,22 +261,30 @@ async function restore(body: Record<string, unknown>, ctx: KeysContext, tokens: 
     try { await checkRestore(t); ready.push(t); } catch (err) { failed(t, err); }
   }
   if (ready.length === 0) return together(results, 'restored');
+  // Keys of one folder that share an address go back together: once the address is gone, a token left behind reaches nothing.
+  for (const t of await tokens.list()) {
+    if (t.ended || ready.includes(t) || !ready.some((r) => r.address === t.address && dirname(r.file) === dirname(t.file))) continue;
+    try { await checkRestore(t); ready.push(t); } catch { /* its file holds something else, which stays as it is */ }
+  }
+  if (ready.length > KEYS_PER_DIALOG) return [409, { status: 'failed', ...TOO_MANY }];
   const answer = await ask(ctx, { action: 'restore', items: ready.map(item) }, body['timeout_seconds']);
   if (!answer.yes) {
     for (const t of ready) await ctx.audit(t.service, `restore ${t.project}`, `${answer.reply[1]['status'] ?? 'refused'}: restore ${t.name}`);
     return answer.reply;
   }
-  for (const t of ready) {
-    // The entry comes first: a key is about to be written where it can be read.
-    if (!(await ctx.audit(t.service, `restore ${t.project}`))) { results.push({ id: t.id, file: t.file, name: t.name, ...NOT_RECORDED[1] }); continue; }
-    try {
-      await restoreKey({ store: ctx.store, tokens, credentialKey: ctx.credentialKey }, t);
-      results.push({ id: t.id, file: t.file, name: t.name, status: 'restored' });
-    } catch (err) {
-      await ctx.audit(t.service, `restore ${t.project}`, `failed: ${failure(err).code}`);
-      failed(t, err);
+  await changes.run(async () => {
+    for (const t of ready) {
+      // The entry comes first: a key is about to be written where it can be read.
+      if (!(await ctx.audit(t.service, `restore ${t.project}`))) { results.push({ id: t.id, file: t.file, name: t.name, ...NOT_RECORDED[1] }); continue; }
+      try {
+        await restoreKey({ store: ctx.store, tokens, credentialKey: ctx.credentialKey }, t);
+        results.push({ id: t.id, file: t.file, name: t.name, status: 'restored' });
+      } catch (err) {
+        await ctx.audit(t.service, `restore ${t.project}`, `failed: ${failure(err).code}`);
+        failed(t, err);
+      }
     }
-  }
+  });
   return together(results, 'restored');
 }
 
@@ -266,7 +294,7 @@ async function replace(body: Record<string, unknown>, ctx: KeysContext, tokens: 
   const one = wanted[0]!;
   // Everything that gets this stored key gets the new one, so all of it is named.
   const sharing = (await tokens.list()).filter((t) => t.service === one.service && t.key === one.key);
-  const answer = await ask(ctx, { action: 'replace', items: sharing.slice(0, KEYS_PER_DIALOG).map(item) }, body['timeout_seconds']);
+  const answer = await ask(ctx, { action: 'replace', items: [one, ...sharing.filter((t) => t.id !== one.id)].map(item) }, body['timeout_seconds']);
   if (!answer.yes) {
     await ctx.audit(one.service, `replace ${one.key}`, `${answer.reply[1]['status'] ?? 'refused'}: replace ${one.key}`);
     return answer.reply;
@@ -276,7 +304,7 @@ async function replace(body: Record<string, unknown>, ctx: KeysContext, tokens: 
   if (!/^[\x21-\x7e]{8,8192}$/.test(value)) return [200, { status: 'failed', error: 'What was typed is not a key: it is too short or holds white space', code: 'value_invalid' }];
   if (value.startsWith('aqm_')) return [200, { status: 'failed', error: 'That is a local token of aquaman, not a key', code: 'value_invalid' }];
   if (!(await ctx.audit(one.service, `replace ${one.key}`))) return NOT_RECORDED;
-  await ctx.store.set(one.service, one.key, value);
+  await changes.run(() => ctx.store.set(one.service, one.key, value));
   return [200, { status: 'replaced', service: one.service, projects: [...new Set(sharing.map((t) => t.project))] }];
 }
 
@@ -286,6 +314,7 @@ async function revoke(body: Record<string, unknown>, ctx: KeysContext, tokens: P
   const one = wanted[0]!;
   // Recorded, but not waited for: ending a token hands nothing out and has to work when the log does not.
   void ctx.audit(one.service, `revoke ${one.project}`);
-  await tokens.remove(one.id);
-  return [200, { status: 'revoked', id: one.id, project: one.project, service: one.service }];
+  // The record of an ended token says where its key goes back to. Ending it once more takes it off the list.
+  await (one.ended ? tokens.remove(one.id) : tokens.end(one.id));
+  return [200, { status: one.ended ? 'removed' : 'revoked', id: one.id, project: one.project, service: one.service }];
 }

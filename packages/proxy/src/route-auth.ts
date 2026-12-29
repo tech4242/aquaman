@@ -123,16 +123,17 @@ const DECODE_ROUNDS = 6;
  * the search is for a token that got somewhere it should not, and what it
  * finds is not forwarded.
  */
-export function textCarries(text: string, tokens: readonly string[]): boolean {
+export function textCarries(text: string, tokens: readonly string[], shape?: RegExp): boolean {
+  const holds = (t: string): boolean => tokens.some((token) => t.includes(token)) || (shape?.test(t) ?? false);
   let form = text;
   for (let round = 0; round <= DECODE_ROUNDS; round++) {
-    if (tokens.some((t) => form.includes(t))) return true;
+    if (holds(form)) return true;
     // A run of base64 characters long enough to hold a token. Where the token starts inside the encoded bytes is not known, so each of the four offsets is decoded.
     for (const match of form.matchAll(/[A-Za-z0-9+/_-]{16,}/g)) {
       const run = match[0].replace(/-/g, '+').replace(/_/g, '/');
       for (let skip = 0; skip < 4; skip++) {
         const decoded = Buffer.from(run.slice(skip), 'base64').toString('latin1');
-        if (tokens.some((t) => decoded.includes(t))) return true;
+        if (holds(decoded)) return true;
       }
     }
     const next = percentDecodedOnce(form);
