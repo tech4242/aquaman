@@ -350,7 +350,7 @@ describe('agent-run setup commands', () => {
     fs.writeFileSync(path.join(config, 'config.yaml'), 'credentials:\n  backend: 1password\n');
     const withoutOp = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OP_')));
     const r = spawnSync(TSX, [PROXY_CLI, 'start', '--json'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...withoutOp, HOME: home, AQUAMAN_CONFIG_DIR: config, NO_COLOR: '1' } });
-    expect([r.status, JSON.parse(r.stdout)]).toMatchObject([1, { ok: false, daemon: { running: false }, loopback: { enabled: true, changed: true } }]);
+    expect([r.status, JSON.parse(r.stdout)]).toMatchObject([1, { ok: false, fix: 'aquaman daemon', daemon: { running: false }, loopback: { enabled: true, changed: true } }]);
     expect(fs.readFileSync(path.join(config, 'config.yaml'), 'utf-8')).toMatch(/loopback:\n  enabled: true/);
     expect(fs.existsSync(path.join(config, 'proxy.sock'))).toBe(false);
   }, 60_000);

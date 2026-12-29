@@ -2258,6 +2258,11 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
     result.daemon = { running, started: false, socket: socketPath };
     result.error = '1Password asks for Touch ID per terminal, and a daemon started by this command has no terminal, so it would ask on every read';
     result.fix = `A person runs ${restartFor !== null ? '\`aquaman stop\`, then ' : ''}\`aquaman daemon\` in a terminal of their own and approves 1Password once there, then this command is run again. For a daemon with no terminal, use a 1Password service account (OP_SERVICE_ACCOUNT_TOKEN)`;
+    if (replaceOthers) {
+      // `aquaman start` is a person's command and the Mac app's button: the fix is what they paste.
+      result.error = 'With 1Password, aquaman has to run in a terminal window that stays open. Started from here, 1Password would ask for Touch ID on every read. Paste this into Terminal and approve 1Password there';
+      result.fix = restartFor !== null ? 'aquaman stop; aquaman daemon' : 'aquaman daemon';
+    }
     result.human_steps.push('run `aquaman daemon` in a terminal of your own and approve the 1Password prompt there (an agent cannot do this step)');
     if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
     finish(1);
