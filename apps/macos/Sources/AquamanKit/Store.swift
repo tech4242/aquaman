@@ -116,7 +116,7 @@ public struct Notice: Equatable {
   func setAccess(_ agent: Agent, _ on: Bool) async {
     await working(on ? "Answer the question that just appeared…" : "Ending \(agent.title)'s access…") {
       let r = try await tool.ask(Outcome.self, ["agents", on ? "on" : "off", agent.name] + (on ? ["--timeout", Self.waits] : []) + ["--json"])
-      notice = Self.refusal(r) ?? Notice(.done, (on ? "\(agent.title) can use your keys again." : "\(agent.title) can no longer use any of your keys. They are still in your vault.") + (r.note.map { " \($0)." } ?? ""))
+      notice = Self.refusal(r) ?? Notice(.done, (on ? "\(agent.title) can use your keys again. It may take a minute until it tries." : "\(agent.title) can no longer use any of your keys. They are still in your vault.") + (r.note.map { " \($0)." } ?? ""))
     }
     await readAgents()
     if on { attention() }
@@ -310,7 +310,8 @@ public struct Notice: Equatable {
 }
 
 /** Only what starts one of the programs aquaman works with is offered for copying. */
-func isCommandLine(_ text: String) -> Bool { ["aquaman ", "brew ", "openclaw ", "hermes "].contains { text.hasPrefix($0) } && !text.contains(where: { ";|&`$<>\n".contains($0) }) }
+func isCommandLine(_ text: String) -> Bool { ["aquaman ", "brew ", "openclaw ", "hermes "].contains { text.hasPrefix($0) } && text.unicodeScalars.allSatisfy(plain.contains) }
+private let plain = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:@=~+".unicodeScalars)
 
 /** An agent host as it is written: "openclaw" is OpenClaw. */
 func hostTitle(_ host: String) -> String { ["openclaw": "OpenClaw", "hermes": "Hermes"][host] ?? host }

@@ -133,6 +133,8 @@ public struct Activity: Codable, Hashable, Identifiable {
   public var status: Int?
   public var result: String
   public var error: String?
+  /** The host the request went to; nil when nothing was sent. */
+  public var to: String?
 }
 public struct ActivityReply: Codable { public var v: Int; public var entries: [Activity] }
 

@@ -18,6 +18,9 @@ aquaman now deals with the keys you already have. It finds the ones that lie in 
 - **`aquaman move .env` moves them into your vault.** The file gets a local token and aquaman's address in their place, so the app needs no change. You approve it in a window that names every key and project. `--preview` shows the lines before and after, and changes nothing.
 - **`aquaman move hermes` and `aquaman move openclaw`** do the same for an agent's keys, through the agent's own program.
 - **`aquaman keys`** lists what was moved and when it was used, and replaces, restores or ends one.
+- **A Mac app.** One window over all of this: what needs you, your keys with the lines before and after, every request, and a page per agent. The menu bar shows the state and what needs you.
+- **Each agent has a local token of its own, and can be cut off.** `aquaman agents off openclaw` (or `hermes`) takes effect at once, also for requests under way; turning it on again asks you. The log now says which of the two sent a request. Run `aquaman openclaw setup` and `aquaman hermes setup` once to give each its own.
+- **[What leaves your machine](move-keys.md#what-leaves-your-machine)** is written down, with a way to check it, and a test keeps it that way.
 - **`aquaman start`** starts aquaman in the background with everything the above needs.
 - **The Claude Code hook no longer approves commands.** Until now it answered the permission prompt for every command it wrapped. Claude Code now asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). Codex is unchanged.
 - **One proxy per machine.** An OpenClaw gateway joins the daemon when one is running, and a daemon that starts takes over from a gateway's proxy. The two no longer take the socket from each other.
@@ -26,6 +29,8 @@ aquaman now deals with the keys you already have. It finds the ones that lie in 
 - **`aquaman openclaw configure` is gone, and `aquaman openclaw start` sets no variables for OpenClaw.** They pointed clients at `http://aquaman.local/`, which current OpenClaw does not use for models, and which would have broken Discord there. `aquaman openclaw setup` does the routing. `doctor` tells you when such a line is still in your shell.
 - `aquaman openclaw doctor` fails when no provider is routed through the proxy. Until now it suggested setup and passed.
 - **Hermes that does not know its own version** (`vunknown`, which Hermes 1.1 prints when git is missing) is asked what it can do. Until now `aquaman hermes setup` refused it as too old.
+- **An answer that breaks off at the upstream breaks off for the client too.** Until now the client waited for the rest until it gave up. Headers about the connection itself (`Connection`, `Upgrade`) are no longer passed on in either direction.
+- `config.yaml` is replaced in one step, so a running proxy never reads half of it.
 - Google's Gemini API is a builtin service (`gemini`), 28 in all.
 - `aquaman start` and `init --agent --loopback` with 1Password's desktop app write the local address into the config before they ask you to start the daemon in a terminal, so that the daemon you start has it.
 

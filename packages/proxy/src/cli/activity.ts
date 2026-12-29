@@ -3,6 +3,7 @@
 import { unansweredIntents } from '../audit-record.js';
 import { AGENT_TITLE, isAgentHost } from '../core/credentials/agent-access.js';
 import type { CredentialAccess } from '../core/types.js';
+import { createServiceRegistry, ServiceRegistry } from '../service-registry.js';
 
 export interface LogEntry { id: string; timestamp: Date | string; type: string; data: unknown }
 
@@ -51,4 +52,11 @@ export function usage(activity: Activity[], used: (a: Activity) => boolean): { l
   const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
   const mine = activity.filter((a) => a.kind === 'request' && a.result !== 'blocked' && used(a));
   return { ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((a) => new Date(a.at) >= midnight).length };
+}
+
+const registry = createServiceRegistry({ configPath: '/nonexistent/services.yaml' });
+/** The host a request went to. Only of a builtin service, whose address cannot have been another one then; nothing for a request that was not sent. */
+export function sentTo(a: Activity): { to?: string } {
+  if (a.kind !== 'request' || a.result === 'blocked' || !ServiceRegistry.isBuiltinService(a.service)) return {};
+  return { to: new URL(registry.get(a.service)!.upstream).hostname };
 }

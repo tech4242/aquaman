@@ -158,6 +158,27 @@ extension Store {
     return "\(held), \(scan.keys.isEmpty ? "none" : "\(scan.keys.count)") in plain text"
   }
 
+  struct Sent { var to: String; var count: Int }
+  /** Where requests went, as the activity log has it, the most used first. */
+  var sent: [Sent] {
+    var out: [Sent] = []
+    for a in activity ?? [] {
+      guard let to = a.to ?? (a.kind == "request" && a.result != "blocked" ? serviceName(a.service) : nil) else { continue }
+      if let i = out.firstIndex(where: { $0.to == to }) { out[i].count += 1 } else { out.append(Sent(to: to, count: 1)) }
+    }
+    return out.sorted { $0.count > $1.count }
+  }
+  /** Where keys are kept. A vault with an account keeps its own copy elsewhere, and that is said. */
+  var vaultPlace: String {
+    switch vault?.backend {
+    case "keychain": "the Keychain on this Mac"
+    case "keepassxc", "encrypted-file": "your own encrypted file"
+    case "vault": "your HashiCorp Vault server"
+    case .some: "\(vaultName ?? "your vault"), which syncs through your account there"
+    case nil: "your vault"
+    }
+  }
+
   struct Good: Identifiable { var id: String { title }; var title: String; var detail: String }
   /** What was looked at and is fine; what is not is among the things that need the person. */
   var working: [Good] {

@@ -79,7 +79,7 @@ import { registerKeyCommands } from './keys.js';
 import { stablePath } from '../stable-path.js';
 import { ProjectTokens } from '../core/credentials/project-tokens.js';
 import { AgentAccess } from '../core/credentials/agent-access.js';
-import { activityIn } from './activity.js';
+import { activityIn, sentTo } from './activity.js';
 import { registerAgentCommands } from './agents.js';
 import { printChecksAsJson } from './checks.js';
 import type { KeyCliHelpers } from './keys.js';
@@ -3685,7 +3685,7 @@ audit
 
     const entries = await auditLogger.tail(parseInt(options.lines, 10));
     if (options.json) {
-      console.log(JSON.stringify({ v: 1, entries: activityIn(entries) }, null, 2));
+      console.log(JSON.stringify({ v: 1, entries: activityIn(entries).map((a) => ({ ...a, ...sentTo(a) })) }, null, 2));
       return;
     }
 

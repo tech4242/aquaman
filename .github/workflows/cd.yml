@@ -81,11 +81,15 @@ jobs:
           v=$(npm --version)
           echo "npm $v"
           printf '%s\n' 11.5.1 "$v" | sort -V -C || { echo "::error::npm $v < 11.5.1, no Trusted Publishing"; exit 1; }
-      - run: npm publish --workspace=aquaman-proxy --access public --provenance
-      - run: npm publish --workspace=aquaman-plugin --access public --provenance
+      # A run started again after it stopped halfway leaves out what is already there.
+      - run: '[ -n "$(npm view "aquaman-proxy@$V" version 2>/dev/null)" ] || npm publish --workspace=aquaman-proxy --access public --provenance'
+        env: { V: "${{ needs.validate-version.outputs.version }}" }
+      - run: '[ -n "$(npm view "aquaman-plugin@$V" version 2>/dev/null)" ] || npm publish --workspace=aquaman-plugin --access public --provenance'
+        env: { V: "${{ needs.validate-version.outputs.version }}" }
       # Its lockfile names aquaman-proxy as the registry has it, so it is made now.
       - run: node scripts/lock-coder.mjs
-      - run: npm publish --workspace=aquaman-coder --access public --provenance
+      - run: '[ -n "$(npm view "aquaman-coder@$V" version 2>/dev/null)" ] || npm publish --workspace=aquaman-coder --access public --provenance'
+        env: { V: "${{ needs.validate-version.outputs.version }}" }
 
   pypi-publish:
     name: Publish to PyPI (aquaman-hermes)

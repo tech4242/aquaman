@@ -72,6 +72,18 @@ Both take `--profile <name>`. aquaman reads the agent's settings once, after you
 - Hermes 0.21.4 or later is needed.
 - Moved OpenClaw settings were run on OpenClaw 2026.7.33, 2026.10.35, 2026.11.35, 2026.12.10 and 2026.12.23, with a model request and the Telegram calls going through aquaman. The Hermes move was run on Hermes 1.1.2: Hermes stored the settings, and a request sent with the address and token that Hermes then gives for the provider arrived with the key from the vault. The vendors were stand-ins in all of these runs.
 
+### Cut one off
+
+```bash
+aquaman agents                # the agents on this machine, and whether they can use your keys
+aquaman agents off openclaw   # at once, also for requests under way
+aquaman agents on openclaw    # asks you in a window
+```
+
+Each of the two has a local token of its own, so one can be cut off while the other goes on. The keys stay in your vault. An agent set up by an earlier version shares its token until you run its setup again (`aquaman openclaw setup`, `aquaman hermes setup`); while one agent is cut off, a shared token opens nothing. After you turn OpenClaw on again it can take a minute until it tries.
+
+Claude Code and Codex get a key per command and by reference: `aquaman broker revoke aquaman://github/token` ends that.
+
 ## Look after them
 
 ```bash
@@ -84,6 +96,22 @@ aquaman keys revoke <id>      # end a project's token at once; restore still put
 `replace`, `restore` and `move` ask you in a window. All of them take `--json`; exit codes are 0 done, 1 not possible, 2 you said no, 3 nobody answered, 4 aquaman is not running. `aquaman keys --json` ends with 0 and says it in `daemon`.
 
 A [request policy](app-through-proxy.md) for the service applies to moved keys as well, and every request is in `aquaman audit tail` under the project's name.
+
+## What leaves your machine
+
+aquaman runs on your machine: no account, no server of ours, no usage statistics, no update check. It listens on a socket file that only your user can open and, if turned on, on `127.0.0.1`. Connections to the outside are:
+
+- **Your apps' own requests**, sent on to the service each one is for, with that service's key. `aquaman audit tail` lists them, and the Mac app shows the hosts on its first page.
+- **Your vault, if it is a remote one.** HashiCorp Vault is asked over the network. 1Password, Bitwarden and Keeper are asked through their own command line tools, which sync with your account there. The Keychain, KeePassXC and the encrypted file need no connection.
+- **Installing and updating**, which `npm`, Homebrew or your agent host's plugin command does when you run it.
+
+You can check it. On a Mac, this looks for keys while macOS forbids the command every connection:
+
+```bash
+sandbox-exec -p '(version 1)(allow default)(deny network*)' aquaman scan
+```
+
+Moving a key was run the same way, with every connection beyond the machine itself forbidden. A test in the repository ([`local-only.test.ts`](https://github.com/tech4242/aquaman/blob/main/test/compliance/local-only.test.ts)) lists every file that can open a connection and fails when one is added.
 
 ## Good to know
 

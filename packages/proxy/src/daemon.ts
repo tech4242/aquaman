@@ -278,6 +278,9 @@ export interface CredentialProxyOptions {
   onVaultUnlocked?: () => void;
 }
 
+/** Headers about one connection and not about the request, in either direction. */
+const OWN_CONNECTION = ['connection', 'keep-alive', 'proxy-connection', 'upgrade'];
+
 const ACCESS_ENDED = { error: 'The person using this machine ended this agent\'s access to their keys. Only they can turn it on again', code: 'agent_access_ended' };
 
 const AUDIT_UNAVAILABLE_FIX = 'Check that the audit directory (~/.aquaman/audit by default) is writable and the disk is not full. Run: aquaman doctor';
@@ -795,6 +798,8 @@ export class CredentialProxy {
     // one of them cannot keep the proxy's connections, held bodies and vault
     // queue to itself. The operator's socket is not counted: it is the person,
     // and the commands that set things right arrive there.
+    // A client that left while the tokens were read has closed already, and would never give its place back.
+    if (res.destroyed || req.socket.destroyed) return;
     if (caller.kind !== 'operator' && caller.kind !== 'anonymous') {
       const name = callerLabel(caller);
       const max = this.options.loopback?.maxRequestsInFlight ?? IN_FLIGHT_MAX;
@@ -1451,7 +1456,8 @@ export class CredentialProxy {
 
     if (clientReq.headers) {
       for (const [key, value] of Object.entries(clientReq.headers)) {
-        if (key.toLowerCase() === 'host') continue;
+        // The connection to the upstream is the proxy's own, and it speaks nothing but HTTP on it.
+        if (key.toLowerCase() === 'host' || OWN_CONNECTION.includes(key.toLowerCase())) continue;
         // Strip existing auth header if we're injecting one
         if (serviceDef.authHeader && key.toLowerCase() === serviceDef.authHeader.toLowerCase()) continue;
         if (key.toLowerCase() === 'authorization') continue;
@@ -1487,6 +1493,7 @@ export class CredentialProxy {
       // The exchange sends the client secret to the token endpoint, so the
       // entry is written before it and not only before the request itself.
       if (!(await this.recordIntent(requestInfo, clientReq, clientRes))) return;
+      if (this.endedMeanwhile(requestInfo, clientReq, clientRes)) return;
       const accessToken = await this.oauthCache.getToken(
         requestInfo.service, serviceDef.oauthConfig, this.options.store
       );
@@ -1542,6 +1549,19 @@ export class CredentialProxy {
     return false;
   }
 
+  /** A person may have ended this agent's access while the vault was read. Asked right before anything secret leaves; true when the request was refused. */
+  private endedMeanwhile(requestInfo: RequestInfo, clientReq: IncomingMessage, clientRes: ServerResponse): boolean {
+    if (!this.isCutOff(this.callers.getStore())) return false;
+    clientReq.resume();
+    this.emitRequest({ ...requestInfo, statusCode: 403, error: 'not_sent: agent_access_ended' });
+    if (!clientRes.headersSent) {
+      clientRes.setHeader('Content-Type', 'application/json');
+      clientRes.statusCode = 403;
+      clientRes.end(JSON.stringify(ACCESS_ENDED));
+    }
+    return true;
+  }
+
   /**
    * Send one request upstream and hand the answer back once its audit entry
    * is written. The body is the client's stream, or `body` when the proxy has
@@ -1560,17 +1580,7 @@ export class CredentialProxy {
     // written only afterwards would be missing for exactly the requests a
     // crash or a full disk interrupted.
     if (requestInfo.phase !== 'outcome' && !(await this.recordIntent(requestInfo, clientReq, clientRes))) return;
-    // A person may have ended this agent's access while the vault was read.
-    if (this.isCutOff(this.callers.getStore())) {
-      clientReq.resume();
-      this.emitRequest({ ...requestInfo, statusCode: 403, error: 'not_sent: agent_access_ended' });
-      if (!clientRes.headersSent) {
-        clientRes.setHeader('Content-Type', 'application/json');
-        clientRes.statusCode = 403;
-        clientRes.end(JSON.stringify(ACCESS_ENDED));
-      }
-      return;
-    }
+    if (this.endedMeanwhile(requestInfo, clientReq, clientRes)) return;
     return new Promise((resolve) => {
       // One request has one outcome: a timeout also ends the request with an
       // error, and an error can follow an answer.
@@ -1604,18 +1614,28 @@ export class CredentialProxy {
           // Copy response headers (except those that shouldn't be forwarded)
           const responseHeaders = proxyRes.headers;
           for (const [key, value] of Object.entries(responseHeaders)) {
-            if (key.toLowerCase() === 'transfer-encoding') continue;
+            // These are about the connection to the upstream; the client's is another one.
+            if (['transfer-encoding', ...OWN_CONNECTION].includes(key.toLowerCase())) continue;
             if (value) {
               clientRes.setHeader(key, value);
             }
           }
 
           clientRes.statusCode = proxyRes.statusCode || 200;
+          // An answer that breaks off is broken off for the client too, or it would wait for the rest.
+          const over = (): void => { if (!proxyRes.complete) clientRes.destroy(); resolve(); };
+          if (proxyRes.destroyed) { over(); return; }
+          proxyRes.on('error', over);
+          proxyRes.on('close', over);
           proxyRes.pipe(clientRes);
-          proxyRes.on('end', resolve);
         });
       });
 
+      proxyReq.on('upgrade', (_res, socket) => {
+        socket.destroy();
+        if (failed(502, 'The upstream wanted to change the protocol') && !clientRes.headersSent) { clientRes.statusCode = 502; clientRes.end('Upstream error'); }
+        resolve();
+      });
       proxyReq.on('error', (error) => {
         if (!failed(502, error.message)) { resolve(); return; }
 

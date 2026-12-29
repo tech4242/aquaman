@@ -57,7 +57,7 @@ export interface VaultSessionContext {
 
 const NOT_A_SESSION_BACKEND = {
   error: 'The credential backend of this proxy is not opened by a session',
-  fix: 'aquaman unlock and aquaman lock are for the bitwarden backend. Run: aquaman status',
+  fix: 'Run: aquaman status',
   code: 'vault_session_unsupported',
 };
 

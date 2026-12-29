@@ -17,7 +17,7 @@ struct FoundDetail: View {
     Title(key.label, key.tail.map { "ends in \($0)" })
     switch key.action {
     case "move":
-      Text("Your vault gets the key. The file gets a local token in its place: a stand-in that works only on this Mac, and only while aquaman runs. The app needs no change.").fixedSize(horizontal: false, vertical: true)
+      Text("The key goes into \(store.vaultPlace). The file gets a local token in its place: a stand-in that works only on this Mac, and only while aquaman runs. The app needs no change.").fixedSize(horizontal: false, vertical: true)
       if let c = key.change { BeforeAfter(file: key.places.first?.file ?? "", change: c) }
       Main("Move to your vault", store) { await store.move([key]) }
     case "code":

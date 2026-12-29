@@ -14,7 +14,7 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "prepublishOnly": "npm run clean && npm run build",
+    "prepublishOnly": "node ../../scripts/lock-coder.mjs --check && npm run clean && npm run build",
     "clean": "rm -rf dist tsconfig.tsbuildinfo"
   },
   "keywords": [

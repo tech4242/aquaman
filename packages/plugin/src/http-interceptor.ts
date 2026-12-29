@@ -53,7 +53,7 @@ export class HttpInterceptor {
     const stripAuthHeaders = this.stripAuthHeaders.bind(this);
     const logFn = this.log;
 
-    (globalThis as any).fetch = (
+    (globalThis as any).fetch = async (
       input: RequestInfo | URL,
       init?: RequestInit
     ): Promise<Response> => {

@@ -25,6 +25,7 @@ export class AgentAccess {
   private readonly changes = new OneAtATime();
   private off: Set<AgentHost> | null = null;
   private reading: Promise<void> | null = null;
+  private forgotten = 0;
   private failed: { err: unknown; at: number } | null = null;
   /** Cut off in this process, whatever the vault says: a write that failed does not give access back. */
   private readonly here = new Set<AgentHost>();
@@ -53,7 +54,10 @@ export class AgentAccess {
     if (this.failed !== null && Date.now() - this.failed.at < FAILED_MS) throw this.failed.err;
     this.reading ??= this.changes.run(async () => {
       try {
-        this.off ??= await this.read();
+        // What was read before a forget() is what was to be forgotten.
+        let read: Set<AgentHost>, before: number;
+        do { before = this.forgotten; read = await this.read(); } while (before !== this.forgotten);
+        this.off ??= read;
         this.failed = null;
       } catch (err) {
         // A locked vault answers without starting anything, and may be open the next moment.
@@ -65,7 +69,7 @@ export class AgentAccess {
   }
 
   /** The next request reads the record again. */
-  forget(): void { this.off = null; this.failed = null; }
+  forget(): void { this.off = null; this.failed = null; this.forgotten++; }
 
   isOff(host: AgentHost): boolean { return this.here.has(host) || this.off?.has(host) === true; }
 

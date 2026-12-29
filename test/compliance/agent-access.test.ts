@@ -42,11 +42,12 @@ describe('access of agent hosts', () => {
     socketPath = tmpSocketPath();
     const registry = createServiceRegistry({ configPath: '/nonexistent/services.yaml' });
     for (const name of ['anthropic', 'telegram']) registry.override(name, { upstream: over.upstreamUrl ?? `http://127.0.0.1:${upstream.port}` });
+    registry.override('ms-teams', { upstream: `http://127.0.0.1:${upstream.port}`, oauthConfig: { ...registry.get('ms-teams')!.oauthConfig!, tokenUrl: `http://127.0.0.1:${upstream.port}/token` } });
     const never = async (): Promise<never> => { throw new Error('not asked in these rows'); };
     const used = over.store ?? store;
     const scope = createBrokerScope({ configPath: '/nonexistent/config.yaml', projectsPath: '/nonexistent/projects.yaml' });
     proxy = createCredentialProxy({
-      socketPath, store: used, serviceRegistry: registry, allowedServices: ['anthropic', 'telegram'],
+      socketPath, store: used, serviceRegistry: registry, allowedServices: ['anthropic', 'telegram', 'ms-teams'],
       projectTokens: new ProjectTokens(used), agentAccess: new AgentAccess(used),
       broker: { ...scope, check: (s, k, c) => (s === 'github' ? { allowed: true } as const : scope.check(s, k, c)) },
       credentialRequests: {
@@ -155,6 +156,35 @@ describe('access of agent hosts', () => {
     slow.closeAllConnections(); slow.close();
   });
 
+  it('a client secret does not leave for a sign-in once the host was cut off', async () => {
+    const { credentialKey } = createServiceRegistry({ configPath: '/nonexistent/services.yaml' }).get('ms-teams')!;
+    let open!: () => void, reading!: () => void;
+    const gate = new Promise<void>((r) => { open = r; }), there = new Promise<void>((r) => { reading = r; });
+    for (const k of ['client_id', 'client_secret', 'tenant_id', credentialKey]) await store.set('ms-teams', k, 'made-up');
+    const get = store.get.bind(store);
+    store.get = async (s, k) => { if (s === 'ms-teams' && k === credentialKey) { reading(); await gate; } return get(s, k); };
+    const answer = call(OPENCLAW, '/ms-teams/v1/x').then((r) => r.status, () => 'cut');
+    await there;
+    await off();
+    open();
+    expect([403, 'cut']).toContain(await answer);
+    await vi.waitFor(() => expect(log.some((e) => e.error?.includes('agent_access_ended'))).toBe(true));
+    expect(upstream.getRequestCount()).toBe(0);
+  });
+
+  it('a record that was forgotten while it was being read is read again', async () => {
+    const access = new AgentAccess(store);
+    const get = store.get.bind(store);
+    let first = true;
+    store.get = async (s, k) => {
+      const old = await get(s, k);
+      if (first && k === AGENT_ACCESS_KEY) { first = false; await store.set(RESERVED_SERVICE, AGENT_ACCESS_KEY, '{"v":1,"off":["hermes"]}'); access.forget(); }
+      return old;
+    };
+    await access.load();
+    expect(access.isOff('hermes')).toBe(true);
+  });
+
   it('aquaman\'s own plugin in the gateway gets nothing either, and is on record as OpenClaw', async () => {
     const real = globalThis.fetch;
     const plugin = createHttpInterceptor({ socketPath, hostMap: new Map([['api.anthropic.com', 'anthropic']]) });
@@ -167,6 +197,8 @@ describe('access of agent hosts', () => {
     ];
     try {
       for (const way of ways) expect((await way()).status).toBe(200);
+      const bad = globalThis.fetch('https://api.anthropic.com/x', { headers: { 'not a name': 'x' } });
+      await expect(bad).rejects.toThrow();
       expect(new Set(log.map((e) => e.caller))).toEqual(new Set(['agent:openclaw']));
       expect(JSON.stringify(upstream.getLastRequest())).not.toContain('x-aquaman-agent');
       await off();

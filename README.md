@@ -31,6 +31,8 @@ Keys that are in `.env` files already can be moved. `aquaman scan` finds them, a
 
 The new value works only on this machine, only for that service and only while aquaman runs, which adds the real key to each request ([guide](https://aquaman.sh/docs/move-keys/)).
 
+Everything runs on your machine: no account, no usage statistics, no server of ours. What goes out is your apps' own requests, to the services they are for ([what leaves your machine, and how to check](https://aquaman.sh/docs/move-keys/#what-leaves-your-machine)).
+
 Three things aquaman does:
 
 1. **Keeps the key out of the agent.** Keys live in a separate process that injects them into outgoing requests, sets them for one command at a time for coding agents, or hands them to a sandbox host that injects them itself. The agent holds a reference or a placeholder.

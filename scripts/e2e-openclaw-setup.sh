@@ -57,7 +57,7 @@ echo '{"models":{"providers":{"openai":{"baseUrl":"https://llm-gateway.example.c
 out="$(aquaman "${KEYS[@]}" "${SETUP[@]}" 2>&1)" || fail "setup exited non-zero: $out"
 echo "$out" | grep -qF 'OpenClaw config changed through `openclaw config patch`' || fail "setup did not go through openclaw config patch: $out"
 
-TOKEN="$(sed -n 's/^ *token: *//p' "$WORK/cfg/config.yaml")"
+TOKEN="$(sed -n 's/^ *openclawToken: *//p' "$WORK/cfg/config.yaml")"
 [ -n "$TOKEN" ] || fail "no loopback token in aquaman's config"
 [ "$(json "$OC_JSON" 'c.models.providers.anthropic.baseUrl')" = "http://127.0.0.1:8585/anthropic" ] || fail "anthropic is not routed"
 [ "$(json "$OC_JSON" 'c.models.providers.anthropic.apiKey')" = "$ANTHROPIC_REF" ] || fail "anthropic has no key reference"

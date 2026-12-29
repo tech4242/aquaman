@@ -193,7 +193,7 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
       console.error(r['error'] ?? r['reason']);
       if (r['fix']) console.error(`Fix: ${String(r['fix']).replace(/^Run: /, '')}`);
     } else {
-      console.log(on ? `${AGENT_TITLE[name]} can use your keys again` : `${AGENT_TITLE[name]} can no longer use your keys. They are still in your vault. To turn it on again: aquaman agents on ${name}`);
+      console.log(on ? `${AGENT_TITLE[name]} can use your keys again. It may take a minute until it tries` : `${AGENT_TITLE[name]} can no longer use your keys. They are still in your vault. To turn it on again: aquaman agents on ${name}`);
       if (note) console.log(`${note}.`);
     }
     process.exit(({ declined: 2, pending: 3, on: 0, off: 0 } as Record<string, number>)[r['status']] ?? (r['fix'] === 'aquaman start' ? 4 : 1));
