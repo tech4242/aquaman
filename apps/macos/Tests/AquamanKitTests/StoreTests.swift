@@ -207,9 +207,9 @@ extension Script {
   }
 
   func testAScanAskedForDuringAScanIsMadeAfterIt() async {
-    async let a: Void = store.look()
-    async let b: Void = store.look()
-    _ = await (a, b)
+    let a = Task { await store.look() }
+    let b = Task { await store.look() }
+    _ = await (a.value, b.value)
     XCTAssertEqual(commands(), ["scan", "scan"])
   }
 
@@ -274,7 +274,7 @@ extension Script {
   func testOnlyTheRightWordFromACommandThatEndedWellIsDone() async {
     let k = VaultKey(
       id: "a1", project: "shop", service: "openai", name: "K", file: "/p/.env", state: "ok",
-      uses_today: 0)
+      usesToday: 0)
     for (code, text, kind) in [
       (Int32(0), #"{"status":"replaced"}"#, Notice.Kind.done), (0, "{}", .problem),
       (1, "{}", .problem), (0, #"{"status":"later"}"#, .problem),

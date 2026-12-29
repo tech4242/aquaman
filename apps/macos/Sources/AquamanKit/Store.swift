@@ -231,11 +231,11 @@ public struct Notice: Equatable {
     let r = try await tool.ask(Outcome.self, ["start", "--json"])
     if r.ok != true {
       let e = r.error ?? Self.notUnderstood
-      notice = Notice(.problem, e, fix: r.fix ?? r.human_steps?.first)
+      notice = Notice(.problem, e, fix: r.fix ?? r.humanSteps?.first)
       return false
     }
     memory.set(true, forKey: "used")
-    if let step = r.human_steps?.first { notice = Notice(.info, step) }
+    if let step = r.humanSteps?.first { notice = Notice(.info, step) }
     // Only a running aquaman says who may use keys. A failure here is not the answer to what was asked for.
     if let now = try? await tool.ask(AgentsReply.self, ["agents", "--json"]) {
       agents = now.agents
@@ -325,10 +325,10 @@ public struct Notice: Equatable {
         text +=
           " Once everything works, delete its backup, which still holds the old key: \(tilde(copy))"
       }
-      if r.plugin_install != nil {
+      if r.pluginInstall != nil {
         text += " Optional: to see aquaman inside \(name), paste this in Terminal."
       }
-      notice = Notice(.done, text, fix: r.plugin_install)
+      notice = Notice(.done, text, fix: r.pluginInstall)
     }
     if changed { selected = nil }
     attention()

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Runs the app's tests and prints how many of its lines they reach, by file.
-# Fails when a test fails or the total is under 90 percent. Sources/Aquaman
-# (it only starts the app) and Sources/Snapshots (a tool) are not counted.
+# What a change to the app has to pass: Apple's format with its defaults, no
+# compiler warning, the tests, and 90 percent of the lines reached by them.
+# Sources/Aquaman (it only starts the app) and Sources/Snapshots (a tool) are
+# not counted. To put code into the format:
+#   swift format -i -r Package.swift icon.swift Sources Tests
 set -euo pipefail
 cd "$(dirname "$0")"
-swift test --enable-code-coverage
+swift format lint --strict -r Package.swift icon.swift Sources Tests
+swift test --enable-code-coverage -Xswiftc -warnings-as-errors
 python3 - "$(swift test --show-codecov-path | tail -1)" <<'PY'
 import json, sys
 total = reached = 0

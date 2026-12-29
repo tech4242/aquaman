@@ -147,7 +147,7 @@ struct VaultDetail: View {
   @State private var ending = false
 
   var body: some View {
-    Title(key.name, "\(key.project) · \(usage(key.last_used, key.uses_today))")
+    Title(key.name, "\(key.project) · \(usage(key.lastUsed, key.usesToday))")
     if key.state != "ok" {
       Text(
         key.state == "ended"

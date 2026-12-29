@@ -84,7 +84,7 @@ extension Store {
         id: "a:\(a.id)", of: .agent(a), group: a.called,
         file: a.host == "hermes" ? "Hermes settings" : "OpenClaw settings", name: lastPart(a.name),
         service: serviceName(a.service),
-        state: cut ? "Access ended" : "In your vault", detail: usage(a.last_used, a.uses_today),
+        state: cut ? "Access ended" : "In your vault", detail: usage(a.lastUsed, a.usesToday),
         dot: cut ? .secondary : .green, inVault: true)
     }
     let kept = (vault?.keys ?? []).map { k in
@@ -92,7 +92,7 @@ extension Store {
         id: "v:\(k.id)", of: .vault(k), group: k.project, file: k.file, name: k.name,
         service: serviceName(k.service),
         state: ["ok": "In your vault", "ended": "Access ended", "gone": "File is not there"][
-          k.state] ?? "File was changed", detail: usage(k.last_used, k.uses_today),
+          k.state] ?? "File was changed", detail: usage(k.lastUsed, k.usesToday),
         dot: k.state == "ok" ? .green : k.state == "ended" ? .secondary : .orange, inVault: true)
     }
     return plain + agents + kept
@@ -247,7 +247,7 @@ extension Store {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
         })
     }
-    if let v = vault, used, !v.daemon.starts_at_login, v.daemon.can_start_at_login {
+    if let v = vault, used, !v.daemon.startsAtLogin, v.daemon.canStartAtLogin {
       out.append(
         Todo(
           title: "aquaman does not start when you log in",
@@ -329,7 +329,7 @@ extension Store {
       out.append(
         Good(title: "The activity log checks out", detail: "Its entries follow on from each other"))
     }
-    if v.daemon.starts_at_login { out.append(Good(title: "Starts when you log in", detail: "")) }
+    if v.daemon.startsAtLogin { out.append(Good(title: "Starts when you log in", detail: "")) }
     return out
   }
 

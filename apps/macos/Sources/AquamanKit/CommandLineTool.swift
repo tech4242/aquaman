@@ -138,21 +138,41 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     p.standardOutput = out
     p.standardError = err
     do { try p.run() } catch { throw ToolError.unclear(error.localizedDescription) }
-    var said = Data()
-    var data = Data()
+    let said = Box()
+    let data = Box()
     let both = DispatchGroup()
     DispatchQueue.global().async(group: both) {
-      said = err.fileHandleForReading.readDataToEndOfFile()
+      said.fill(err.fileHandleForReading.readDataToEndOfFile())
     }
     DispatchQueue.global().async(group: both) {
-      data = out.fileHandleForReading.readDataToEndOfFile()
+      data.fill(out.fileHandleForReading.readDataToEndOfFile())
     }
     guard both.wait(timeout: .now() + (limit ?? Self.limit(args))) == .success else {
       if p.isRunning { kill(p.processIdentifier, SIGKILL) }
       throw ToolError.stuck
     }
     p.waitUntilExit()
-    return Reply(code: p.terminationStatus, out: data, err: String(decoding: said, as: UTF8.self))
+    return Reply(
+      code: p.terminationStatus, out: data.content,
+      err: String(decoding: said.content, as: UTF8.self))
+  }
+}
+
+/// What a command wrote, filled on one thread and read on another. One that
+/// was given up on can still write after nobody waits for it any more.
+private final class Box: @unchecked Sendable {
+  private let lock = NSLock()
+  private var data = Data()
+  var content: Data { lock.withLock { data } }
+  func fill(_ new: Data) { lock.withLock { data = new } }
+}
+
+extension JSONDecoder {
+  /// The commands write `last_used` where the app says `lastUsed`.
+  static var answers: JSONDecoder {
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    return decoder
   }
 }
 
@@ -166,10 +186,10 @@ extension Tool {
     value: T, code: Int32
   ) {
     let r = try await run(args)
-    if let form = try? JSONDecoder().decode(Form.self, from: r.out) {
+    if let form = try? JSONDecoder.answers.decode(Form.self, from: r.out) {
       guard let v = form.v else { throw ToolError.old }
       if v > Form.known { throw ToolError.newer }
-      if let value = try? JSONDecoder().decode(T.self, from: r.out) { return (value, r.code) }
+      if let value = try? JSONDecoder.answers.decode(T.self, from: r.out) { return (value, r.code) }
     }
     if r.err.contains("unknown command") || r.err.contains("unknown option") { throw ToolError.old }
     throw ToolError.unclear(r.err.trimmingCharacters(in: .whitespacesAndNewlines))

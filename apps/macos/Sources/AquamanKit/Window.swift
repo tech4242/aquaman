@@ -645,7 +645,7 @@ struct SettingsPage: View {
           VStack(spacing: 0) {
             Toggle(
               isOn: Binding(
-                get: { store.vault?.daemon.starts_at_login ?? false },
+                get: { store.vault?.daemon.startsAtLogin ?? false },
                 set: { on in Task { await store.setLogin(on) } })
             ) {
               VStack(alignment: .leading, spacing: 1) {

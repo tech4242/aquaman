@@ -74,8 +74,8 @@ public struct VaultKey: Codable, Hashable, Identifiable {
   public var name: String
   public var file: String
   public var state: String
-  public var last_used: String?
-  public var uses_today: Int
+  public var lastUsed: String?
+  public var usesToday: Int
 }
 
 /// A key of Hermes or OpenClaw that was moved.
@@ -84,8 +84,8 @@ public struct AgentKey: Codable, Hashable, Identifiable {
   public var profile: String?
   public var service: String
   public var name: String
-  public var last_used: String?
-  public var uses_today: Int
+  public var lastUsed: String?
+  public var usesToday: Int
   public var id: String { "\(host) \(profile ?? "") \(name)" }
   var called: String { hostTitle(host) + (profile.map { " (\($0))" } ?? "") }
 }
@@ -93,8 +93,8 @@ public struct AgentKey: Codable, Hashable, Identifiable {
 public struct KeysReply: Codable, Equatable {
   public struct Daemon: Codable, Equatable {
     public var running: Bool
-    public var starts_at_login: Bool
-    public var can_start_at_login: Bool
+    public var startsAtLogin: Bool
+    public var canStartAtLogin: Bool
   }
   public var version: String
   public var daemon: Daemon
@@ -121,10 +121,10 @@ public struct Outcome: Codable {
   public var fix: String?
   public var reason: String?
   public var note: String?
-  public var plugin_install: String?
+  public var pluginInstall: String?
   public var copies: [String]?
   public var results: [One]?
-  public var human_steps: [String]?
+  public var humanSteps: [String]?
 }
 
 /// An agent on this Mac, as `aquaman agents --json` has it.

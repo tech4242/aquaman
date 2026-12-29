@@ -9,7 +9,7 @@ It looks for keys only after you asked it to once. The command it runs is the on
 
 ```bash
 npm run build && apps/macos/build.sh          # build/Aquaman.app, using this checkout's command
-apps/macos/coverage.sh                        # the tests, and how much of the app they reach
+apps/macos/check.sh                           # format, compiler warnings, tests and their coverage
 ```
 
 The tests press the window's real buttons through what macOS tells VoiceOver (`Tests/AquamanKitTests/Screen.swift`), with written answers in place of the command. That the real command prints those forms and takes what the app asks for is held by `test/fixtures/app-contract` on both sides. Everything that reaches outside the app's window goes through `Outside` (`Pieces.swift`), so a test never touches the clipboard, Finder or the login items. How the pages look is not tested: `Snapshots` draws them, for a person to look at.
