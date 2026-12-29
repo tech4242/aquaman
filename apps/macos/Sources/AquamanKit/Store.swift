@@ -1,62 +1,73 @@
-import Foundation
 import Combine
+import Foundation
 
-/** What the window shows. */
-public enum Page: Hashable { case overview, keys, activity, settings, agent(String) }
+/// What the window shows.
+public enum Page: Hashable {
+  case overview, keys, activity, settings
+  case agent(String)
+}
 
 public struct Notice: Equatable {
   public enum Kind { case done, info, problem }
   public var kind: Kind
   public var text: String
-  /** A command or a step that helps, as the engine words it. */
+  /// A command or a step that helps, as the engine words it.
   public var fix: String?
-  /** Whether the fix is a command to paste, and not a sentence. */
+  /// Whether the fix is a command to paste, and not a sentence.
   var isCommand: Bool { fix.map(isCommandLine) ?? false }
-  public init(_ kind: Kind, _ text: String, fix: String? = nil) { self.kind = kind; self.text = text; self.fix = fix.map { $0.hasPrefix("Run: ") ? String($0.dropFirst(5)) : $0 } }
+  public init(_ kind: Kind, _ text: String, fix: String? = nil) {
+    self.kind = kind
+    self.text = text
+    self.fix = fix.map { $0.hasPrefix("Run: ") ? String($0.dropFirst(5)) : $0 }
+  }
 }
 
-/** What the window and the menu show, and the only place that runs commands. */
+/// What the window and the menu show, and the only place that runs commands.
 @MainActor public final class Store: ObservableObject {
   @Published public private(set) var scan: ScanReply?
   @Published public private(set) var vault: KeysReply?
   @Published public private(set) var busy: String?
   @Published public private(set) var scanning = false
-  /** The last look did not finish, so what is shown may be out of date or nothing. */
+  /// The last look did not finish, so what is shown may be out of date or nothing.
   @Published public private(set) var lookFailed = false
   @Published public var notice: Notice?
   @Published public private(set) var agents: [Agent]?
   @Published public private(set) var activity: [Activity]?
   @Published private(set) var activityFailed = false
-  /** Keys in AI chats that the person says they replaced, by `ref`. */
-  @Published private(set) var replaced: [String] { didSet { memory.set(replaced, forKey: "replaced") } }
-  /** Whether the activity log is whole; nil while nobody looked. */
+  /// Keys in AI chats that the person says they replaced, by `ref`.
+  @Published private(set) var replaced: [String] {
+    didSet { memory.set(replaced, forKey: "replaced") }
+  }
+  /// Whether the activity log is whole; nil while nobody looked.
   @Published public private(set) var logIsWhole: Bool?
   @Published public private(set) var checks: [String: CheckReply] = [:]
   @Published public var page: Page = .overview { didSet { if page != oldValue { notice = nil } } }
-  /** The key whose details the window shows, by `Entry.id`. */
+  /// The key whose details the window shows, by `Entry.id`.
   @Published public var selected: String?
   @Published public var filter: Entry.Filter = .all
   @Published public var chats: Bool { didSet { memory.set(chats, forKey: "chats") } }
 
-  /** Called when an answer arrives that the person should see. */
+  /// Called when an answer arrives that the person should see.
   public var attention: () -> Void = {}
-  /** Opens the window. */
+  /// Opens the window.
   public var openWindow: () -> Void = {}
-  /** Opens this app at login, or stops doing so. */
+  /// Opens this app at login, or stops doing so.
   public var openAtLogin: (Bool) -> Void = { _ in }
 
   private var refreshing: Task<Void, Never>?
-  /** Something changed while a scan was under way, so what it finds is out of date. */
+  /// Something changed while a scan was under way, so what it finds is out of date.
   private var again = false
   private let tool: Tool
   private let memory: UserDefaults
   let appVersion: String?
-  /** The most keys one question may show. */
+  /// The most keys one question may show.
   nonisolated static let perQuestion = 10
   static let waits = "120"
 
   public init(tool: Tool, memory: UserDefaults = .standard, appVersion: String? = nil) {
-    self.tool = tool; self.memory = memory; self.appVersion = appVersion
+    self.tool = tool
+    self.memory = memory
+    self.appVersion = appVersion
     chats = memory.bool(forKey: "chats")
     replaced = memory.stringArray(forKey: "replaced") ?? []
   }
@@ -64,28 +75,26 @@ public struct Notice: Equatable {
   // MARK: what is shown
 
   func keys(_ action: String) -> [FoundKey] { scan?.keys.filter { $0.action == action } ?? [] }
-  /** Keys that are in a chat's history and were not replaced yet. */
+  /// Keys that are in a chat's history and were not replaced yet.
   var exposed: [FoundKey] { scan?.keys.filter { $0.replace && !replaced.contains($0.ref) } ?? [] }
   func setReplaced(_ key: FoundKey) { if !replaced.contains(key.ref) { replaced.append(key.ref) } }
   func agent(_ name: String) -> Agent? { agents?.first { $0.name == name } }
   var running: Bool { vault?.daemon.running ?? false }
   var used: Bool { memory.bool(forKey: "used") }
   var looked: Bool { scan != nil || memory.bool(forKey: "looked") }
-  /** Something on this Mac depends on aquaman running, and it does not. */
+  /// Something on this Mac depends on aquaman running, and it does not.
   public var isOff: Bool { vault != nil && !running && (used || !(scan?.moved.isEmpty ?? true)) }
 
   // MARK: reading
 
-  /** At launch: what was running before is started again; on a Mac that never used aquaman nothing is. */
+  /// At launch: what was running before is started again; on a Mac that never used aquaman nothing is.
   public func open() async {
     await refresh()
     if vault != nil, !running, memory.bool(forKey: "used") { await start() }
   }
 
-  /**
-   When the window opens, and when the person asks. Files are only looked at
-   once they asked for that the first time: macOS may ask them about folders.
-   */
+  /// When the window opens, and when the person asks. Files are only looked at
+  /// once they asked for that the first time: macOS may ask them about folders.
   public func lookAround(again: Bool = false) async {
     async let a: Void = refresh()
     async let b: Void = readAgents()
@@ -96,39 +105,66 @@ public struct Notice: Equatable {
   }
 
   func readAgents() async {
-    do { agents = try await tool.ask(AgentsReply.self, ["agents", "--json"]).agents } catch { if notice == nil { show(error) } }
+    do { agents = try await tool.ask(AgentsReply.self, ["agents", "--json"]).agents } catch {
+      if notice == nil { show(error) }
+    }
   }
-  /** What is on screen is read again; a failure here is said by the reading of the keys. */
+  /// What is on screen is read again; a failure here is said by the reading of the keys.
   public func readActivity() async {
     let r = try? await tool.ask(ActivityReply.self, ["audit", "tail", "-n", "1000", "--json"])
     if let r, r.entries != activity { activity = r.entries }
     if activityFailed != (r == nil) { activityFailed = r == nil }
   }
-  private func verifyLog() async { logIsWhole = (try? await tool.ask(VerifyReply.self, ["audit", "verify", "--chain-only", "--json"]))?.valid }
+  private func verifyLog() async {
+    logIsWhole =
+      (try? await tool.ask(VerifyReply.self, ["audit", "verify", "--chain-only", "--json"]))?.valid
+  }
 
-  /** Asks the agent's doctor. It can open the vault, so it runs only when the person asks. */
+  /// Asks the agent's doctor. It can open the vault, so it runs only when the person asks.
   func check(_ agent: Agent) async {
-    let doctor = ["openclaw": ["openclaw", "doctor"], "hermes": ["hermes", "doctor"]][agent.name] ?? ["coder", "doctor"]
-    await working("Checking \(agent.title)…", keepsChecks: true) { checks[agent.name] = try await tool.ask(CheckReply.self, doctor + ["--json"]) }
+    let doctor =
+      ["openclaw": ["openclaw", "doctor"], "hermes": ["hermes", "doctor"]][agent.name] ?? [
+        "coder", "doctor",
+      ]
+    await working("Checking \(agent.title)…", keepsChecks: true) {
+      checks[agent.name] = try await tool.ask(CheckReply.self, doctor + ["--json"])
+    }
     await readAgents()
   }
 
   func setAccess(_ agent: Agent, _ on: Bool) async {
-    await working(on ? "Answer the question that just appeared…" : "Ending \(agent.title)'s access…") {
-      let (r, not) = try await act(["agents", on ? "on" : "off", agent.name] + (on ? ["--timeout", Self.waits] : []), done: on ? "on" : "off")
-      notice = not ?? Notice(.done, (on ? "\(agent.title) can use your keys again. It may take a minute until it tries." : "\(agent.title) can no longer use any of your keys. They are still in your vault.") + (r.note.map { " \($0)." } ?? ""))
+    await working(
+      on ? "Answer the question that just appeared…" : "Ending \(agent.title)'s access…"
+    ) {
+      let (r, not) = try await act(
+        ["agents", on ? "on" : "off", agent.name] + (on ? ["--timeout", Self.waits] : []),
+        done: on ? "on" : "off")
+      notice =
+        not
+        ?? Notice(
+          .done,
+          (on
+            ? "\(agent.title) can use your keys again. It may take a minute until it tries."
+            : "\(agent.title) can no longer use any of your keys. They are still in your vault.")
+            + (r.note.map { " \($0)." } ?? ""))
     }
     await readAgents()
     if on { attention() }
   }
 
-  /** One reading at a time: whoever asks while one is under way gets the next, so an older answer never replaces a newer one. */
+  /// One reading at a time: whoever asks while one is under way gets the next, so an older answer never replaces a newer one.
   public func refresh() async {
     if let now = refreshing {
       await now.value
-      if let next = refreshing { await next.value; return }
+      if let next = refreshing {
+        await next.value
+        return
+      }
     }
-    let mine = Task { await readKeys(); refreshing = nil }
+    let mine = Task {
+      await readKeys()
+      refreshing = nil
+    }
     refreshing = mine
     await mine.value
   }
@@ -144,24 +180,34 @@ public struct Notice: Equatable {
   }
 
   public func look() async {
-    guard !scanning else { again = true; return }
-    scanning = true; defer { scanning = false }
+    guard !scanning else {
+      again = true
+      return
+    }
+    scanning = true
+    defer { scanning = false }
     repeat {
-    again = false
-    do {
-      scan = try await tool.ask(ScanReply.self, ["scan", "--json"] + (chats ? ["--chats"] : []))
-      lookFailed = false
-      memory.set(true, forKey: "looked")
-    } catch { lookFailed = true; show(error) }
+      again = false
+      do {
+        scan = try await tool.ask(ScanReply.self, ["scan", "--json"] + (chats ? ["--chats"] : []))
+        lookFailed = false
+        memory.set(true, forKey: "looked")
+      } catch {
+        lookFailed = true
+        show(error)
+      }
     } while again
     if let id = selected, entry(id) == nil { selected = nil }
   }
 
   // MARK: doing
 
-  private func working(_ label: String, keepsChecks: Bool = false, _ work: () async throws -> Void) async {
+  private func working(_ label: String, keepsChecks: Bool = false, _ work: () async throws -> Void)
+    async
+  {
     guard busy == nil else { return }
-    busy = label; notice = nil
+    busy = label
+    notice = nil
     // What a doctor found was true before this.
     if !keepsChecks { checks = [:] }
     do { try await work() } catch { show(error) }
@@ -169,22 +215,31 @@ public struct Notice: Equatable {
     await refresh()
   }
 
-  /** Runs what changes something. Only the word given here, from a command that ended well, counts as done. */
+  /// Runs what changes something. Only the word given here, from a command that ended well, counts as done.
   private func act(_ args: [String], done: String...) async throws -> (Outcome, Notice?) {
     let (r, code) = try await tool.answer(Outcome.self, args + ["--json"])
-    return (r, Self.refusal(r) ?? (code == 0 && done.contains(r.status ?? "") ? nil : Notice(.problem, Self.notUnderstood)))
+    return (
+      r,
+      Self.refusal(r)
+        ?? (code == 0 && done.contains(r.status ?? "") ? nil : Notice(.problem, Self.notUnderstood))
+    )
   }
-  nonisolated static let notUnderstood = "aquaman gave an answer that this app does not understand, so it is not certain what was done. Look at the file and at Activity."
+  nonisolated static let notUnderstood =
+    "aquaman gave an answer that this app does not understand, so it is not certain what was done. Look at the file and at Activity."
 
   private func started() async throws -> Bool {
     let r = try await tool.ask(Outcome.self, ["start", "--json"])
     if r.ok != true {
       let e = r.error ?? Self.notUnderstood
-      notice = Notice(.problem, e, fix: r.fix ?? r.human_steps?.first); return false }
+      notice = Notice(.problem, e, fix: r.fix ?? r.human_steps?.first)
+      return false
+    }
     memory.set(true, forKey: "used")
     if let step = r.human_steps?.first { notice = Notice(.info, step) }
     // Only a running aquaman says who may use keys. A failure here is not the answer to what was asked for.
-    if let now = try? await tool.ask(AgentsReply.self, ["agents", "--json"]) { agents = now.agents }
+    if let now = try? await tool.ask(AgentsReply.self, ["agents", "--json"]) {
+      agents = now.agents
+    }
     return true
   }
 
@@ -200,15 +255,31 @@ public struct Notice: Equatable {
       for part in Self.questions(targets) {
         let (r, not) = try await act(["move"] + part + ["--timeout", Self.waits], done: "moved")
         moved += r.results?.filter { $0.status == "moved" }.count ?? 0
-        for one in r.results ?? [] { if let lines = one.still, let file = one.file { still.append("\(tilde(file)), line \(lines.map(String.init).joined(separator: ", "))") } }
-        if let not { notice = not; break }
+        for one in r.results ?? [] {
+          if let lines = one.still, let file = one.file {
+            still.append("\(tilde(file)), line \(lines.map(String.init).joined(separator: ", "))")
+          }
+        }
+        if let not {
+          notice = not
+          break
+        }
       }
       changed = moved > 0
       if moved > 0 {
-        var text = moved == 1 ? "1 key is in your vault. Restart the app that uses it if it is running." : "\(moved) keys are in your vault. Restart the apps that use them if they are running."
+        var text =
+          moved == 1
+          ? "1 key is in your vault. Restart the app that uses it if it is running."
+          : "\(moved) keys are in your vault. Restart the apps that use them if they are running."
         if let place = still.first { text += " The key itself is still written in \(place)." }
-        if let rest = notice { notice = Notice(rest.kind, "\(text) \(rest.kind == .problem ? rest.text : "The others were not changed.")", fix: rest.fix) }
-        else { notice = Notice(.done, text) }
+        if let rest = notice {
+          notice = Notice(
+            rest.kind,
+            "\(text) \(rest.kind == .problem ? rest.text : "The others were not changed.")",
+            fix: rest.fix)
+        } else {
+          notice = Notice(.done, text)
+        }
       }
     }
     if changed { selected = nil }
@@ -216,7 +287,7 @@ public struct Notice: Equatable {
     if changed { await look() }
   }
 
-  /** The keys as questions of at most ten. Those of one folder can share an address and are then moved together, so they stay in one question. */
+  /// The keys as questions of at most ten. Those of one folder can share an address and are then moved together, so they stay in one question.
   nonisolated static func questions(_ targets: [MoveTarget]) -> [[String]] {
     var out: [[String]] = []
     var folders: [String] = []
@@ -224,8 +295,12 @@ public struct Notice: Equatable {
     for t in targets where !folders.contains(folder(t)) { folders.append(folder(t)) }
     for f in folders {
       let mine = targets.filter { folder($0) == f }.map { "\($0.file):\($0.name)" }
-      if let last = out.last, last.count + mine.count <= perQuestion { out[out.count - 1] = last + mine } else {
-        for at in stride(from: 0, to: mine.count, by: perQuestion) { out.append(Array(mine[at..<min(at + perQuestion, mine.count)])) }
+      if let last = out.last, last.count + mine.count <= perQuestion {
+        out[out.count - 1] = last + mine
+      } else {
+        for at in stride(from: 0, to: mine.count, by: perQuestion) {
+          out.append(Array(mine[at..<min(at + perQuestion, mine.count)]))
+        }
       }
     }
     return out
@@ -237,35 +312,62 @@ public struct Notice: Equatable {
     await working("Answer the question that just appeared…") {
       guard try await started() else { return }
       let (r, not) = try await act(args + ["--timeout", Self.waits], done: "moved")
-      if let not { notice = not; changed = r.status == "partly"; return }
+      if let not {
+        notice = not
+        changed = r.status == "partly"
+        return
+      }
       changed = true
       let name = hostTitle(args[1])
-      var text = "\(name)'s keys are in your vault. \(r.note ?? "Restart \(name) so that it reads its new settings")."
-      if let copy = r.copies?.first { text += " Once everything works, delete its backup, which still holds the old key: \(tilde(copy))" }
-      if r.plugin_install != nil { text += " Optional: to see aquaman inside \(name), paste this in Terminal." }
+      var text =
+        "\(name)'s keys are in your vault. \(r.note ?? "Restart \(name) so that it reads its new settings")."
+      if let copy = r.copies?.first {
+        text +=
+          " Once everything works, delete its backup, which still holds the old key: \(tilde(copy))"
+      }
+      if r.plugin_install != nil {
+        text += " Optional: to see aquaman inside \(name), paste this in Terminal."
+      }
       notice = Notice(.done, text, fix: r.plugin_install)
     }
     if changed { selected = nil }
     attention()
-    if changed { await look(); await readAgents() }
+    if changed {
+      await look()
+      await readAgents()
+    }
   }
 
-  /** What `aquaman` is given to move an agent's key; nil for a key that it does not move. */
+  /// What `aquaman` is given to move an agent's key; nil for a key that it does not move.
   nonisolated static func hostArguments(_ key: FoundKey) -> [String]? {
-    guard key.action == "host", let host = key.host, ["hermes", "openclaw"].contains(host), key.profile?.hasPrefix("-") != true else { return nil }
+    guard key.action == "host", let host = key.host, ["hermes", "openclaw"].contains(host),
+      key.profile?.hasPrefix("-") != true
+    else { return nil }
     return ["move", host] + (key.profile.map { ["--profile", $0] } ?? [])
   }
 
   public func restore(_ key: VaultKey) async {
-    await question(["keys", "restore", key.id], word: "restored", done: "\(key.name) is back in \(tilde(key.file)) as plain text. Your vault keeps a copy.", rescan: true)
+    await question(
+      ["keys", "restore", key.id], word: "restored",
+      done: "\(key.name) is back in \(tilde(key.file)) as plain text. Your vault keeps a copy.",
+      rescan: true)
   }
   public func replace(_ key: VaultKey) async {
-    await question(["keys", "replace", key.id], word: "replaced", done: "The new key is in use. You can delete the old one where you got it.")
+    await question(
+      ["keys", "replace", key.id], word: "replaced",
+      done: "The new key is in use. You can delete the old one where you got it.")
   }
   func revoke(_ key: VaultKey) async {
     await working("Ending access…") {
       let (_, not) = try await act(["keys", "revoke", key.id], done: "revoked", "removed")
-      notice = not ?? Notice(.done, key.state == "ended" ? "\(key.name) of \(key.project) is off the list. The key is still in your vault." : "\(key.project) can no longer use this key. It is still in your vault, and you can put it back into its file.")
+      notice =
+        not
+        ?? Notice(
+          .done,
+          key.state == "ended"
+            ? "\(key.name) of \(key.project) is off the list. The key is still in your vault."
+            : "\(key.project) can no longer use this key. It is still in your vault, and you can put it back into its file."
+        )
     }
   }
 
@@ -284,8 +386,15 @@ public struct Notice: Equatable {
     var ok = false
     await working(on ? "Answer the question that just appeared…" : "Changing…") {
       if on { guard try await started() else { return } }
-      let (_, not) = try await (on ? act(["service", "install"], done: "installed", "already_installed") : act(["service", "uninstall"], done: "uninstalled", "not_installed"))
-      if let not { notice = not; return }
+      let (_, not) =
+        try await
+        (on
+        ? act(["service", "install"], done: "installed", "already_installed")
+        : act(["service", "uninstall"], done: "uninstalled", "not_installed"))
+      if let not {
+        notice = not
+        return
+      }
       ok = true
       // Taking it out of the login items also ends the one that runs, and the apps still need it.
       if !on, running { _ = try await started() }
@@ -296,16 +405,25 @@ public struct Notice: Equatable {
 
   // MARK: words
 
-  /** What the command says did not happen; nil when it says nothing of the kind. */
+  /// What the command says did not happen; nil when it says nothing of the kind.
   nonisolated static func refusal(_ r: Outcome) -> Notice? {
     switch r.status {
-    case "declined": return Notice(.info, "Nothing was changed. \(r.reason.map { "\($0)." } ?? "")".trimmingCharacters(in: .whitespaces))
-    case "pending": return Notice(.info, "Nothing was changed. \(r.reason.map { "\($0)." } ?? "Nobody answered the question.")", fix: r.fix)
+    case "declined":
+      return Notice(
+        .info,
+        "Nothing was changed. \(r.reason.map { "\($0)." } ?? "")".trimmingCharacters(
+          in: .whitespaces))
+    case "pending":
+      return Notice(
+        .info,
+        "Nothing was changed. \(r.reason.map { "\($0)." } ?? "Nobody answered the question.")",
+        fix: r.fix)
     case "nothing": return Notice(.info, "There was nothing to move.")
     default:
       if let e = r.error { return Notice(.problem, e, fix: r.fix) }
       if let one = r.results?.first(where: { $0.status == "failed" }) {
-        return Notice(.problem, "\(one.name ?? "One key"): \(one.error ?? "not possible")", fix: one.fix)
+        return Notice(
+          .problem, "\(one.name ?? "One key"): \(one.error ?? "not possible")", fix: one.fix)
       }
       return nil
     }
@@ -316,23 +434,33 @@ public struct Notice: Equatable {
   }
 }
 
-/** Only what starts one of the programs aquaman works with is offered for copying. */
-func isCommandLine(_ text: String) -> Bool { ["aquaman ", "brew ", "openclaw ", "hermes "].contains { text.hasPrefix($0) } && text.unicodeScalars.allSatisfy(plain.contains) }
-private let plain = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:@=~+".unicodeScalars)
+/// Only what starts one of the programs aquaman works with is offered for copying.
+func isCommandLine(_ text: String) -> Bool {
+  ["aquaman ", "brew ", "openclaw ", "hermes "].contains { text.hasPrefix($0) }
+    && text.unicodeScalars.allSatisfy(plain.contains)
+}
+private let plain = Set(
+  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:@=~+".unicodeScalars)
 
-/** An agent host as it is written: "openclaw" is OpenClaw. */
-func hostTitle(_ host: String) -> String { ["openclaw": "OpenClaw", "hermes": "Hermes"][host] ?? host }
+/// An agent host as it is written: "openclaw" is OpenClaw.
+func hostTitle(_ host: String) -> String {
+  ["openclaw": "OpenClaw", "hermes": "Hermes"][host] ?? host
+}
 
-/** A path as a person reads it. */
+/// A path as a person reads it.
 public func tilde(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
 
 func plural(_ n: Int, _ one: String) -> String { "\(n) \(one)\(n == 1 ? "" : "s")" }
 
-/** "used 3 times today", "last used yesterday", "no use recorded". */
+/// "used 3 times today", "last used yesterday", "no use recorded".
 func usage(_ last: String?, _ today: Int, now: Date = Date()) -> String {
   if today > 0 { return "used \(plural(today, "time")) today" }
-  let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+  let f = ISO8601DateFormatter()
+  f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
   guard let at = last.flatMap(f.date(from:)) else { return "no use recorded" }
-  let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: at), to: Calendar.current.startOfDay(for: now)).day ?? 0
+  let days =
+    Calendar.current.dateComponents(
+      [.day], from: Calendar.current.startOfDay(for: at), to: Calendar.current.startOfDay(for: now)
+    ).day ?? 0
   return days <= 1 ? "last used yesterday" : "last used \(days) days ago"
 }

@@ -1,8 +1,9 @@
 import SwiftUI
 import XCTest
+
 @testable import AquamanKit
 
-/** The menu, the icon and when the window comes. */
+/// The menu, the icon and when the window comes.
 @MainActor final class AppTests: XCTestCase {
   let script = Script()
   var memory: UserDefaults!
@@ -12,8 +13,11 @@ import XCTest
   override func setUp() async throws {
     memory = Memory()
     outer = Outer()
-    script.answers = ["keys --json": Say.keys(), "start --json": (0, #"{"ok":true}"#), "agents --json": Say.agents(), "scan --json": Say.scan(),
-                      "audit tail": Say.log(), "audit verify": (0, #"{"valid":true}"#)]
+    script.answers = [
+      "keys --json": Say.keys(), "start --json": (0, #"{"ok":true}"#),
+      "agents --json": Say.agents(), "scan --json": Say.scan(),
+      "audit tail": Say.log(), "audit verify": (0, #"{"valid":true}"#),
+    ]
     store = Store(tool: script, memory: memory)
   }
 
@@ -22,9 +26,12 @@ import XCTest
     store.openWindow = { opened += 1 }
     let menu = Screen(Menu(store: store), width: 340, height: 500)
     defer { menu.close() }
-    script.answers["scan --json"] = Say.scan(Say.found("a", "move"), Say.found("c", nil, replace: true), unread: #"{"denied":["/p/x"],"size":0,"time":true}"#)
+    script.answers["scan --json"] = Say.scan(
+      Say.found("a", "move"), Say.found("c", nil, replace: true),
+      unread: #"{"denied":["/p/x"],"size":0,"time":true}"#)
     await store.lookAround(again: true)
-    try await menu.expect("4 things to look at", "1 key can move to your vault now", "and 1 more in the window")
+    try await menu.expect(
+      "4 things to look at", "1 key can move to your vault now", "and 1 more in the window")
     XCTAssertFalse(menu.shows("macOS did not let aquaman look everywhere"))
     try await menu.press("Review")
     XCTAssertEqual(store.page, .keys)
@@ -56,27 +63,38 @@ import XCTest
     try await menu.gone("Starting aquaman…")
   }
 
-  /** The app as it is started by hand, with its window open. */
+  /// The app as it is started by hand, with its window open.
   private func started() async throws -> (MenuBarApp, NSWindow, Screen) {
     _ = NSApplication.shared
     let menuBefore = NSApp.mainMenu
     let app = MenuBarApp(store: store)
-    app.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    app.applicationDidFinishLaunching(
+      Notification(name: NSApplication.didFinishLaunchingNotification))
     addTeardownBlock { @MainActor in
-      app.popover.close(); app.window?.close(); app.timer?.invalidate(); NSStatusBar.system.removeStatusItem(app.item); NSApp.mainMenu = menuBefore
+      app.popover.close()
+      app.window?.close()
+      app.timer?.invalidate()
+      NSStatusBar.system.removeStatusItem(app.item)
+      NSApp.mainMenu = menuBefore
     }
     XCTAssertEqual(app.timer?.timeInterval, 300)
     let end = Date() + 5
-    while app.window?.isVisible != true, Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
-    let window = try XCTUnwrap(app.window), screen = Screen(of: window)
-    try await screen.until("the first reading to end") { store.activity != nil && store.logIsWhole != nil && store.agents != nil }
+    while app.window?.isVisible != true, Date() < end {
+      try await Task.sleep(nanoseconds: 20_000_000)
+    }
+    let window = try XCTUnwrap(app.window)
+    let screen = Screen(of: window)
+    try await screen.until("the first reading to end") {
+      store.activity != nil && store.logIsWhole != nil && store.agents != nil
+    }
     return (app, window, screen)
   }
 
   func testOpenedByHandItShowsItsWindowAndCanBeOpenedAgain() async throws {
     let (app, window, screen) = try await started()
     try await screen.expect("Overview", "aquaman is running")
-    XCTAssertEqual(NSApp.mainMenu?.items.compactMap { $0.submenu?.title }, ["Aquaman", "Edit", "Window"])
+    XCTAssertEqual(
+      NSApp.mainMenu?.items.compactMap { $0.submenu?.title }, ["Aquaman", "Edit", "Window"])
     window.close()
     XCTAssertFalse(app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
     XCTAssertTrue(window.isVisible)
@@ -106,7 +124,9 @@ import XCTest
     XCTAssertEqual(app.item.button?.accessibilityLabel(), "aquaman")
     script.answers["audit verify"] = (1, #"{"valid":false}"#)
     await store.lookAround()
-    try await screen.until("a marked icon") { app.item.button?.accessibilityLabel() == "aquaman, needs you" }
+    try await screen.until("a marked icon") {
+      app.item.button?.accessibilityLabel() == "aquaman, needs you"
+    }
     store.attention()
     XCTAssertEqual(outer.menus, 0, "an answer is shown in the window when it is open")
     window.close()
@@ -137,7 +157,8 @@ import XCTest
     let body = try pixel(Mascot.image(pixel: 10), 55, 65)
     XCTAssertGreaterThan(body.redComponent, 0.8)
     XCTAssertTrue(Mascot.image(pixel: 10, template: true).isTemplate)
-    XCTAssertLessThan(try pixel(Mascot.image(pixel: 10, template: true, faded: true), 55, 65).alphaComponent, 0.6)
+    XCTAssertLessThan(
+      try pixel(Mascot.image(pixel: 10, template: true, faded: true), 55, 65).alphaComponent, 0.6)
     let marked = Mascot.image(pixel: 10, mark: true, dark: true)
     XCTAssertFalse(marked.isTemplate)
     XCTAssertGreaterThan(try pixel(marked, 55, 65).blueComponent, 0.9)

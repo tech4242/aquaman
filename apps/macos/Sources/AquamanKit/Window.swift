@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/** The window: a list of places on the left, the chosen one on the right. */
+/// The window: a list of places on the left, the chosen one on the right.
 public struct MainWindow: View {
   @ObservedObject var store: Store
   public init(store: Store) { self.store = store }
@@ -11,11 +11,17 @@ public struct MainWindow: View {
       Sidebar(store: store).frame(width: 208)
       Divider()
       VStack(spacing: 0) {
-        if let n = store.notice { NoticeView(notice: n) { store.notice = nil }.padding(.horizontal, 20).padding(.top, 12) }
+        if let n = store.notice {
+          NoticeView(notice: n) { store.notice = nil }.padding(.horizontal, 20).padding(.top, 12)
+        }
         page.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         if let b = store.busy ?? (store.scanning ? "Reading files on this Mac…" : nil) {
           Divider()
-          HStack(spacing: 8) { ProgressView().controlSize(.small); Text(b).foregroundStyle(.secondary); Spacer() }.padding(.horizontal, 20).padding(.vertical, 8)
+          HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(b).foregroundStyle(.secondary)
+            Spacer()
+          }.padding(.horizontal, 20).padding(.vertical, 8)
         }
       }.background(Color(nsColor: .textBackgroundColor))
     }.frame(minWidth: 860, minHeight: 520)
@@ -27,7 +33,12 @@ public struct MainWindow: View {
     case .keys: Keys(store: store)
     case .activity: ActivityPage(store: store)
     case .settings: SettingsPage(store: store)
-    case .agent(let name): if let a = store.agent(name) { AgentPage(store: store, agent: a) } else { Empty("This agent is not on this Mac any more.") }
+    case .agent(let name):
+      if let a = store.agent(name) {
+        AgentPage(store: store, agent: a)
+      } else {
+        Empty("This agent is not on this Mac any more.")
+      }
     }
   }
 }
@@ -40,8 +51,14 @@ struct Sidebar: View {
       place(.keys, "Keys", "key", count: store.entries.count)
       place(.activity, "Activity", "list.bullet.rectangle", count: 0)
       if let agents = store.agents, !agents.isEmpty {
-        Text("Agents").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.top, 15).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
-        ForEach(agents) { a in place(.agent(a.name), a.title, a.hasSwitch ? "cpu" : "terminal", count: 0, alarm: store.trouble(a)) }
+        Text("Agents").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+          .padding(.horizontal, 8).padding(.top, 15).padding(.bottom, 4).accessibilityAddTraits(
+            .isHeader)
+        ForEach(agents) { a in
+          place(
+            .agent(a.name), a.title, a.hasSwitch ? "cpu" : "terminal", count: 0,
+            alarm: store.trouble(a))
+        }
       }
       Spacer()
       Divider().padding(.bottom, 6)
@@ -59,15 +76,22 @@ struct Sidebar: View {
     .frame(maxHeight: .infinity).background(Color(nsColor: .windowBackgroundColor))
   }
 
-  private func place(_ page: Page, _ title: String, _ symbol: String, count: Int, alarm: Bool = false) -> some View {
+  private func place(
+    _ page: Page, _ title: String, _ symbol: String, count: Int, alarm: Bool = false
+  ) -> some View {
     let on = store.page == page
-    return Button { store.page = page } label: {
+    return Button {
+      store.page = page
+    } label: {
       HStack(spacing: 8) {
         Image(systemName: symbol).frame(width: 18)
         Text(title)
         Spacer(minLength: 4)
         if alarm { Dot(.red).accessibilityLabel("needs a look") }
-        if count > 0 { Text("\(count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(on ? Color.white : .secondary) }
+        if count > 0 {
+          Text("\(count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(
+            on ? Color.white : .secondary)
+        }
       }
       .padding(.horizontal, 8).padding(.vertical, 5).contentShape(Rectangle())
       .foregroundStyle(on ? Color.white : .primary)
@@ -76,11 +100,15 @@ struct Sidebar: View {
   }
 }
 
-/** A page's title, and what can be done on the page. */
+/// A page's title, and what can be done on the page.
 struct Bar<C: View>: View {
   let title: String, detail: String?
   @ViewBuilder let actions: C
-  init(_ title: String, _ detail: String? = nil, @ViewBuilder actions: () -> C) { self.title = title; self.detail = detail; self.actions = actions() }
+  init(_ title: String, _ detail: String? = nil, @ViewBuilder actions: () -> C) {
+    self.title = title
+    self.detail = detail
+    self.actions = actions()
+  }
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 10) {
@@ -96,7 +124,12 @@ struct Bar<C: View>: View {
 
 struct PageBody<C: View>: View {
   @ViewBuilder let content: C
-  var body: some View { ScrollView { VStack(alignment: .leading, spacing: 18) { content }.padding(20).frame(maxWidth: .infinity, alignment: .leading) } }
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) { content }.padding(20).frame(
+        maxWidth: .infinity, alignment: .leading)
+    }
+  }
 }
 
 // MARK: overview
@@ -105,27 +138,46 @@ struct Overview: View {
   @ObservedObject var store: Store
   var body: some View {
     VStack(spacing: 0) {
-      Bar("Overview") { Button("Check again") { Task { await store.lookAround(again: true) } }.disabled(store.scanning || store.busy != nil) }
+      Bar("Overview") {
+        Button("Check again") { Task { await store.lookAround(again: true) } }.disabled(
+          store.scanning || store.busy != nil)
+      }
       PageBody {
         Sea(title: store.headline, detail: store.summary)
         if !store.looked {
-          Card { VStack(alignment: .leading, spacing: 10) {
-            Text("Which keys are lying around?").font(.system(size: 15, weight: .semibold))
-            Text("aquaman looks for API keys in plain text in your projects and agent settings. It only reads.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ChatSwitch(store: store)
-            Button("Look for keys") { Task { await store.lookAround(again: true) } }.buttonStyle(.borderedProminent).controlSize(.large).disabled(store.scanning)
-          }.padding(14) }
+          Card {
+            VStack(alignment: .leading, spacing: 10) {
+              Text("Which keys are lying around?").font(.system(size: 15, weight: .semibold))
+              Text(
+                "aquaman looks for API keys in plain text in your projects and agent settings. It only reads."
+              ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+              ChatSwitch(store: store)
+              Button("Look for keys") { Task { await store.lookAround(again: true) } }.buttonStyle(
+                .borderedProminent
+              ).controlSize(.large).disabled(store.scanning)
+            }.padding(14)
+          }
         }
         let todos = store.todos
-        if !todos.isEmpty { Section("Needs you") { Rows(todos) { TodoRow(store: store, todo: $0) } } }
+        if !todos.isEmpty {
+          Section("Needs you") { Rows(todos) { TodoRow(store: store, todo: $0) } }
+        }
         if let agents = store.agents, !agents.isEmpty {
-          Section("Your agents") { Rows(agents) { a in
-            let s = store.state(a)
-            Row(title: a.title, detail: a.version ?? "", dot: s.dot, note: s.text) { store.page = .agent(a.name) }
-          } }
+          Section("Your agents") {
+            Rows(agents) { a in
+              let s = store.state(a)
+              Row(title: a.title, detail: a.version ?? "", dot: s.dot, note: s.text) {
+                store.page = .agent(a.name)
+              }
+            }
+          }
         }
         let good = store.working
-        if !good.isEmpty { Section("Working") { Rows(good) { w in Row(title: w.title, detail: w.detail, dot: .green, open: nil) } } }
+        if !good.isEmpty {
+          Section("Working") {
+            Rows(good) { w in Row(title: w.title, detail: w.detail, dot: .green, open: nil) }
+          }
+        }
       }
     }
   }
@@ -138,19 +190,26 @@ struct TodoRow: View {
     HStack(spacing: 11) {
       Dot(todo.urgent ? .red : .orange)
       VStack(alignment: .leading, spacing: 1) {
-        Text(todo.title).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+        Text(todo.title).font(.system(size: 13, weight: .semibold)).fixedSize(
+          horizontal: false, vertical: true)
         Small(todo.detail)
       }
       Spacer(minLength: 8)
-      if let c = todo.copies { CopyButton(todo.button, c) }
-      else { Button(todo.button) { todo.act(store); if todo.shows { store.openWindow() } }.disabled(store.busy != nil && !todo.shows) }
+      if let c = todo.copies {
+        CopyButton(todo.button, c)
+      } else {
+        Button(todo.button) {
+          todo.act(store)
+          if todo.shows { store.openWindow() }
+        }.disabled(store.busy != nil && !todo.shows)
+      }
     }.padding(.horizontal, 13).padding(.vertical, 9)
   }
 }
 
-/** The octopus in its sea, drawn in squares like the website. */
+/// The octopus in its sea, drawn in squares like the website.
 struct Sea: View {
-  /** Off in tests, whose windows nobody sees and nothing slows down. */
+  /// Off in tests, whose windows nobody sees and nothing slows down.
   static var moves = true
   let title: String, detail: String
   @Environment(\.accessibilityReduceMotion) private var still
@@ -159,27 +218,39 @@ struct Sea: View {
   var body: some View {
     HStack(spacing: 16) {
       Image(nsImage: Mascot.image(pixel: 5)).interpolation(.none).accessibilityHidden(true)
-        .offset(y: up ? -4 : 2).animation(still ? nil : .easeInOut(duration: 2.4).repeatForever(autoreverses: true), value: up)
+        .offset(y: up ? -4 : 2).animation(
+          still ? nil : .easeInOut(duration: 2.4).repeatForever(autoreverses: true), value: up)
       VStack(alignment: .leading, spacing: 2) {
-        Text(title).font(.system(size: 18, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+        Text(title).font(.system(size: 18, weight: .bold)).fixedSize(
+          horizontal: false, vertical: true)
         Text(detail).fixedSize(horizontal: false, vertical: true)
       }.foregroundStyle(.white).padding(.top, 34)
       Spacer()
     }
     .padding(.horizontal, 18).frame(height: 128)
-    .background(Canvas { g, size in
-      let dark = scheme == .dark
-      let sky = dark ? Color(red: 0.07, green: 0.21, blue: 0.27) : Color(red: 0.75, green: 0.90, blue: 0.92)
-      let sea = dark ? Color(red: 0.04, green: 0.35, blue: 0.44) : Color(red: 0.04, green: 0.44, blue: 0.54)
-      let deep = dark ? Color(red: 0.03, green: 0.25, blue: 0.31) : Color(red: 0.02, green: 0.35, blue: 0.43)
-      g.fill(Path(CGRect(origin: .zero, size: size)), with: .color(sky))
-      for (top, color, shift) in [(42.0, sea, 0), (92.0, deep, 3)] {
-        for i in 0...Int(size.width / 8) {
-          let y = top + [0, 0, 4, 8, 8, 4][(i + shift) % 6]
-          g.fill(Path(CGRect(x: Double(i) * 8, y: y, width: 8.5, height: size.height - y)), with: .color(color))
+    .background(
+      Canvas { g, size in
+        let dark = scheme == .dark
+        let sky =
+          dark
+          ? Color(red: 0.07, green: 0.21, blue: 0.27) : Color(red: 0.75, green: 0.90, blue: 0.92)
+        let sea =
+          dark
+          ? Color(red: 0.04, green: 0.35, blue: 0.44) : Color(red: 0.04, green: 0.44, blue: 0.54)
+        let deep =
+          dark
+          ? Color(red: 0.03, green: 0.25, blue: 0.31) : Color(red: 0.02, green: 0.35, blue: 0.43)
+        g.fill(Path(CGRect(origin: .zero, size: size)), with: .color(sky))
+        for (top, color, shift) in [(42.0, sea, 0), (92.0, deep, 3)] {
+          for i in 0...Int(size.width / 8) {
+            let y = top + [0, 0, 4, 8, 8, 4][(i + shift) % 6]
+            g.fill(
+              Path(CGRect(x: Double(i) * 8, y: y, width: 8.5, height: size.height - y)),
+              with: .color(color))
+          }
         }
       }
-    })
+    )
     .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine)
     .onAppear { up = Self.moves }
   }
@@ -195,34 +266,64 @@ struct Keys: View {
     let ready = store.keys("move")
     VStack(spacing: 0) {
       Bar("Keys") {
-        Picker("Show", selection: $store.filter) { ForEach(Entry.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
-        TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 150).accessibilityLabel("Search")
-        if ready.count > 1 { Button("Move \(ready.count) keys") { Task { await store.move(ready) } }.buttonStyle(.borderedProminent).disabled(store.busy != nil) }
+        Picker("Show", selection: $store.filter) {
+          ForEach(Entry.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+        TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 150)
+          .accessibilityLabel("Search")
+        if ready.count > 1 {
+          Button("Move \(ready.count) keys") { Task { await store.move(ready) } }.buttonStyle(
+            .borderedProminent
+          ).disabled(store.busy != nil)
+        }
       }
       HStack(spacing: 0) {
         if groups.isEmpty {
-          if !search.isEmpty { Empty("No key has that name.") }
-          else if store.filter == .vault { Empty("Nothing is in your vault yet.") }
-          else if store.scanning && store.scan == nil { Empty("Looking…") }
-          else if store.scan == nil { Empty(store.lookFailed ? "The last look did not finish." : "Nobody has looked for keys yet.", "Look for keys") { Task { await store.lookAround(again: true) } } }
-          else { Empty(store.filter == .plain ? "No keys in plain text." : "No keys were found.") }
+          if !search.isEmpty {
+            Empty("No key has that name.")
+          } else if store.filter == .vault {
+            Empty("Nothing is in your vault yet.")
+          } else if store.scanning && store.scan == nil {
+            Empty("Looking…")
+          } else if store.scan == nil {
+            Empty(
+              store.lookFailed
+                ? "The last look did not finish." : "Nobody has looked for keys yet.",
+              "Look for keys"
+            ) { Task { await store.lookAround(again: true) } }
+          } else {
+            Empty(store.filter == .plain ? "No keys in plain text." : "No keys were found.")
+          }
         } else {
-          PageBody { ForEach(groups, id: \.group) { g in
-            VStack(alignment: .leading, spacing: 6) {
-              HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(g.group).font(.system(size: 13, weight: .semibold))
-                if let f = g.entries.first?.file, !f.isEmpty { Small(tilde(f)).lineLimit(1).truncationMode(.middle) }
+          PageBody {
+            ForEach(groups, id: \.group) { g in
+              VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                  Text(g.group).font(.system(size: 13, weight: .semibold))
+                  if let f = g.entries.first?.file, !f.isEmpty {
+                    Small(tilde(f)).lineLimit(1).truncationMode(.middle)
+                  }
+                }
+                Card {
+                  VStack(spacing: 0) {
+                    ForEach(g.entries) { e in
+                      if e.id != g.entries.first?.id { Divider() }
+                      KeyLine(entry: e, on: store.selected == e.id) {
+                        store.selected = store.selected == e.id ? nil : e.id
+                      }
+                    }
+                  }
+                }
               }
-              Card { VStack(spacing: 0) { ForEach(g.entries) { e in
-                if e.id != g.entries.first?.id { Divider() }
-                KeyLine(entry: e, on: store.selected == e.id) { store.selected = store.selected == e.id ? nil : e.id }
-              } } }
             }
-          } }
+          }
         }
         if let e = store.selected.flatMap(store.entry) {
           Divider()
-          ScrollView { VStack(alignment: .leading, spacing: 14) { detail(e) }.padding(18).frame(maxWidth: .infinity, alignment: .leading) }.frame(width: 320).id(e.id)
+          ScrollView {
+            VStack(alignment: .leading, spacing: 14) { detail(e) }.padding(18).frame(
+              maxWidth: .infinity, alignment: .leading)
+          }.frame(width: 320).id(e.id)
         }
       }
     }
@@ -233,7 +334,11 @@ struct Keys: View {
     case .vault(let k): VaultDetail(store: store, key: k)
     case .agent(let k):
       Title(e.name, "\(e.group) · \(e.detail)")
-      Text(store.agent(k.host)?.access == "off" ? "The key is in your vault. \(e.group) can no longer use it." : "The key is in your vault. \(e.group) sends its requests to aquaman, which adds the key. \(e.group)'s settings hold a local token.").fixedSize(horizontal: false, vertical: true)
+      Text(
+        store.agent(k.host)?.access == "off"
+          ? "The key is in your vault. \(e.group) can no longer use it."
+          : "The key is in your vault. \(e.group) sends its requests to aquaman, which adds the key. \(e.group)'s settings hold a local token."
+      ).fixedSize(horizontal: false, vertical: true)
       Button("Open \(k.called)") { store.page = .agent(k.host) }
     }
   }
@@ -246,11 +351,17 @@ struct KeyLine: View {
     Button(action: open) {
       HStack(spacing: 10) {
         Dot(entry.dot)
-        Text(entry.name).font(.system(size: 12.5, weight: .medium)).frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
-        Text(entry.state).frame(width: 140, alignment: .leading).foregroundStyle(on ? Color.white : .secondary)
-        Text(entry.detail).frame(width: 128, alignment: .leading).foregroundStyle(on ? Color.white : .secondary)
-      }.lineLimit(1).truncationMode(.middle).padding(.horizontal, 13).padding(.vertical, 8).contentShape(Rectangle())
-        .foregroundStyle(on ? Color.white : .primary).background(on ? Color.accentColor : over ? Color.primary.opacity(0.05) : .clear)
+        Text(entry.name).font(.system(size: 12.5, weight: .medium)).frame(
+          maxWidth: .infinity, alignment: .leading
+        ).layoutPriority(1)
+        Text(entry.state).frame(width: 140, alignment: .leading).foregroundStyle(
+          on ? Color.white : .secondary)
+        Text(entry.detail).frame(width: 128, alignment: .leading).foregroundStyle(
+          on ? Color.white : .secondary)
+      }.lineLimit(1).truncationMode(.middle).padding(.horizontal, 13).padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .foregroundStyle(on ? Color.white : .primary).background(
+          on ? Color.accentColor : over ? Color.primary.opacity(0.05) : .clear)
     }.buttonStyle(.plain).onHover { over = $0 }.accessibilityAddTraits(on ? .isSelected : [])
   }
 }
@@ -263,30 +374,55 @@ struct ActivityPage: View {
   var body: some View {
     let all = store.activity ?? []
     let agents = (store.agents ?? []).filter(\.hasSwitch).map(\.title)
-    let mine = all.filter { a in who == "All" || (who == "Blocked" ? a.result == "blocked" : who == "Projects" ? a.caller.hasPrefix("project:") : a.caller == "agent:\(who.lowercased())") }
+    let mine = all.filter { a in
+      who == "All"
+        || (who == "Blocked"
+          ? a.result == "blocked"
+          : who == "Projects"
+            ? a.caller.hasPrefix("project:") : a.caller == "agent:\(who.lowercased())")
+    }
     VStack(spacing: 0) {
       Bar("Activity") {
-        Picker("Show", selection: $who) { ForEach(["All", "Projects"] + agents + ["Blocked"], id: \.self) { Text($0).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
+        Picker("Show", selection: $who) {
+          ForEach(["All", "Projects"] + agents + ["Blocked"], id: \.self) { Text($0).tag($0) }
+        }.pickerStyle(.segmented).labelsHidden().fixedSize()
       }
-      if mine.isEmpty { Empty(store.activity == nil ? (store.activityFailed ? "The activity log could not be read." : "One moment…") : who == "All" ? "Nothing has used your keys yet." : "Nothing here.") } else { ActivityTable(entries: mine).padding(.horizontal, 12).padding(.top, 8) }
+      if mine.isEmpty {
+        Empty(
+          store.activity == nil
+            ? (store.activityFailed ? "The activity log could not be read." : "One moment…")
+            : who == "All" ? "Nothing has used your keys yet." : "Nothing here.")
+      } else {
+        ActivityTable(entries: mine).padding(.horizontal, 12).padding(.top, 8)
+      }
       Divider()
-      Small("Every request that used a key, and what aquaman blocked. Keys and message contents are never written down.").padding(10)
+      Small(
+        "Every request that used a key, and what aquaman blocked. Keys and message contents are never written down."
+      ).padding(10)
     }
   }
 }
 
-/** The host a request was sent to. What was blocked went nowhere. */
-func wentTo(_ a: Activity) -> String { a.to ?? (a.kind != "request" ? "" : a.sent == true ? "Your own service" : "Not sent") }
+/// The host a request was sent to. What was blocked went nowhere.
+func wentTo(_ a: Activity) -> String {
+  a.to ?? (a.kind != "request" ? "" : a.sent == true ? "Your own service" : "Not sent")
+}
 
 struct ActivityTable: View {
   let entries: [Activity]
   var body: some View {
     Table(entries) {
-      TableColumn("Time") { Text(clock($0.at)).monospacedDigit().foregroundStyle(.secondary) }.width(min: 60, ideal: 80, max: 140)
+      TableColumn("Time") { Text(clock($0.at)).monospacedDigit().foregroundStyle(.secondary) }
+        .width(min: 60, ideal: 80, max: 140)
       TableColumn("Who") { Text(callerName($0.caller, kind: $0.kind)) }.width(min: 65, ideal: 90)
       TableColumn("Service") { Text(serviceName($0.service)) }.width(min: 65, ideal: 75)
-      TableColumn("Went to") { a in Text(wentTo(a)).foregroundStyle(.secondary).truncationMode(.middle).help(wentTo(a)) }.width(min: 80, ideal: 135)
-      TableColumn("What") { a in Text(a.what).font(.system(size: 11.5, design: .monospaced)).truncationMode(.middle).help(a.error.map { "\(a.what)\n\($0)" } ?? a.what) }.width(min: 110, ideal: 215)
+      TableColumn("Went to") { a in
+        Text(wentTo(a)).foregroundStyle(.secondary).truncationMode(.middle).help(wentTo(a))
+      }.width(min: 80, ideal: 135)
+      TableColumn("What") { a in
+        Text(a.what).font(.system(size: 11.5, design: .monospaced)).truncationMode(.middle).help(
+          a.error.map { "\(a.what)\n\($0)" } ?? a.what)
+      }.width(min: 110, ideal: 215)
       TableColumn("Result") { a in Result(entry: a) }.width(min: 95, ideal: 100)
     }.tableStyle(.inset).alternatingRowBackgrounds(.disabled).scrollContentBackground(.hidden)
   }
@@ -295,13 +431,17 @@ struct ActivityTable: View {
 struct Result: View {
   let entry: Activity
   var body: some View {
-    let (text, color): (String, Color) = switch entry.result {
-    case "ok": (entry.kind == "change" ? "Done" : "Allowed", .green)
-    case "blocked": ("Blocked", .red)
-    case "failed": (entry.status.map { "Failed, \($0)" } ?? "Failed", .orange)
-    default: ("No answer yet", .secondary)
-    }
-    HStack(spacing: 6) { Dot(color); Text(text) }.help(entry.error ?? text)
+    let (text, color): (String, Color) =
+      switch entry.result {
+      case "ok": (entry.kind == "change" ? "Done" : "Allowed", .green)
+      case "blocked": ("Blocked", .red)
+      case "failed": (entry.status.map { "Failed, \($0)" } ?? "Failed", .orange)
+      default: ("No answer yet", .secondary)
+      }
+    HStack(spacing: 6) {
+      Dot(color)
+      Text(text)
+    }.help(entry.error ?? text)
   }
 }
 
@@ -313,40 +453,96 @@ struct AgentPage: View {
   var body: some View {
     let state = store.state(agent)
     VStack(spacing: 0) {
-      Bar(agent.title, agent.version) { Button("Check connection") { Task { await store.check(agent) } }.disabled(store.busy != nil) }
+      Bar(agent.title, agent.version) {
+        Button("Check connection") { Task { await store.check(agent) } }.disabled(store.busy != nil)
+      }
       PageBody {
-        Card { VStack(spacing: 0) {
-          HStack(spacing: 11) {
-            Dot(state.dot)
-            VStack(alignment: .leading, spacing: 1) { Text(state.text).font(.system(size: 13, weight: .semibold)); Small(how) }
-            Spacer()
-          }.padding(13)
-          if let p = agent.problem { Divider(); Step(p.text, p.fix.map { [$0] } ?? []) }
-          if agent.connected == false, agent.access != "off", held.isEmpty { Divider(); Step("To connect it, open the Terminal app and paste:", [connect]) }
-          if agent.hasSwitch, agent.access == nil { Divider(); Small("Start aquaman to see or change whether \(agent.title) may use your keys.").padding(13) }
-          if agent.hasSwitch, let access = agent.access {
-            Divider()
-            Toggle(isOn: Binding(get: { access == "on" }, set: { on in Task { await store.setAccess(agent, on) } })) {
-              VStack(alignment: .leading, spacing: 1) { Text("May use your keys"); Small("Off takes effect at once, also for requests under way. Turning it on again asks you.") }.frame(maxWidth: .infinity, alignment: .leading)
-            }.toggleStyle(.switch).accessibilityLabel("May use your keys").disabled(store.busy != nil).padding(13)
+        Card {
+          VStack(spacing: 0) {
+            HStack(spacing: 11) {
+              Dot(state.dot)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(state.text).font(.system(size: 13, weight: .semibold))
+                Small(how)
+              }
+              Spacer()
+            }.padding(13)
+            if let p = agent.problem {
+              Divider()
+              Step(p.text, p.fix.map { [$0] } ?? [])
+            }
+            if agent.connected == false, agent.access != "off", held.isEmpty {
+              Divider()
+              Step("To connect it, open the Terminal app and paste:", [connect])
+            }
+            if agent.hasSwitch, agent.access == nil {
+              Divider()
+              Small("Start aquaman to see or change whether \(agent.title) may use your keys.")
+                .padding(13)
+            }
+            if agent.hasSwitch, let access = agent.access {
+              Divider()
+              Toggle(
+                isOn: Binding(
+                  get: { access == "on" }, set: { on in Task { await store.setAccess(agent, on) } })
+              ) {
+                VStack(alignment: .leading, spacing: 1) {
+                  Text("May use your keys")
+                  Small(
+                    "Off takes effect at once, also for requests under way. Turning it on again asks you."
+                  )
+                }.frame(maxWidth: .infinity, alignment: .leading)
+              }.toggleStyle(.switch).accessibilityLabel("May use your keys").disabled(
+                store.busy != nil
+              ).padding(13)
+            }
           }
-        } }
-        if !held.isEmpty { Section("Keys it can read in its own settings") { Rows(held) { k in
-          Row(title: k.places.first?.name.map(lastPart) ?? k.label, detail: "\(k.label) · \(tilde(k.places.first?.file ?? ""))", dot: .red) { store.show(key: "f:\(k.ref)") }
-        } } }
-        if let reply = store.checks[agent.name] { Section(reply.ok ? "Connection checked: all fine" : "Connection checked") { Checks(reply: reply) } }
+        }
+        if !held.isEmpty {
+          Section("Keys it can read in its own settings") {
+            Rows(held) { k in
+              Row(
+                title: k.places.first?.name.map(lastPart) ?? k.label,
+                detail: "\(k.label) · \(tilde(k.places.first?.file ?? ""))", dot: .red
+              ) { store.show(key: "f:\(k.ref)") }
+            }
+          }
+        }
+        if let reply = store.checks[agent.name] {
+          Section(reply.ok ? "Connection checked: all fine" : "Connection checked") {
+            Checks(reply: reply)
+          }
+        }
         Section(agent.access == "off" ? "What it can use once you turn it on" : "What it can use") {
-          if uses.isEmpty { Small("Nothing yet.") } else { Rows(uses) { u in Row(title: u.title, detail: u.detail, dot: agent.access == "off" ? .secondary : .green, open: nil) } }
+          if uses.isEmpty {
+            Small("Nothing yet.")
+          } else {
+            Rows(uses) { u in
+              Row(
+                title: u.title, detail: u.detail, dot: agent.access == "off" ? .secondary : .green,
+                open: nil)
+            }
+          }
         }
         if agent.hasSwitch {
           let mine = (store.activity ?? []).filter { $0.caller == "agent:\(agent.name)" }.prefix(8)
           Section("Recent activity") {
-            if mine.isEmpty { Small("No request under its own name yet. One that was set up earlier appears in Activity as “An agent”.") } else { Rows(Array(mine)) { a in HStack(spacing: 12) {
-              Text(clock(a.at)).monospacedDigit().foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
-              Text(serviceName(a.service)).frame(width: 90, alignment: .leading)
-              Text(a.what).font(.system(size: 11.5, design: .monospaced)).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-              Result(entry: a).frame(width: 110, alignment: .leading)
-            }.padding(.horizontal, 13).padding(.vertical, 7) } }
+            if mine.isEmpty {
+              Small(
+                "No request under its own name yet. One that was set up earlier appears in Activity as “An agent”."
+              )
+            } else {
+              Rows(Array(mine)) { a in
+                HStack(spacing: 12) {
+                  Text(clock(a.at)).monospacedDigit().foregroundStyle(.secondary).frame(
+                    width: 90, alignment: .leading)
+                  Text(serviceName(a.service)).frame(width: 90, alignment: .leading)
+                  Text(a.what).font(.system(size: 11.5, design: .monospaced)).lineLimit(1)
+                    .truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+                  Result(entry: a).frame(width: 110, alignment: .leading)
+                }.padding(.horizontal, 13).padding(.vertical, 7)
+              }
+            }
           }
         }
       }
@@ -354,32 +550,63 @@ struct AgentPage: View {
   }
   private var held: [FoundKey] { store.held(by: agent) }
   private var how: String {
-    if agent.access == "off" { return "aquaman refuses its requests. The keys are still in your vault." }
-    if !held.isEmpty { return "It can read \(held.count == 1 ? "a key" : "\(held.count) keys") in its own settings." }
-    if agent.connected != true { return agent.connected == nil ? "Its settings could not be read." : "aquaman gives it nothing yet." }
-    return agent.hasSwitch ? "It holds a local token, a stand-in that works only on this Mac. aquaman adds the real key to each request, so \(agent.title) does not hold it."
+    if agent.access == "off" {
+      return "aquaman refuses its requests. The keys are still in your vault."
+    }
+    if !held.isEmpty {
+      return "It can read \(held.count == 1 ? "a key" : "\(held.count) keys") in its own settings."
+    }
+    if agent.connected != true {
+      return agent.connected == nil
+        ? "Its settings could not be read." : "aquaman gives it nothing yet."
+    }
+    return agent.hasSwitch
+      ? "It holds a local token, a stand-in that works only on this Mac. aquaman adds the real key to each request, so \(agent.title) does not hold it."
       : "aquaman gives its commands the keys a project names, one command at a time."
   }
-  private var connect: String { ["openclaw": "aquaman openclaw setup", "hermes": "aquaman hermes setup", "claude-code": "aquaman coder setup claude-code"][agent.name] ?? "aquaman coder setup codex" }
-  private struct Use: Identifiable { var id: String { title + detail }; var title: String; var detail: String }
+  private var connect: String {
+    [
+      "openclaw": "aquaman openclaw setup", "hermes": "aquaman hermes setup",
+      "claude-code": "aquaman coder setup claude-code",
+    ][agent.name] ?? "aquaman coder setup codex"
+  }
+  private struct Use: Identifiable {
+    var id: String { title + detail }
+    var title: String
+    var detail: String
+  }
   private var uses: [Use] {
-    (agent.routes ?? []).map { r in Use(title: serviceName(r), detail: "Requests go through aquaman") }
-      + (agent.projects ?? []).map { p in Use(title: p.name, detail: "\(serviceName(p.service)) · \(p.project)\(p.routed ? " · the app gets a local token" : "")") }
+    (agent.routes ?? []).map { r in
+      Use(title: serviceName(r), detail: "Requests go through aquaman")
+    }
+      + (agent.projects ?? []).map { p in
+        Use(
+          title: p.name,
+          detail:
+            "\(serviceName(p.service)) · \(p.project)\(p.routed ? " · the app gets a local token" : "")"
+        )
+      }
   }
 }
 
-/** Something to do outside this app, with the command to paste. */
+/// Something to do outside this app, with the command to paste.
 struct Step: View {
   let text: String, commands: [String]
-  init(_ text: String, _ commands: [String]) { self.text = text; self.commands = commands }
+  init(_ text: String, _ commands: [String]) {
+    self.text = text
+    self.commands = commands
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-      ForEach(commands, id: \.self) { c in HStack(alignment: .firstTextBaseline) {
-        Text(c).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-        Spacer(minLength: 4)
-        if isCommandLine(c) { CopyButton("Copy", c) }
-      } }
+      ForEach(commands, id: \.self) { c in
+        HStack(alignment: .firstTextBaseline) {
+          Text(c).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          Spacer(minLength: 4)
+          if isCommandLine(c) { CopyButton("Copy", c) }
+        }
+      }
     }.padding(13).frame(maxWidth: .infinity, alignment: .leading)
   }
 }
@@ -390,13 +617,19 @@ struct Checks: View {
   var body: some View {
     let bad = reply.checks.filter(\.bad)
     let shown = all ? reply.checks : bad
-    if !shown.isEmpty { Rows(shown.enumerated().map { Numbered(id: $0.offset, value: $0.element) }) { c in
-      HStack(alignment: .top, spacing: 0) {
-        Dot(c.value.bad ? .red : c.value.result == "note" ? .secondary : .green).padding(.top, 18).padding(.leading, 13)
-        Step(c.value.said, c.value.bad ? c.value.fix?.lines ?? [] : [])
+    if !shown.isEmpty {
+      Rows(shown.enumerated().map { Numbered(id: $0.offset, value: $0.element) }) { c in
+        HStack(alignment: .top, spacing: 0) {
+          Dot(c.value.bad ? .red : c.value.result == "note" ? .secondary : .green).padding(.top, 18)
+            .padding(.leading, 13)
+          Step(c.value.said, c.value.bad ? c.value.fix?.lines ?? [] : [])
+        }
       }
-    } }
-    if bad.count < reply.checks.count { Button(all ? "Show less" : "Show all \(reply.checks.count) checks") { all.toggle() }.buttonStyle(.link) }
+    }
+    if bad.count < reply.checks.count {
+      Button(all ? "Show less" : "Show all \(reply.checks.count) checks") { all.toggle() }
+        .buttonStyle(.link)
+    }
   }
 }
 
@@ -408,19 +641,37 @@ struct SettingsPage: View {
     VStack(spacing: 0) {
       Bar("Settings") { Button("Help") { Outside.open(URL(string: "https://aquaman.sh/docs")!) } }
       PageBody {
-        Card { VStack(spacing: 0) {
-          Toggle(isOn: Binding(get: { store.vault?.daemon.starts_at_login ?? false }, set: { on in Task { await store.setLogin(on) } })) {
-            VStack(alignment: .leading, spacing: 1) { Text("Start at login"); Small("Apps and agents whose keys are in your vault need aquaman running.") }.frame(maxWidth: .infinity, alignment: .leading)
-          }.toggleStyle(.switch).accessibilityLabel("Start at login").disabled(store.busy != nil || store.vault == nil).padding(13)
-          Divider()
-          ChatSwitch(store: store).padding(13)
-        } }
-        Card { VStack(spacing: 0) {
-          line("Vault", store.vaultName ?? "not known", "To use another one, open the Terminal app and paste: aquaman setup")
-          Divider()
-          line("aquaman command", store.vault?.version ?? "not found", nil)
-          if let v = store.appVersion { Divider(); line("This app", v, nil) }
-        } }
+        Card {
+          VStack(spacing: 0) {
+            Toggle(
+              isOn: Binding(
+                get: { store.vault?.daemon.starts_at_login ?? false },
+                set: { on in Task { await store.setLogin(on) } })
+            ) {
+              VStack(alignment: .leading, spacing: 1) {
+                Text("Start at login")
+                Small("Apps and agents whose keys are in your vault need aquaman running.")
+              }.frame(maxWidth: .infinity, alignment: .leading)
+            }.toggleStyle(.switch).accessibilityLabel("Start at login").disabled(
+              store.busy != nil || store.vault == nil
+            ).padding(13)
+            Divider()
+            ChatSwitch(store: store).padding(13)
+          }
+        }
+        Card {
+          VStack(spacing: 0) {
+            line(
+              "Vault", store.vaultName ?? "not known",
+              "To use another one, open the Terminal app and paste: aquaman setup")
+            Divider()
+            line("aquaman command", store.vault?.version ?? "not found", nil)
+            if let v = store.appVersion {
+              Divider()
+              line("This app", v, nil)
+            }
+          }
+        }
         HStack {
           Small("Quitting closes this window and the menu. aquaman goes on working for your apps.")
           Spacer()
@@ -430,16 +681,28 @@ struct SettingsPage: View {
     }
   }
   private func line(_ a: String, _ b: String, _ note: String?) -> some View {
-    HStack { VStack(alignment: .leading, spacing: 1) { Text(a); if let note { Small(note) } }; Spacer(); Text(b).foregroundStyle(.secondary).textSelection(.enabled) }.padding(13)
+    HStack {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(a)
+        if let note { Small(note) }
+      }
+      Spacer()
+      Text(b).foregroundStyle(.secondary).textSelection(.enabled)
+    }.padding(13)
   }
 }
 
 struct Empty: View {
   let text: String, button: String?, act: () -> Void
-  init(_ text: String, _ button: String? = nil, act: @escaping () -> Void = {}) { self.text = text; self.button = button; self.act = act }
+  init(_ text: String, _ button: String? = nil, act: @escaping () -> Void = {}) {
+    self.text = text
+    self.button = button
+    self.act = act
+  }
   var body: some View {
     VStack(spacing: 14) {
-      Image(nsImage: Mascot.image(pixel: 3)).interpolation(.none).opacity(0.7).accessibilityHidden(true)
+      Image(nsImage: Mascot.image(pixel: 3)).interpolation(.none).opacity(0.7).accessibilityHidden(
+        true)
       Text(text).foregroundStyle(.secondary)
       if let button { Button(button, action: act) }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)

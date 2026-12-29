@@ -1,23 +1,34 @@
 import XCTest
+
 @testable import AquamanKit
 
-/** The app reads what the commands print: the files are written from real output, and the engine's tests hold its output to them. */
+/// The app reads what the commands print: the files are written from real output, and the engine's tests hold its output to them.
 final class ContractTests: XCTestCase {
   private func answer<T: Decodable>(_ type: T.Type, _ name: String) async throws -> T {
-    let root = (1...5).reduce(URL(fileURLWithPath: #filePath)) { at, _ in at.deletingLastPathComponent() }
+    let root = (1...5).reduce(URL(fileURLWithPath: #filePath)) { at, _ in
+      at.deletingLastPathComponent()
+    }
     let script = Script()
-    script.answers["x"] = (0, try String(contentsOf: root.appendingPathComponent("test/fixtures/app-contract/\(name).json"), encoding: .utf8))
+    script.answers["x"] = (
+      0,
+      try String(
+        contentsOf: root.appendingPathComponent("test/fixtures/app-contract/\(name).json"),
+        encoding: .utf8)
+    )
     return try await script.ask(type, ["x"])
   }
 
   func testEveryAnswerIsRead() async throws {
     let scan = try await answer(ScanReply.self, "scan")
     XCTAssertEqual(scan.keys.first { $0.action == "move" }?.target?.service, "openai")
-    XCTAssertEqual(scan.keys.first { $0.action == "host" }.flatMap(Store.hostArguments), ["move", "hermes"])
+    XCTAssertEqual(
+      scan.keys.first { $0.action == "host" }.flatMap(Store.hostArguments), ["move", "hermes"])
     let keys = try await answer(KeysReply.self, "keys")
     XCTAssertEqual(keys.keys.map(\.state), ["ok"])
     XCTAssertTrue(keys.daemon.running)
-    let moved = try await answer(Outcome.self, "move"), back = try await answer(Outcome.self, "restore"), off = try await answer(Outcome.self, "agents-off")
+    let moved = try await answer(Outcome.self, "move")
+    let back = try await answer(Outcome.self, "restore")
+    let off = try await answer(Outcome.self, "agents-off")
     XCTAssertEqual([moved, back, off].map(\.status), ["moved", "restored", "off"])
     XCTAssertEqual(moved.results?.map(\.status), ["moved"])
     let agents = try await answer(AgentsReply.self, "agents")

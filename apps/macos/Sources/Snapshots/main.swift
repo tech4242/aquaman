@@ -2,14 +2,20 @@
 // commands print: Snapshots <aquaman command> <output folder>. Run against a
 // home folder with made-up keys.
 import AppKit
-@testable import AquamanKit
 import SwiftUI
+
+@testable import AquamanKit
 
 @MainActor func draw(_ store: Store, _ name: String, menu: Bool = false, small: Bool = false) {
   for (look, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
-    let size = NSSize(width: menu ? 340 : small ? 860 : 1100, height: menu ? 400 : small ? 520 : 720)
-    let view = NSHostingView(rootView: Group { if menu { Menu(store: store) } else { MainWindow(store: store) } }.background(Color(nsColor: .windowBackgroundColor)))
-    let window = NSWindow(contentRect: .init(origin: .init(x: -4000, y: -4000), size: size), styleMask: .borderless, backing: .buffered, defer: false)
+    let size = NSSize(
+      width: menu ? 340 : small ? 860 : 1100, height: menu ? 400 : small ? 520 : 720)
+    let view = NSHostingView(
+      rootView: Group { if menu { Menu(store: store) } else { MainWindow(store: store) } }
+        .background(Color(nsColor: .windowBackgroundColor)))
+    let window = NSWindow(
+      contentRect: .init(origin: .init(x: -4000, y: -4000), size: size), styleMask: .borderless,
+      backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.appearance = NSAppearance(named: look)
     window.contentView = view
@@ -19,7 +25,8 @@ import SwiftUI
     view.layoutSubtreeIfNeeded()
     guard let bits = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
     view.cacheDisplay(in: view.bounds, to: bits)
-    try? bits.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)/\(name)-\(suffix).png"))
+    try? bits.representation(using: .png, properties: [:])?.write(
+      to: URL(fileURLWithPath: "\(out)/\(name)-\(suffix).png"))
     window.close()
   }
   print(name, store.notice.map { "\($0.kind): \($0.text) \($0.fix ?? "")" } ?? "")
@@ -41,20 +48,34 @@ Task { @MainActor in
   draw(store, "2-menu", menu: true)
   store.page = .keys
   for action in ["move", "code", "host", "stays"] {
-    if let k = store.scan?.keys.first(where: { $0.action == action }) { store.selected = "f:\(k.ref)"; draw(store, "3-\(action)") }
+    if let k = store.scan?.keys.first(where: { $0.action == action }) {
+      store.selected = "f:\(k.ref)"
+      draw(store, "3-\(action)")
+    }
   }
   await store.move(store.scan!.keys.filter { $0.action == "move" })
   if let k = store.vault?.keys.first { store.selected = "v:\(k.id)" }
   draw(store, "4-moved")
-  for a in store.agents ?? [] { store.page = .agent(a.name); draw(store, "5-\(a.name)") }
+  for a in store.agents ?? [] {
+    store.page = .agent(a.name)
+    draw(store, "5-\(a.name)")
+  }
   if let a = store.agents?.first(where: { $0.hasSwitch }) {
     store.page = .agent(a.name)
-    await store.check(a); draw(store, "6-checked")
-    await store.setAccess(a, false); draw(store, "6-off")
+    await store.check(a)
+    draw(store, "6-checked")
+    await store.setAccess(a, false)
+    draw(store, "6-off")
   }
-  store.page = .activity; await store.lookAround(); draw(store, "7-activity")
-  store.page = .settings; draw(store, "8-settings")
-  store.page = .overview; draw(store, "9-overview"); draw(store, "9-small", small: true); draw(store, "9-menu", menu: true)
+  store.page = .activity
+  await store.lookAround()
+  draw(store, "7-activity")
+  store.page = .settings
+  draw(store, "8-settings")
+  store.page = .overview
+  draw(store, "9-overview")
+  draw(store, "9-small", small: true)
+  draw(store, "9-menu", menu: true)
   finished = true
 }
 while !finished { RunLoop.main.run(until: Date() + 0.05) }
