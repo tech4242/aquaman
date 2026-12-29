@@ -337,7 +337,7 @@ const plugin: OpenClawPluginDefinition = {
             if (proxyVersion && proxyVersion !== PLUGIN_VERSION) {
               ctx.logger.warn(
                 `Warning: plugin version ${PLUGIN_VERSION} \u2260 proxy version ${proxyVersion}. ` +
-                `Update both: npm install -g aquaman-proxy && openclaw plugins install aquaman-plugin`
+                `Update both: npm install -g aquaman-proxy && openclaw plugins install clawhub:@tech4242/aquaman-plugin`
               );
             }
 

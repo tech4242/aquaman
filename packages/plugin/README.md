@@ -8,7 +8,7 @@ This package is the adapter for the [OpenClaw Gateway](https://openclaw.ai). It 
 |---|---|---|
 | [`aquaman-proxy`](https://github.com/tech4242/aquaman/tree/main/packages/proxy) | Everyone: the daemon, vault access, audit log, request policy and the `aquaman` CLI | `npm install -g aquaman-proxy` |
 | [`aquaman-coder`](https://github.com/tech4242/aquaman/tree/main/packages/coder) | Claude Code and Codex | `npm install -g aquaman-coder` |
-| **`aquaman-plugin`** (this package) | OpenClaw | `openclaw plugins install aquaman-plugin` |
+| **`aquaman-plugin`** (this package) | OpenClaw | `openclaw plugins install clawhub:@tech4242/aquaman-plugin` |
 | [`aquaman-hermes`](https://github.com/tech4242/aquaman/tree/main/packages/hermes) | Hermes | `hermes plugins install aquaman --enable` |
 
 **Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
@@ -54,9 +54,9 @@ Agent / OpenClaw Gateway              Aquaman Proxy
 ## Quick Start
 
 ```bash
-openclaw plugins install aquaman-plugin           # 1. install plugin + proxy
-openclaw aquaman setup                            # 2. store your API keys, wire up plugin
-openclaw                                          # 3. done - proxy starts automatically
+openclaw plugins install clawhub:@tech4242/aquaman-plugin   # 1. install plugin + proxy
+openclaw aquaman setup                                      # 2. store your API keys, wire up plugin
+openclaw                                                    # 3. done - proxy starts automatically
 ```
 
 The `aquaman-proxy` binary is bundled as an exact-pinned npm dependency - no separate download or install needed.

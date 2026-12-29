@@ -304,7 +304,7 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('✓ Plugin installed v0.14.0');
       expect(r.stdout).toContain('→ Plugin source OpenClaw 2026.11+ reports "can\'t verify where this plugin came from"');
       expect(r.stdout).toContain(`✗ Version mismatch: CLI v${VERSION} ≠ plugin v0.14.0`);
-      expect(r.stdout).toContain('→ Update: openclaw plugins install aquaman-plugin');
+      expect(r.stdout).toContain('→ Update: openclaw plugins install clawhub:@tech4242/aquaman-plugin');
     }, T);
 
     it('says nothing about provenance below 2026.11, and reads no version from a plugin without package.json', async () => {

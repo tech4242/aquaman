@@ -58,9 +58,9 @@ cd ~/code/my-app && aquaman init --agent codex --no-hooks`,
     group: 'personal',
     name: 'OpenClaw',
     how: 'The gateway holds a placeholder. Model calls go to a local proxy that adds the real key on the way out.',
-    commands: `openclaw plugins install aquaman-plugin     # plugin + proxy
-openclaw aquaman setup                      # pick your vault, store keys, wire OpenClaw
-openclaw                                    # the proxy starts with the gateway`,
+    commands: `openclaw plugins install clawhub:@tech4242/aquaman-plugin   # plugin + proxy
+openclaw aquaman setup                                      # pick your vault, store keys, wire OpenClaw
+openclaw                                                    # the proxy starts with the gateway`,
     guide: 'openclaw',
   },
   {

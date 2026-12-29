@@ -95,9 +95,9 @@ The proxy listens on `~/.aquaman/proxy.sock` (UDS, `chmod 0o600`). A client that
 ### 2. Keep API keys out of the OpenClaw gateway
 
 ```bash
-openclaw plugins install aquaman-plugin           # 1. install plugin + proxy
-openclaw aquaman setup                            # 2. backend + keys + plugin wire-up
-openclaw                                          # 3. done - proxy starts automatically
+openclaw plugins install clawhub:@tech4242/aquaman-plugin   # 1. install plugin + proxy
+openclaw aquaman setup                                      # 2. backend + keys + plugin wire-up
+openclaw                                                    # 3. done - proxy starts automatically
 ```
 
 Troubleshooting: `openclaw aquaman doctor`.

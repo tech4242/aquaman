@@ -2883,8 +2883,8 @@ openclaw
             // clawhub: source avoids the extra --force an npm spec needs.
             const consent = pluginInstallNeedsCapabilityConsent(ocVersion);
             const args = consent
-              ? ['plugins', 'install', 'clawhub:aquaman-plugin', ...(isNonInteractive ? ['--accept-capabilities'] : [])]
-              : ['plugins', 'install', 'aquaman-plugin'];
+              ? ['plugins', 'install', 'clawhub:@tech4242/aquaman-plugin', ...(isNonInteractive ? ['--accept-capabilities'] : [])]
+              : ['plugins', 'install', 'clawhub:@tech4242/aquaman-plugin'];
             try {
               const { execFileSync: execFileSyncFallback } = await import('node:child_process');
               execFileSyncFallback('openclaw', [...ocProfileArgs, ...args], { stdio: consent && !isNonInteractive ? 'inherit' : 'pipe', env: helperEnv(process.env, 'openclaw') });
@@ -3371,7 +3371,7 @@ openclaw
         }
         if (pluginVer && pluginVer !== VERSION) {
           console.log(`  \u2717 ${aqua('Version mismatch:')} CLI v${VERSION} \u2260 plugin v${pluginVer}`);
-          console.log('    \u2192 Update: openclaw plugins install aquaman-plugin');
+          console.log('    \u2192 Update: openclaw plugins install clawhub:@tech4242/aquaman-plugin');
           issues++;
         }
       } else {

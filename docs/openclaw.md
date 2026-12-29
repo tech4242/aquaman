@@ -3,9 +3,9 @@
 OpenClaw runs your agents, plugins and channels in one gateway process, so a key in its config or environment is readable by anything that runs there. With aquaman the gateway holds a placeholder: model calls go to a local proxy that injects the real key from your vault.
 
 ```bash
-openclaw plugins install aquaman-plugin     # 1. plugin + proxy
-openclaw aquaman setup                      # 2. pick your vault, store keys, wire OpenClaw
-openclaw                                    # 3. the proxy starts with the gateway
+openclaw plugins install clawhub:@tech4242/aquaman-plugin   # 1. plugin + proxy
+openclaw aquaman setup                                      # 2. pick your vault, store keys, wire OpenClaw
+openclaw                                                    # 3. the proxy starts with the gateway
 ```
 
 Using npm directly: `npm install -g aquaman-proxy && aquaman openclaw setup`.

@@ -28,7 +28,7 @@ export type HostStep = { ok: true; note?: string } | { ok: false; error: string;
 export function pluginInstall(host: AgentHost, profile?: string, version?: string | null): string[] {
   return host === 'hermes'
     ? ['hermes', ...hermesProfileArgs(profile), 'plugins', 'install', 'aquaman', '--enable']
-    : ['openclaw', ...openclawProfileArgs(profile), 'plugins', 'install', pluginInstallNeedsCapabilityConsent(version) ? 'clawhub:aquaman-plugin' : 'aquaman-plugin'];
+    : ['openclaw', ...openclawProfileArgs(profile), 'plugins', 'install', pluginInstallNeedsCapabilityConsent(version) ? 'clawhub:@tech4242/aquaman-plugin' : 'clawhub:@tech4242/aquaman-plugin'];
 }
 
 const pluginDir = (profile?: string): string => path.join(openclawPaths(profile).stateDir, 'extensions', 'aquaman-plugin');
