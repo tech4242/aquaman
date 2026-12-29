@@ -960,7 +960,11 @@ export class CredentialProxy {
     }
 
     // Parse service from path: /anthropic/v1/messages -> anthropic
-    const pathParts = target.segments;
+    // A project's token names its service, so a client that takes only a host
+    // for its address, and leaves the service's name out of the path, is
+    // understood too. A path that names some other service is not.
+    const byToken = project !== undefined && target.segments[0] !== undefined && target.segments[0] !== project.service && !isReservedService(target.segments[0]) && this.serviceRegistry.get(target.segments[0]) === undefined;
+    const pathParts = byToken ? [project.service, ...target.segments] : target.segments;
     const service = pathParts[0];
 
     // Validate service name to prevent path traversal / injection
@@ -1017,8 +1021,9 @@ export class CredentialProxy {
     // not `/bot<TOKEN>/sendMessage`) and nothing observable records the token
     // the client presented.
     const sentSegments = pathParts.slice(1);
-    const rooted = serviceDef.apiRoot !== undefined && ServiceRegistry.isBuiltinService(service) && sentSegments.length > 0 && sentSegments[0] !== serviceDef.apiRoot;
-    const serviceSegments = rooted ? [serviceDef.apiRoot!, ...sentSegments] : sentSegments;
+    const root = ServiceRegistry.isBuiltinService(service) ? serviceDef.apiRoot : undefined;
+    const rooted = root !== undefined && sentSegments[0] !== undefined && root.before.includes(sentSegments[0]);
+    const serviceSegments = rooted ? [root.segment, ...sentSegments] : sentSegments;
     const credentialSlot = authMode === 'url-path' && serviceDef.authPathTemplate
       ? findUrlPathCredentialSlot(serviceSegments, serviceDef.authPathTemplate)
       : null;
@@ -1035,7 +1040,7 @@ export class CredentialProxy {
       id: requestId,
       service,
       method: req.method || 'GET',
-      path: credentialSlot || rooted ? `/${service}${remainingPath}` : url,
+      path: credentialSlot || rooted || byToken ? `/${service}${remainingPath}` : url,
       timestamp: new Date(),
       authenticated: false,
       caller: callerLabel(caller),

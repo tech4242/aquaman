@@ -139,8 +139,29 @@ describe('keys of projects', () => {
     }
     expect(new Set(log.filter((e) => e.phase).map((e) => e.path))).toEqual(new Set(['/anthropic/v1/messages']));
     await start({ policyConfig: { anthropic: { defaultAction: 'allow', rules: [{ method: '*', path: '/v1/messages', action: 'deny' }] } } });
-    for (const p of ['/anthropic/messages', '/anthropic/v1/messages']) expect((await send(p)).status).toBe(403);
+    const n = reached();
+    // The missing version is added to no spelling that could already mean it, nor to one that hides the segment after it.
+    for (const p of ['/anthropic/messages', '/anthropic/v1/messages', '/anthropic/V1/messages', '/anthropic/v1%2Fmessages', '/anthropic/MESSAGES/../v1/messages', '/anthropic//messages', '/anthropic/messages;x', '/anthropic/v1;x/messages', '/v1/messages', '/V1/messages', '/v1%2fmessages']) {
+      const res = await send(p);
+      if (res.status !== 403 && res.status !== 400) expect([p, upstream.getLastRequest()!.path]).toEqual([p, '/messages;x']);
+    }
+    expect(reached() - n).toBeLessThanOrEqual(1);
   });
+
+  it('a client that takes only a host for its address reaches the service its token is for, with policy on the same path', async () => {
+    const key = openaiKey();
+    const file = project('shop', `OPENAI_API_KEY=${key}\n`);
+    await move(file);
+    const token = env(file, 'OPENAI_API_KEY');
+    expect((await call('/v1/models?limit=1', token)).status).toBe(200);
+    expect(upstream.getLastRequest()!.path).toBe('/v1/models?limit=1');
+    expect(upstream.getLastRequest()!.headers.authorization).toBe(`Bearer ${key}`);
+    expect(log.at(-1)).toMatchObject({ caller: 'project:shop', service: 'openai', path: '/openai/v1/models' });
+    // Nobody else gets a service that way.
+    expect((await call('/v1/models', LOOPBACK_TOKEN)).status).toBe(404);
+    await start({ policyConfig: { openai: { defaultAction: 'allow', rules: [{ method: 'GET', path: '/v1/models', action: 'deny' }] } } });
+    expect((await call('/v1/models', token)).status).toBe(403);
+  }, 10_000);
 
   it('putting it back gives the first file byte for byte, and ends the token', async () => {
     const before = `A=1\r\nexport OPENAI_API_KEY='${openaiKey()}'\r\nB=2`;

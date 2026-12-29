@@ -46,11 +46,14 @@ export interface ServiceDefinition {
   /** OAuth client credentials config for authMode 'oauth' */
   oauthConfig?: OAuthConfig;
   /**
-   * The first segment every path of the API has. Clients disagree on whether
-   * it belongs to the base URL, so a request that comes without it gets it,
-   * before policy and the audit log see the path. Builtin definitions only.
+   * The first segment of the API's paths, for clients that leave it to the
+   * base URL. It is put before a path whose first segment is, letter for
+   * letter, one of `before`, ahead of policy and the audit log. Any other
+   * spelling is left as it was sent: adding a segment to a path that an
+   * upstream might read as having it already would hide it from a deny rule.
+   * Builtin definitions only.
    */
-  apiRoot?: string;
+  apiRoot?: { segment: string; before: readonly string[] };
   /**
    * Floor for the upstream idle timeout, in ms. A long-polling API holds the
    * connection open with no bytes flowing, which the proxy's default 30s idle
@@ -88,7 +91,7 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     description: 'Anthropic Claude API',
     authMode: 'header',
     hostPatterns: ['api.anthropic.com'],
-    apiRoot: 'v1',
+    apiRoot: { segment: 'v1', before: ['messages', 'models', 'files', 'skills'] },
     minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
