@@ -44,16 +44,22 @@ describe('nothing is sent but the requests of the person\'s own apps', () => {
     for (const f of swift) expect(fs.readFileSync(path.join(ROOT, f), 'utf-8'), f).not.toMatch(/URLSession|URLRequest|NWConnection|CFSocket|CFStream|WKWebView|\bsocket\(|import (?:Network|WebKit|CFNetwork)|contentsOf: URL\(string/);
   });
 
-  it.skipIf(process.platform !== 'darwin')('a scan finds keys while macOS forbids it every connection', () => {
+  it('a scan finds keys and tries no connection', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aqm-offline-'));
     try {
+      const tried = path.join(dir, 'tried'), hook = path.join(dir, 'hook.cjs');
+      // Every connection of Node, fetch included, begins at one of these.
+      fs.writeFileSync(hook, `const no = (what) => () => { require('node:fs').appendFileSync(${JSON.stringify(tried)}, what + '\\n'); throw new Error('no connection'); };
+        require('node:net').Socket.prototype.connect = no('connect'); require('node:dgram').createSocket = no('udp'); require('node:dns').lookup = no('lookup');`);
+      const under = (...args: string[]) => spawnSync(process.execPath, args, { encoding: 'utf-8', env: { ...process.env, NODE_OPTIONS: `--require=${hook}`, HOME: dir, AQUAMAN_CONFIG_DIR: path.join(dir, 'c') } });
+      under('-e', `fetch('http://127.0.0.1:59999').catch(() => {})`);
+      expect(fs.existsSync(tried), 'the hook sees a fetch').toBe(true);
+      fs.rmSync(tried);
       fs.writeFileSync(path.join(dir, '.env'), `OPENAI_API_KEY=${'sk-' + 'proj-' + 'Zq7Lx2Vb9N'.repeat(7)}\n`);
-      const under = (...cmd: string[]) => spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)(deny network*)', ...cmd], { encoding: 'utf-8', env: { ...process.env, HOME: dir, AQUAMAN_CONFIG_DIR: path.join(dir, 'c') } });
-      const control = under(process.execPath, '-e', `require('net').connect(9, '127.0.0.1').on('error', (e) => console.log(e.code))`);
-      expect(control.stdout.trim()).toBe('EPERM');
-      const r = under(process.execPath, path.join(ROOT, 'packages/proxy/dist/cli/index.js'), 'scan', dir, '--json');
+      const r = under(path.join(ROOT, 'packages/proxy/dist/cli/index.js'), 'scan', dir, '--json');
       expect(r.status, r.stderr).toBe(0);
       expect(JSON.parse(r.stdout).keys).toHaveLength(1);
+      expect(fs.existsSync(tried)).toBe(false);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

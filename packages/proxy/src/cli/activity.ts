@@ -57,6 +57,6 @@ export function usage(activity: Activity[], used: (a: Activity) => boolean): { l
 const registry = createServiceRegistry({ configPath: '/nonexistent/services.yaml' });
 /** The host a request went to. Only of a builtin service, whose address cannot have been another one then; nothing for a request that was not sent. */
 export function sentTo(a: Activity): { to?: string } {
-  if (a.kind !== 'request' || a.result === 'blocked' || !ServiceRegistry.isBuiltinService(a.service)) return {};
+  if (a.kind !== 'request' || a.result === 'blocked' || a.error?.startsWith('not_sent') || !ServiceRegistry.isBuiltinService(a.service)) return {};
   return { to: new URL(registry.get(a.service)!.upstream).hostname };
 }

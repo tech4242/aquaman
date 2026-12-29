@@ -13,7 +13,7 @@ public struct MainWindow: View {
       VStack(spacing: 0) {
         if let n = store.notice { NoticeView(notice: n) { store.notice = nil }.padding(.horizontal, 20).padding(.top, 12) }
         page.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        if let b = store.busy ?? (store.scanning ? "Looking through your files…" : nil) {
+        if let b = store.busy ?? (store.scanning ? "Reading files on this Mac…" : nil) {
           Divider()
           HStack(spacing: 8) { ProgressView().controlSize(.small); Text(b).foregroundStyle(.secondary); Spacer() }.padding(.horizontal, 20).padding(.vertical, 8)
         }
@@ -46,9 +46,12 @@ struct Sidebar: View {
       Spacer()
       Divider().padding(.bottom, 6)
       place(.settings, "Settings", "gearshape", count: 0)
-      HStack(spacing: 7) {
+      HStack(alignment: .firstTextBaseline, spacing: 7) {
         Dot(store.running ? .green : store.isOff ? .red : .secondary)
-        Text([store.running ? "Running" : "Not running", store.vaultName].compactMap { $0 }.joined(separator: ", ")).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(store.running ? "Running on this Mac" : "Not running")
+          if let keys = store.keysAreIn { Text(keys) }
+        }.font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
       }.padding(.horizontal, 8).padding(.vertical, 5)
     }
     // The window's own buttons sit above the list.
@@ -104,14 +107,11 @@ struct Overview: View {
     VStack(spacing: 0) {
       Bar("Overview") { Button("Check again") { Task { await store.lookAround(again: true) } }.disabled(store.scanning || store.busy != nil) }
       PageBody {
-        HStack(spacing: 14) {
-          Sea(title: store.headline, detail: store.summary).frame(maxWidth: .infinity)
-          OnThisMac(store: store)
-        }.fixedSize(horizontal: false, vertical: true)
+        Sea(title: store.headline, detail: store.summary)
         if !store.looked {
           Card { VStack(alignment: .leading, spacing: 10) {
             Text("Which keys are lying around?").font(.system(size: 15, weight: .semibold))
-            Text("aquaman looks for API keys in plain text in your projects and agent settings. It only reads, and it works with the Wi-Fi off.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("aquaman looks for API keys in plain text in your projects and agent settings. It only reads.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ChatSwitch(store: store)
             Button("Look for keys") { Task { await store.lookAround(again: true) } }.buttonStyle(.borderedProminent).controlSize(.large).disabled(store.scanning)
           }.padding(14) }
@@ -128,43 +128,6 @@ struct Overview: View {
         if !good.isEmpty { Section("Working") { Rows(good) { w in Row(title: w.title, detail: w.detail, dot: .green, open: nil) } } }
       }
     }
-  }
-}
-
-/** The promise, beside the octopus where nobody can miss it, with what the log shows as the proof. */
-struct OnThisMac: View {
-  @ObservedObject var store: Store
-  private var promises: some View {
-    ForEach(["No account", "No tracking", "No aquaman server"], id: \.self) { t in
-      HStack(spacing: 4) { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.green); Text(t).fontWeight(.medium).lineLimit(1).fixedSize() }
-    }
-  }
-  var body: some View {
-    let sent = store.sent
-    VStack(alignment: .leading, spacing: 7) {
-      HStack(spacing: 8) {
-        Image(systemName: "lock.laptopcomputer").font(.system(size: 18)).foregroundStyle(.green).accessibilityHidden(true)
-        Text("Everything runs on this Mac").font(.system(size: 16, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
-      }
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 12) { promises }
-        VStack(alignment: .leading, spacing: 2) { promises }
-      }
-      Text("Your keys are in \(store.vaultPlace).").fixedSize(horizontal: false, vertical: true)
-      if !sent.isEmpty {
-        Divider()
-        HStack(spacing: 8) {
-          VStack(alignment: .leading, spacing: 1) {
-            Text("Latest requests went to")
-            Text(sent.prefix(2).map(\.to).joined(separator: ", ") + (sent.count > 2 ? " and \(sent.count - 2) more" : "")).fontWeight(.semibold).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-          }
-          Spacer(minLength: 0)
-          Button("See all") { store.page = .activity }.accessibilityLabel("See every request")
-        }
-      }
-    }
-    .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
   }
 }
 
@@ -201,7 +164,7 @@ struct Sea: View {
       }.foregroundStyle(.white).padding(.top, 34)
       Spacer()
     }
-    .padding(.horizontal, 18).frame(minHeight: 128, maxHeight: .infinity)
+    .padding(.horizontal, 18).frame(height: 128)
     .background(Canvas { g, size in
       let dark = scheme == .dark
       let sky = dark ? Color(red: 0.07, green: 0.21, blue: 0.27) : Color(red: 0.75, green: 0.90, blue: 0.92)
@@ -310,15 +273,19 @@ struct ActivityPage: View {
   }
 }
 
+/** The host a request was sent to. What was blocked went nowhere. */
+func wentTo(_ a: Activity) -> String { a.to ?? (a.kind != "request" ? "" : a.result == "blocked" || a.error?.hasPrefix("not_sent") == true ? "Not sent" : "Your own service") }
+
 struct ActivityTable: View {
   let entries: [Activity]
   var body: some View {
     Table(entries) {
-      TableColumn("Time") { Text(clock($0.at)).monospacedDigit().foregroundStyle(.secondary) }.width(min: 70, ideal: 105, max: 140)
-      TableColumn("Who") { Text(callerName($0.caller, kind: $0.kind)) }.width(min: 70, ideal: 110)
-      TableColumn("Service") { Text(serviceName($0.service)) }.width(min: 70, ideal: 90)
-      TableColumn("What") { a in Text(a.what).font(.system(size: 11.5, design: .monospaced)).truncationMode(.middle).help(a.error.map { "\(a.what)\n\($0)" } ?? a.what) }.width(min: 140, ideal: 260)
-      TableColumn("Result") { a in Result(entry: a) }.width(min: 80, ideal: 110)
+      TableColumn("Time") { Text(clock($0.at)).monospacedDigit().foregroundStyle(.secondary) }.width(min: 60, ideal: 80, max: 140)
+      TableColumn("Who") { Text(callerName($0.caller, kind: $0.kind)) }.width(min: 65, ideal: 90)
+      TableColumn("Service") { Text(serviceName($0.service)) }.width(min: 65, ideal: 75)
+      TableColumn("Went to") { a in Text(wentTo(a)).foregroundStyle(.secondary).truncationMode(.middle).help(wentTo(a)) }.width(min: 80, ideal: 135)
+      TableColumn("What") { a in Text(a.what).font(.system(size: 11.5, design: .monospaced)).truncationMode(.middle).help(a.error.map { "\(a.what)\n\($0)" } ?? a.what) }.width(min: 110, ideal: 215)
+      TableColumn("Result") { a in Result(entry: a) }.width(min: 95, ideal: 100)
     }.tableStyle(.inset).alternatingRowBackgrounds(.disabled).scrollContentBackground(.hidden)
   }
 }

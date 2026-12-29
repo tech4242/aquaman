@@ -17,7 +17,8 @@ struct FoundDetail: View {
     Title(key.label, key.tail.map { "ends in \($0)" })
     switch key.action {
     case "move":
-      Text("The key goes into \(store.vaultPlace). The file gets a local token in its place: a stand-in that works only on this Mac, and only while aquaman runs. The app needs no change.").fixedSize(horizontal: false, vertical: true)
+      FromTo(store: store, key: key)
+      Text("The file gets a local token in its place: a stand-in that works only on this Mac, and only while aquaman runs. The app needs no change.").fixedSize(horizontal: false, vertical: true)
       if let c = key.change { BeforeAfter(file: key.places.first?.file ?? "", change: c) }
       Main("Move to your vault", store) { await store.move([key]) }
     case "code":
@@ -28,7 +29,7 @@ struct FoundDetail: View {
       }
     case "host":
       if let w = key.why { Text(w).fixedSize(horizontal: false, vertical: true) }
-      if Store.hostArguments(key.command) != nil { Main("Move to your vault", store) { await store.moveHost(key) } }
+      if Store.hostArguments(key.command) != nil { FromTo(store: store, key: key); Main("Move to your vault", store) { await store.moveHost(key) } }
       else if let c = key.command { CopyButton("Copy the command", c, main: true) }
     default:
       if let w = key.why { Text(w).fixedSize(horizontal: false, vertical: true) }
@@ -46,6 +47,18 @@ struct FoundDetail: View {
       Rows(Array(key.places.prefix(8).enumerated()).map { Numbered(id: $0.offset, value: $0.element) }) { p in PlaceRow(place: p.value) }
       if key.places.count > 8 { Small("and \(key.places.count - 8) more") }
     }
+  }
+}
+
+/** Which way the key itself goes. */
+struct FromTo: View {
+  @ObservedObject var store: Store
+  let key: FoundKey
+  var body: some View {
+    Card { Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 5) {
+      GridRow { Text("From").foregroundStyle(.secondary); Text(tilde(key.places.first?.file ?? "")).lineLimit(1).truncationMode(.middle) }
+      GridRow { Text("To").foregroundStyle(.secondary); Text(store.goesTo).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true) }
+    }.padding(10) }
   }
 }
 

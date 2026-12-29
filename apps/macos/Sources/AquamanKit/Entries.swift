@@ -158,24 +158,16 @@ extension Store {
     return "\(held), \(scan.keys.isEmpty ? "none" : "\(scan.keys.count)") in plain text"
   }
 
-  struct Sent { var to: String; var count: Int }
-  /** Where requests went, as the activity log has it, the most used first. */
-  var sent: [Sent] {
-    var out: [Sent] = []
-    for a in activity ?? [] {
-      guard let to = a.to ?? (a.kind == "request" && a.result != "blocked" ? serviceName(a.service) : nil) else { continue }
-      if let i = out.firstIndex(where: { $0.to == to }) { out[i].count += 1 } else { out.append(Sent(to: to, count: 1)) }
-    }
-    return out.sorted { $0.count > $1.count }
-  }
-  /** Where keys are kept. A vault with an account keeps its own copy elsewhere, and that is said. */
-  var vaultPlace: String {
+  /** Under the state in the sidebar. */
+  var keysAreIn: String? { vaultName.map { "Keys in \(vault?.backend == "keychain" ? "your Keychain" : $0)" } }
+  /** Where a key goes when it is moved. A vault with an account keeps a copy elsewhere, and that is said. */
+  var goesTo: String {
     switch vault?.backend {
-    case "keychain": "the Keychain on this Mac"
-    case "keepassxc", "encrypted-file": "your own encrypted file"
-    case "vault": "your HashiCorp Vault server"
-    case .some: "\(vaultName ?? "your vault"), which syncs through your account there"
-    case nil: "your vault"
+    case "keychain": "Keychain, on this Mac"
+    case "keepassxc", "encrypted-file": "Your encrypted file"
+    case "vault": "HashiCorp Vault, on your server"
+    case .some: "\(vaultName ?? "Your vault"), syncs with your account"
+    case nil: "Your vault"
     }
   }
 

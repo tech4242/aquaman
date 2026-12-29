@@ -342,18 +342,22 @@ final class Script: Tool, @unchecked Sendable {
     }
   }
 
-  func testWhereRequestsWentIsTakenFromTheLog() async {
-    func line(_ id: Int, _ service: String, _ result: String, _ more: String = "") -> String { #"{"id":"\#(id)","at":"2026-12-29T09:00:00.000Z","caller":"project:a","service":"\#(service)","kind":"request","what":"POST /x","result":"\#(result)"\#(more)}"# }
-    script.answers["audit tail"] = (0, #"{"v":1,"entries":["# + [line(1, "openai", "ok", #","to":"api.openai.com""#), line(2, "anthropic", "ok", #","to":"api.anthropic.com""#), line(3, "openai", "failed", #","to":"api.openai.com""#), line(4, "stripe", "blocked"), line(5, "mine", "ok")].joined(separator: ",") + "]}")
-    await store.readActivity()
-    XCTAssertEqual(store.sent.map { "\($0.to) \($0.count)" }, ["api.openai.com 2", "api.anthropic.com 1", "Mine 1"])
+  func testActivitySaysWhereARequestWent() throws {
+    func went(_ kind: String, _ result: String, _ more: String = "") throws -> String {
+      wentTo(try JSONDecoder().decode(Activity.self, from: Data(#"{"id":"1","at":"","caller":"","service":"x","what":"","kind":"\#(kind)","result":"\#(result)"\#(more)}"#.utf8)))
+    }
+    XCTAssertEqual(try went("request", "ok", #","to":"api.openai.com""#), "api.openai.com")
+    XCTAssertEqual(try went("request", "blocked"), "Not sent")
+    XCTAssertEqual(try went("request", "failed", #","error":"not_sent: agent_access_ended""#), "Not sent")
+    XCTAssertEqual(try went("request", "ok"), "Your own service")
+    XCTAssertEqual(try went("read", "ok"), "")
   }
 
   func testAVaultWithAnAccountIsNotSaidToBeOnThisMac() async {
     for (backend, local) in [("keychain", true), ("1password", false), ("bitwarden", false), ("keeper", false), ("vault", false)] {
       script.answers["keys --json"] = (0, vault(running: true).replacingOccurrences(of: "keychain", with: backend))
       await store.refresh()
-      XCTAssertEqual(store.vaultPlace.contains("on this Mac"), local, backend)
+      XCTAssertEqual(store.goesTo.contains("on this Mac"), local, backend)
     }
   }
 

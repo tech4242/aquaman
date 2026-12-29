@@ -330,7 +330,7 @@ Files: `core/credentials/agent-access.ts`, `cli/agents.ts`, `caller.ts`, `keys-e
 
 ## Nothing is sent but the person's own requests
 
-`test/compliance/local-only.test.ts` holds the files that can open a connection to a list, with whom each talks to, and runs a scan while macOS forbids every connection. A new `fetch`, `http.request` or socket goes on that list or does not go in. No telemetry, no update check. Public text says "no aquaman server", and where the vault has an account of its own it says that too (`vaultPlace` in the app).
+`test/compliance/local-only.test.ts` holds the files that can open a connection to a list, with whom each talks to, and runs a scan that may not try a connection. A new `fetch`, `http.request` or socket goes on that list or does not go in. No telemetry, no update check. Public text says "no aquaman server", and where the vault has an account of its own it says that too (`goesTo` in the app). The app has no banner for it (user, 2026-12-29): it is said where the question comes up, in the sidebar's footer, while files are read, as From and To before a move, and per request under Activity.
 
 ## AWS requests (`authMode: sigv4`, v0.21.0+)
 
