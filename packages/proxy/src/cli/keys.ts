@@ -18,7 +18,7 @@ import { backupsWithKeys, isHostName, type HostName } from '../move/hosts.js';
 import { KEYS_PER_DIALOG } from '../move/keys-endpoint.js';
 import { change, codeRequest, companions, isEnvFile, scanForKeys, LOCAL_TOKEN, type FoundKey, type ScanResult } from '../move/scan.js';
 
-interface LogEntry { timestamp: Date | string; type: string; data: unknown }
+export interface LogEntry { id: string; timestamp: Date | string; type: string; data: unknown }
 
 export interface KeyCliHelpers {
   version: string;
@@ -167,7 +167,7 @@ export function usesIn(entries: LogEntry[]): Use[] {
 /** The agent hosts whose keys were moved. Names only, and only to show them: nothing is decided on this file. */
 interface AgentKey { host: HostName; profile?: string; service: string; name: string }
 const agentsFile = (): string => path.join(getConfigDir(), 'agents.json');
-function agentKeys(): AgentKey[] {
+export function agentKeys(): AgentKey[] {
   try {
     const all = JSON.parse(fs.readFileSync(agentsFile(), 'utf-8'));
     return Array.isArray(all) ? all.filter((a) => isHostName(a?.host) && typeof a.service === 'string' && typeof a.name === 'string') : [];
@@ -337,9 +337,9 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         const mine = uses.filter((u) => u.caller === `project:${k.project}` && u.service === k.service);
         return { ...k, state: k.ended ? 'ended' : stateOf(k.file, k.name), ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length };
       });
-      // Agent hosts share one local token, so a use is known by its service and not by the host.
+      // A host set up before each had a token of its own uses the shared one; what that was used for is known by its service only.
       const agents = agentKeys().map((a) => {
-        const mine = uses.filter((u) => u.caller === 'loopback' && u.service === a.service);
+        const mine = uses.filter((u) => (u.caller === `agent:${a.host}` || u.caller === 'loopback') && u.service === a.service);
         return { ...a, ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length };
       });
       const problem = pid === null ? { error: 'aquaman is not running, so apps whose keys were moved cannot reach their services', fix: 'aquaman start' }

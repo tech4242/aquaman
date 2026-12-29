@@ -98,6 +98,11 @@ export const POLKIT_ACTIONS = {
     message: 'aquaman: replace the stored key for $(service), used by $(project), with the one just typed. Cancel if you did not expect this.',
     details: ['service', 'project'],
   },
+  'agent-on': {
+    description: 'Give an agent access to the stored keys again',
+    message: 'aquaman: let $(agent) use your stored keys again. You ended its access before. Cancel if you did not expect this.',
+    details: ['agent'],
+  },
   'audit-accept': {
     description: 'Accept the audit log as it is',
     message: 'aquaman: accept the audit log as it is now, $(log) entries. Entries that are missing are then no longer reported by aquaman audit verify. Cancel if you did not expect this.',

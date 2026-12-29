@@ -98,12 +98,12 @@ final class Script: Tool, @unchecked Sendable {
     let one = #"{"id":"a1","project":"shop","service":"openai","name":"OPENAI_API_KEY","file":"/p/shop/.env","state":"ok","uses_today":0}"#
     script.answers["keys --json"] = (0, vault(running: true, keys: one))
     await store.refresh()
-    store.screen = .vault("a1")
+    store.selected = "v:a1"
     script.answers["keys --json"] = (0, vault(running: true).replacingOccurrences(of: #""origin""#, with: #""error":"The vault is locked","fix":"Run: aquaman unlock","origin""#))
     await store.refresh()
     XCTAssertEqual(store.vault?.keys.count, 1)
     XCTAssertEqual(store.vault?.error, "The vault is locked")
-    XCTAssertEqual(store.screen, .vault("a1"))
+    XCTAssertEqual(store.selected.flatMap(store.entry)?.name, "OPENAI_API_KEY")
     XCTAssertEqual(Notice(.problem, "x", fix: "Run: aquaman unlock").fix, "aquaman unlock")
   }
 
@@ -187,5 +187,108 @@ final class Script: Tool, @unchecked Sendable {
     XCTAssertEqual(said("2026-12-29T09:00:00.000Z", 1), "used 1 time today")
     XCTAssertEqual(said("2026-12-28T12:00:00.000Z"), "last used yesterday")
     XCTAssertEqual(said("2026-12-19T12:00:00.000Z"), "last used 10 days ago")
+  }
+
+  // MARK: the window
+
+  func agents(_ list: String) { script.answers["agents --json"] = (0, #"{"v":1,"agents":[\#(list)]}"#) }
+
+  func testTheWindowOpensNoFileBeforeThePersonAskedOnce() async {
+    agents("")
+    await store.lookAround()
+    XCTAssertFalse(commands().contains("scan"))
+    await store.lookAround(again: true)
+    XCTAssertTrue(commands().contains("scan"))
+    let next = Script(); next.answers = script.answers
+    await Store(tool: next, memory: memory).lookAround()
+    XCTAssertTrue(next.asked.contains(["scan", "--json"]))
+  }
+
+  func testNoDoctorRunsUnlessAskedFor() async {
+    agents(#"{"name":"hermes","title":"Hermes","version":"1.1.2","connected":true,"access":"on","routes":["anthropic"],"uses_today":2}"#)
+    script.answers["hermes doctor"] = (1, #"{"v":1,"version":"2.0.0","ok":false,"checks":[{"result":"problem","text":"Listener does not answer","fix":["aquaman start"]},{"result":"ok","text":"Hermes 1.1.2","fix":[]}]}"#)
+    await store.lookAround(again: true)
+    XCTAssertFalse(script.asked.contains { $0.contains("doctor") })
+    await store.check(store.agents![0])
+    XCTAssertEqual(store.checks["hermes"]?.checks.filter(\.bad).map(\.said), ["Listener does not answer"])
+    XCTAssertEqual(store.checks["hermes"]?.checks[0].fix?.lines, ["aquaman start"])
+  }
+
+  func testTheDoctorOfCodingAgentsIsReadToo() throws {
+    let r = try JSONDecoder().decode(CheckReply.self, from: Data(#"{"ok":false,"version":"2","issues":1,"checks":[{"name":"proxy running","ok":false,"detail":"no answer","fix":"aquaman start"}]}"#.utf8))
+    XCTAssertEqual(r.checks.map { [$0.said] + ($0.fix?.lines ?? []) }, [["proxy running: no answer", "aquaman start"]])
+  }
+
+  func testWhatNeedsThePersonAndInWhichOrder() async {
+    let held = key("x", #""action":"host","command":"aquaman move hermes","#).replacingOccurrences(of: "/p/x/.env", with: "/Users/a/.hermes/.env")
+    script.answers["scan --json"] = (0, scan([key("a"), key("b"), held]))
+    agents(#"{"name":"hermes","title":"Hermes","connected":false,"access":"on","uses_today":0},{"name":"openclaw","title":"OpenClaw","connected":true,"access":"on","backups":["/Users/a/.openclaw/openclaw.json.bak"],"uses_today":0}"#)
+    script.answers["audit verify"] = (1, #"{"valid":false}"#)
+    script.answers["keys --json"] = (0, vault(running: true, keys: #"{"id":"a1","project":"shop","service":"openai","name":"K","file":"/p/.env","state":"gone","uses_today":0}"#))
+    await store.lookAround(again: true)
+    XCTAssertEqual(store.todos.map(\.title), [
+      "Hermes can read your OpenAI key", "The activity log was changed", "2 keys can move to your vault now",
+      "1 project file no longer holds its local token", "OpenClaw kept a backup with an old key", "aquaman does not start when you log in",
+    ])
+    XCTAssertEqual(store.todos.map(\.urgent), [true, true, false, false, false, false])
+    XCTAssertEqual(store.headline, "6 things to look at")
+    XCTAssertEqual(store.state(store.agent("hermes")!).text, "Still holds a key")
+    XCTAssertTrue(store.trouble(store.agent("hermes")!))
+    XCTAssertFalse(store.trouble(store.agent("openclaw")!))
+  }
+
+  func testAnOlderCommandIsNamedWithItsUpgrade() async {
+    for (app, older) in [("2.0.0", false), ("1.9.9", false), ("2.0.1", true), ("10.0.0", true)] {
+      let s = Store(tool: script, memory: memory, appVersion: app)
+      await s.refresh()
+      XCTAssertEqual(s.todos.contains { $0.detail.contains("brew upgrade aquaman") }, older, app)
+    }
+  }
+
+  func testAVaultThatAsksEveryTimeIsNotOfferedTheLoginItem() async {
+    let one = #"{"id":"a1","project":"shop","service":"openai","name":"K","file":"/p/.env","state":"ok","uses_today":0}"#
+    for (backend, offered) in [("keychain", true), ("1password", false), ("encrypted-file", false)] {
+      script.answers["keys --json"] = (0, vault(running: true, keys: one).replacingOccurrences(of: "keychain", with: backend))
+      await store.refresh()
+      XCTAssertEqual(store.todos.contains { $0.button == "Turn on" }, offered, backend)
+    }
+  }
+
+  func testCuttingOffAsksNobodyAndTurningOnDoes() async {
+    agents(#"{"name":"openclaw","title":"OpenClaw","connected":true,"access":"on","uses_today":0}"#)
+    await store.lookAround()
+    script.answers["agents off"] = (0, #"{"status":"off","agent":"openclaw","note":"Restart Hermes: it has a token of its own from now on"}"#)
+    await store.setAccess(store.agents![0], false)
+    XCTAssertTrue(script.asked.contains(["agents", "off", "openclaw", "--json"]))
+    XCTAssertEqual(store.notice?.text, "OpenClaw can no longer use any of your keys. They are still in your vault. Restart Hermes: it has a token of its own from now on.")
+    script.answers["agents on"] = (2, #"{"status":"declined","reason":"You said no"}"#)
+    await store.setAccess(store.agents![0], true)
+    XCTAssertTrue(script.asked.contains(["agents", "on", "openclaw", "--timeout", "120", "--json"]))
+    XCTAssertEqual(store.notice, Notice(.info, "Nothing was changed. You said no."))
+  }
+
+  func testTheListIsGroupedFilteredAndSearched() async {
+    script.answers["keys --json"] = (0, vault(running: true, keys: #"{"id":"a1","project":"shop","service":"anthropic","name":"ANTHROPIC_API_KEY","file":"/p/shop/.env","state":"ok","uses_today":3}"#))
+    await store.refresh(); await store.look()
+    XCTAssertEqual(store.shown(.all, "").map(\.group), ["a", "b", "shop"])
+    XCTAssertEqual(store.shown(.vault, "").map(\.group), ["shop"])
+    XCTAssertEqual(store.shown(.plain, "").count, 2)
+    XCTAssertEqual(store.shown(.all, "anthropic").flatMap { $0.entries.map(\.detail) }, ["used 3 times today"])
+  }
+
+  func testWhoAskedIsSaidInWords() {
+    for (caller, kind, said) in [("agent:openclaw", "request", "OpenClaw"), ("project:shop", "request", "shop"), ("operator", "change", "You"), ("operator", "read", "A command"), ("loopback", "request", "An agent"), ("something", "request", "something")] {
+      XCTAssertEqual(callerName(caller, kind: kind), said)
+    }
+  }
+
+  func testACommandInsideTheAppComesBeforeTheInstalledOne() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let tool = home.appendingPathComponent("aquaman")
+    try "#!/bin/sh\necho bundled".write(to: tool, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+    XCTAssertEqual(String(decoding: try CommandLineTool(bundled: tool.path).runNow(["x"]).out, as: UTF8.self), "bundled\n")
   }
 }

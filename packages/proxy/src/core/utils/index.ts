@@ -13,6 +13,9 @@ export {
 export {
   getConfigDir,
   getConfigPath,
+  agentToken,
+  agentTokensIn,
+  withAgentToken,
   expandPath,
   getDefaultConfig,
   loadConfig,

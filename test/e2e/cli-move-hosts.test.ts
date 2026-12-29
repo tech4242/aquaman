@@ -72,7 +72,11 @@ describe('aquaman move hermes', () => {
     expect(text).not.toContain(KEY);
     expect(text).toContain('# mine\n');
     expect(text).toContain('WEATHER_TOKEN=stays-as-it-is\n');
-    expect(text).toContain(`ANTHROPIC_API_KEY=${TOKEN}`);
+    // A token of Hermes's own, not the one hosts share.
+    const own = /hermesToken: (aqm_lb_[0-9a-f]{48})/.exec(fs.readFileSync(path.join(home, 'config.yaml'), 'utf-8'))![1]!;
+    expect(text).toContain(`ANTHROPIC_API_KEY=${own}`);
+    expect(text).not.toContain(TOKEN);
+    expect(r.out).not.toContain(own);
     expect(text).toMatch(/ANTHROPIC_BASE_URL=http:\/\/127\.0\.0\.1:\d+\/anthropic/);
     expect(r.out).not.toMatch(new RegExp(`${KEY}|${TOKEN}`));
     // The plugin comes from Hermes's own catalog.

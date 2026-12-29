@@ -209,6 +209,14 @@ export interface LoopbackConfig {
   port: number;
   /** Generated at setup; required when enabled. Presented by the host as the provider api_key. */
   token?: string;
+  /**
+   * A token of its own for each agent host, so that the log says which one
+   * asked and one can be cut off alone. Flat names beside `token`: OpenClaw's
+   * resolver reads this section line by line. A host set up without one
+   * presents `token`, which does not say who holds it.
+   */
+  openclawToken?: string;
+  hermesToken?: string;
   /** Bind address — always loopback. Defaults to 127.0.0.1; never bind 0.0.0.0. */
   host?: string;
   /** How many requests one token holder may have under way at once. Default 64. */

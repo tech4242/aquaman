@@ -56,6 +56,7 @@ import { linkRequestPlan, linkUnreadableReply } from './link-request.js';
 import { isVaultLocked as isLockedVault, VAULT_LOCKED_CODE, VAULT_UNLOCK_FIX } from './core/credentials/vault-lock.js';
 import { isVaultToolError } from './core/credentials/vault-cli.js';
 import { handleVaultUnlock, handleVaultLock, VAULT_UNLOCK_PATH, VAULT_LOCK_PATH } from './vault-session.js';
+import { AGENT_HOSTS, type AgentAccess, type AgentHost } from './core/credentials/agent-access.js';
 import { type Caller, type Endpoint, CACHE_DROP_PATH, KEYS_PATH, callerLabel, endpointFor, isOperator, mayCall } from './caller.js';
 
 /**
@@ -195,7 +196,7 @@ export interface CredentialProxyOptions {
    * that listener to present `token` — as `x-api-key`, `Authorization: Bearer`,
    * or `x-aquaman-token`. Requests on the UDS are unaffected (file-perm gated).
    */
-  loopback?: { port: number; token: string; host?: string; /** Requests one token holder may have under way at once (`IN_FLIGHT_MAX` when unset). */ maxRequestsInFlight?: number };
+  loopback?: { port: number; token: string; host?: string; /** Requests one token holder may have under way at once (`IN_FLIGHT_MAX` when unset). */ maxRequestsInFlight?: number; /** The tokens of agent hosts that have one of their own, as they are now. */ agentTokens?: () => Partial<Record<AgentHost, string>> };
   /**
    * Credential broker (`POST /broker/resolve`) scope. When omitted the broker
    * is OFF: the endpoint refuses every request without touching the vault.
@@ -247,6 +248,12 @@ export interface CredentialProxyOptions {
    * are only moved where dialogs are shown.
    */
   projectTokens?: ProjectTokens;
+  /**
+   * Which agent hosts a person cut off. With it, a request with the token of
+   * one that was is refused before anything else is looked at; every serving
+   * command passes it.
+   */
+  agentAccess?: AgentAccess;
   /** What this proxy is, said over the socket: the daemon, or one an OpenClaw gateway started for itself. */
   role?: 'daemon' | 'openclaw';
   /**
@@ -526,10 +533,40 @@ export class CredentialProxy {
    * (`x-api-key` for Anthropic, `Authorization: Bearer` for OpenAI), or as an
    * explicit `x-aquaman-token`. Comparison is constant-time.
    */
-  private isLoopbackTokenValid(req: IncomingMessage): boolean {
-    const expected = this.options.loopback?.token;
-    if (!expected) return false;
-    return this.presentedTokens(req).some(c => timingSafeStrEqual(c, expected));
+  private agentHostCaller(req: IncomingMessage): Caller | null {
+    if (!this.options.loopback) return null;
+    const presented = this.presentedTokens(req);
+    const holds = (expected: string | undefined): boolean => !!expected && presented.some(c => timingSafeStrEqual(c, expected));
+    const own = this.options.loopback.agentTokens?.() ?? {};
+    for (const host of AGENT_HOSTS) if (holds(own[host])) return { kind: 'loopback', host };
+    return holds(this.options.loopback.token) ? { kind: 'loopback' } : null;
+  }
+
+  /** The tokens agent hosts present, the shared one first. */
+  private agentHostTokens(): string[] {
+    const { token, agentTokens } = this.options.loopback ?? {};
+    return [token, ...Object.values(agentTokens?.() ?? {})].filter((t): t is string => !!t);
+  }
+
+  /**
+   * What an agent host is told when a person cut it off, or null. While any
+   * host is cut off the shared token opens nothing, because it does not say
+   * who holds it. A record that cannot be read refuses: nobody knows then.
+   */
+  private async cutOff(caller: Caller): Promise<{ status: number; body: Record<string, unknown> } | null> {
+    const access = this.options.agentAccess;
+    if (!access || caller.kind !== 'loopback') return null;
+    try { await access.load(); } catch (err) {
+      if (vaultUnavailable(err)) return { status: 503, body: vaultUnavailableBody(err) };
+      return { status: 503, body: { error: 'The record of agent access could not be read from the vault', fix: 'Run: aquaman doctor', code: 'agent_access_unreadable' } };
+    }
+    if (caller.host ? !access.isOff(caller.host) : !access.anyOff()) return null;
+    return { status: 403, body: { error: 'The person using this machine ended this agent\'s access to their keys. Only they can turn it on again', code: 'agent_access_ended' } };
+  }
+
+  /** The broker's scope for a caller. OpenClaw is never handed a value, whichever proxy it reaches. */
+  private brokerFor(caller: Caller): BrokerScope | undefined {
+    return caller.kind === 'loopback' && caller.host === 'openclaw' ? undefined : this.options.broker;
   }
 
   /**
@@ -597,7 +634,7 @@ export class CredentialProxy {
   private localTokenNeedles(): Buffer[] {
     const caller = this.callers.getStore();
     const own = caller?.kind === 'project' ? this.options.projectTokens?.byId(caller.id)?.token : undefined;
-    const tokens = [this.routeToken, this.options.loopback?.token, own].filter((t): t is string => typeof t === 'string' && t !== '');
+    const tokens = [this.routeToken, ...this.agentHostTokens(), own].filter((t): t is string => typeof t === 'string' && t !== '');
     return tokens.flatMap((token) => {
       let needles = this.needlesOf.get(token);
       if (!needles) this.needlesOf.set(token, needles = tokenNeedles(token));
@@ -607,8 +644,7 @@ export class CredentialProxy {
 
   /** True for a header value that is, or wraps, one of this proxy's own tokens. Those never go upstream. */
   private carriesLocalToken(value: string): boolean {
-    const lb = this.options.loopback?.token;
-    const tokens = [this.routeToken, ...(lb ? [lb] : [])];
+    const tokens = [this.routeToken, ...this.agentHostTokens()];
     // Project tokens by their form: which ones there are may not be known yet.
     return textCarries(value, tokens, PROJECT_TOKEN_ANYWHERE);
   }
@@ -638,7 +674,8 @@ export class CredentialProxy {
     if (listener === 'socket') return { kind: 'operator' };
     // The health check is answered without looking at tokens.
     if (endpoint === 'health') return { kind: 'anonymous' };
-    if (this.isLoopbackTokenValid(req)) return { kind: 'loopback' };
+    const host = this.agentHostCaller(req);
+    if (host) return host;
     if (this.isRouteTokenValid(req)) return { kind: 'route' };
     const project = this.options.projectTokens?.find(this.projectTokenCandidates(req));
     if (project) return { kind: 'project', name: project.project, id: project.id };
@@ -723,6 +760,22 @@ export class CredentialProxy {
       }));
       return;
     }
+    // An endpoint no agent host may use refuses one itself, cut off or not.
+    const ended = mayCall(caller, endpoint) ? await this.cutOff(caller) : null;
+    if (ended) {
+      // Named by its service only: the path of some services holds the token.
+      const target = parseRequestTarget(url);
+      const named = target.ok && endpoint === 'forward' && this.serviceRegistry.get(target.segments[0] ?? '') ? target.segments[0]! : 'aquaman-proxy';
+      this.emitRequest({
+        id: requestId, service: named, method: req.method || 'GET', path: '/', caller: callerLabel(caller),
+        timestamp: new Date(), authenticated: false, statusCode: ended.status, error: `${ended.body['code']}: ${ended.body['error']}`,
+      });
+      req.resume();
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = ended.status;
+      res.end(JSON.stringify(ended.body));
+      return;
+    }
     // A caller that only forwards gets one answer for everything else, whether
     // or not the path names an endpoint, so it learns nothing about them.
     const forwardOnly = caller.kind === 'route' || caller.kind === 'project' || caller.kind === 'agent';
@@ -749,8 +802,8 @@ export class CredentialProxy {
     if (caller.kind !== 'operator' && caller.kind !== 'anonymous') {
       const name = callerLabel(caller);
       const max = this.options.loopback?.maxRequestsInFlight ?? IN_FLIGHT_MAX;
-      const under = this.inFlight.get(name) ?? 0;
-      if (under >= max) {
+      const under = this.inFlight.get(name) ?? new Set<ServerResponse>();
+      if (under.size >= max) {
         this.emitRequest({
           id: requestId, service: 'aquaman-proxy', method: 'CALLER_BUSY', path: '/', caller: name,
           timestamp: new Date(), authenticated: true, statusCode: 429,
@@ -766,15 +819,11 @@ export class CredentialProxy {
         }));
         return;
       }
-      this.inFlight.set(name, under + 1);
+      this.inFlight.set(name, under.add(res));
       // Under way until the answer is finished or the connection is gone, not until the handler returns: a response may still be streaming.
-      let counted = true;
       const done = (): void => {
-        if (!counted) return;
-        counted = false;
-        const left = (this.inFlight.get(name) ?? 1) - 1;
-        if (left > 0) this.inFlight.set(name, left);
-        else this.inFlight.delete(name);
+        under.delete(res);
+        if (under.size === 0 && this.inFlight.get(name) === under) this.inFlight.delete(name);
       };
       res.once('close', done);
       res.once('finish', done);
@@ -783,7 +832,7 @@ export class CredentialProxy {
   }
 
   /** Requests under way, by caller. */
-  private readonly inFlight = new Map<string, number>();
+  private readonly inFlight = new Map<string, Set<ServerResponse>>();
 
   private async handleFor(req: IncomingMessage, res: ServerResponse, caller: Caller, endpoint: Endpoint, requestId: string, url: string): Promise<void> {
     const operator = isOperator(caller);
@@ -902,6 +951,9 @@ export class CredentialProxy {
         limiter: this.promptLimiter,
         store: this.options.store,
         tokens: this.options.projectTokens,
+        access: this.options.agentAccess,
+        // What it asked for before is not delivered either.
+        hangUp: (host) => { for (const name of [`agent:${host}`, 'loopback']) for (const open of [...(this.inFlight.get(name) ?? [])]) open.destroy(); },
         origin: () => { const at = this.getLoopbackAddress(); return at === null ? null : `http://${at}`; },
         credentialKey: (service) => this.serviceRegistry.get(service)!.credentialKey,
         serve: (service) => {
@@ -944,6 +996,7 @@ export class CredentialProxy {
       const cached = typeof store.flush === 'function';
       if (cached) store.flush!();
       this.options.projectTokens?.forget();
+      this.options.agentAccess?.forget();
       this.emitRequest({
         id: requestId, service: 'aquaman-vault', method: 'CACHE_DROP', path: CACHE_DROP_PATH,
         timestamp: new Date(), authenticated: false, statusCode: 200,
@@ -2514,7 +2567,7 @@ export class CredentialProxy {
       reply(400, { error: 'Expected { refs: [{ service, key }] } with at most 64 entries', fix: 'POST a JSON body with a refs array' });
       return;
     }
-    const scope = this.options.broker;
+    const scope = this.brokerFor(caller);
     if (!scope) {
       reply(404, {
         error: 'The credential broker is disabled on this proxy',
@@ -2938,7 +2991,7 @@ export class CredentialProxy {
     // reveal) what the vault holds. 404 rather than 403 so that clients which
     // treat 401/403 as "bad token" (the Hermes source aborts all refs on
     // those) handle a refusal per ref, like a missing credential.
-    const scope = this.options.broker;
+    const scope = this.brokerFor(caller);
     const decision = reservedServiceRefusal(service, key) ?? (scope
       ? scope.check(service, key, isOperator(caller) ? 'uds' : 'loopback')
       : {

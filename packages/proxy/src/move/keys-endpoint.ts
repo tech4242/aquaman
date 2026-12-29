@@ -8,6 +8,8 @@
  *   { action: "restore", ids: [id] }           vault → .env, after a yes in the daemon's dialog
  *   { action: "replace", id }                  a new key, typed into the daemon's dialog
  *   { action: "revoke", id }                   ends one token at once, and forgets one that was ended; nobody is asked, nothing is handed out
+ *   { action: "agent_off", agent }            cuts one agent host off from every key at once; nobody is asked
+ *   { action: "agent_on", agent }             gives it access again, after a yes in the daemon's dialog
  *
  * No answer holds a key or a token. A program that sends one of these gets a
  * dialog in front of the person, never a change without one; the dialogs
@@ -19,6 +21,7 @@ import { clampPromptTimeout, type CredentialPrompter, type ProjectKeyItem, type 
 import type { PromptLimiter } from '../service-consent.js';
 import type { ProjectToken, ProjectTokens } from '../core/credentials/project-tokens.js';
 import type { CredentialStore } from '../core/credentials/store.js';
+import { AGENT_TITLE, isAgentHost, type AgentAccess, type AgentHost } from '../core/credentials/agent-access.js';
 import { OneAtATime } from '../core/credentials/one-at-a-time.js';
 import { hostKeys, isHostName, takeHostKey } from './hosts.js';
 import { dirname } from 'node:path';
@@ -35,6 +38,9 @@ export interface KeysContext {
   limiter: PromptLimiter;
   store: CredentialStore;
   tokens: ProjectTokens | undefined;
+  access: AgentAccess | undefined;
+  /** Ends the requests of an agent host that are under way. */
+  hangUp(host: AgentHost): void;
   /** Where programs reach the proxy, `http://127.0.0.1:<port>`; null while the listener is off. */
   origin(): string | null;
   credentialKey(service: string): string;
@@ -78,13 +84,15 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
   const tokens = ctx.tokens;
   try {
     switch (body['action']) {
-      case 'list': return reply(200, { v: 1, origin: ctx.origin(), dialogs: ctx.prompter !== undefined, keys: (await tokens.list()).map(shown) });
+      case 'list': return reply(200, { v: 1, origin: ctx.origin(), dialogs: ctx.prompter !== undefined, keys: (await tokens.list()).map(shown), agents_off: (await ctx.access?.list()) ?? [] });
       case 'move': return reply(...await move(body, ctx, tokens));
       case 'take': return reply(...await take(body, ctx));
       case 'restore': return reply(...await restore(body, ctx, tokens));
       case 'replace': return reply(...await replace(body, ctx, tokens));
       case 'revoke': return reply(...await revoke(body, ctx, tokens));
-      default: return reply(400, { error: 'Unknown action', fix: 'list, move, take, restore, replace or revoke', code: 'action_unknown' });
+      case 'agent_off':
+      case 'agent_on': return reply(...await agent(body, ctx, body['action'] === 'agent_on'));
+      default: return reply(400, { error: 'Unknown action', fix: 'list, move, take, restore, replace, revoke, agent_off or agent_on', code: 'action_unknown' });
     }
   } catch (err) {
     if (isVaultState(err)) return reply(503, ctx.lockedBody(err));
@@ -104,14 +112,17 @@ function failure(err: unknown): { code: string; error: string; fix?: string } {
 const NOT_RECORDED: Reply = [500, { status: 'failed', error: 'The audit log could not be written, so nothing was changed', code: 'audit_unavailable', fix: 'Run: aquaman doctor' }];
 
 /** One question to the person, inside the limits all dialogs share. Null means yes, a string is what they typed. */
-async function ask(ctx: KeysContext, request: Omit<ProjectKeyRequest, 'timeoutSeconds'>, seconds: unknown): Promise<{ yes: true; value?: string } | { yes: false; reply: Reply }> {
+const ask = (ctx: KeysContext, request: Omit<ProjectKeyRequest, 'timeoutSeconds'>, seconds: unknown): ReturnType<typeof question> =>
+  question(ctx, `project-key:${request.action}:${request.items.map((i) => `${i.file}\n${i.name}`).sort().join('\n')}`,
+    (prompter) => prompter.askProjectKey({ ...request, timeoutSeconds: clampPromptTimeout(seconds) }), request.action === 'replace' ? 'entered' : 'approved');
+
+async function question(ctx: KeysContext, about: string, put: (prompter: CredentialPrompter) => Promise<PromptResult>, yes: 'approved' | 'entered'): Promise<{ yes: true; value?: string } | { yes: false; reply: Reply }> {
   const no = (body: Record<string, unknown>): { yes: false; reply: Reply } => ({ yes: false, reply: [200, body] });
   if (!ctx.prompter) {
     return { yes: false, reply: [404, { error: 'This proxy shows no dialogs, so nobody can be asked', fix: 'Dialogs are shown by the aquaman daemon: aquaman start', code: 'broker_disabled' }] };
   }
   const { limiter } = ctx;
   const now = Date.now();
-  const about = `project-key:${request.action}:${request.items.map((i) => `${i.file}\n${i.name}`).sort().join('\n')}`;
   const declinedAt = limiter.declinedAt.get(about);
   if (declinedAt !== undefined && now - declinedAt < limiter.cooldownMs) {
     return no({ status: 'declined', reason: `You said no to this a few minutes ago. It can be asked again in ${minutes(limiter.cooldownMs - (now - declinedAt))}`, again_in_seconds: Math.ceil((limiter.cooldownMs - (now - declinedAt)) / 1000) });
@@ -126,13 +137,13 @@ async function ask(ctx: KeysContext, request: Omit<ProjectKeyRequest, 'timeoutSe
   limiter.saved?.();
   let result: PromptResult;
   try {
-    result = await ctx.prompter.askProjectKey({ ...request, timeoutSeconds: clampPromptTimeout(seconds) });
+    result = await put(ctx.prompter);
   } catch (err) {
     result = { outcome: 'unavailable', reason: err instanceof Error ? err.message : String(err) };
   } finally {
     limiter.setOpen(false);
   }
-  if (request.action === 'replace' ? result.outcome === 'entered' : result.outcome === 'approved') {
+  if (result.outcome === yes) {
     // The number of questions is limited so that nobody is buried in them. One a person said yes to was theirs, and somebody who moves many keys goes on.
     limiter.setTimes(limiter.times().filter((t) => t !== now));
     limiter.saved?.();
@@ -317,4 +328,29 @@ async function revoke(body: Record<string, unknown>, ctx: KeysContext, tokens: P
   // The record of an ended token says where its key goes back to. Ending it once more takes it off the list.
   await (one.ended ? tokens.remove(one.id) : tokens.end(one.id));
   return [200, { status: one.ended ? 'removed' : 'revoked', id: one.id, project: one.project, service: one.service }];
+}
+
+async function agent(body: Record<string, unknown>, ctx: KeysContext, on: boolean): Promise<Reply> {
+  const host = body['agent'];
+  if (!isAgentHost(host) || !ctx.access) return [400, { error: 'Give an agent: openclaw or hermes', code: 'agent_invalid' }];
+  if (!on) {
+    // Not waited for, like the end of a token: it has to work when the log does not.
+    void ctx.audit('aquaman-proxy', `agent off ${host}`);
+    const stored = ctx.access.set(host, false);
+    ctx.hangUp(host);
+    try { await stored; } catch (err) {
+      const why = failure(err);
+      return [200, { status: 'off', agent: host, note: `${AGENT_TITLE[host]} is cut off until aquaman is restarted. The vault did not take the change, so do this again once it opens: ${why.error}` }];
+    }
+    return [200, { status: 'off', agent: host }];
+  }
+  if (!(await ctx.access.list()).includes(host)) return [200, { status: 'on', agent: host }];
+  const answer = await question(ctx, `agent-on:${host}`, (p) => p.askAgent({ agent: AGENT_TITLE[host], timeoutSeconds: clampPromptTimeout(body['timeout_seconds']) }), 'approved');
+  if (!answer.yes) {
+    await ctx.audit('aquaman-proxy', `agent on ${host}`, `${answer.reply[1]['status'] ?? 'refused'}: agent on`);
+    return answer.reply;
+  }
+  if (!(await ctx.audit('aquaman-proxy', `agent on ${host}`))) return NOT_RECORDED;
+  await ctx.access.set(host, true);
+  return [200, { status: 'on', agent: host }];
 }

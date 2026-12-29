@@ -86,6 +86,19 @@ export interface CredentialPrompter {
    * one that replaces it. Only `replace` has anything typed.
    */
   askProjectKey(request: ProjectKeyRequest): Promise<PromptResult>;
+  /** Ask the human whether an agent host they cut off may use their keys again. An approval with fixed wording. */
+  askAgent(request: AgentRequest): Promise<PromptResult>;
+}
+
+/** `agent` is one of aquaman's own names for a host, never a caller's text. */
+export interface AgentRequest { agent: string; timeoutSeconds?: number }
+
+export function agentMessage(request: AgentRequest): string {
+  return [
+    `Let ${request.agent} use your keys again?`, '',
+    `You ended its access. From now on aquaman adds your stored keys to ${request.agent}'s requests again. Cancel if you did not expect this.`, '',
+    'aquaman never asks for your login, Apple ID or password-manager password.',
+  ].join('\n');
 }
 
 /** A key of a project, as the daemon itself found it in the file. */
@@ -431,6 +444,12 @@ function macPrompter(defaultSeconds: number): CredentialPrompter {
       if (r.code !== 0) return failed(r);
       return r.stdout.trim() === yes ? { outcome: 'approved' } : { outcome: 'declined' };
     },
+    async askAgent(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds, 'Cancel', 'Allow'), agentMessage(request)), seconds);
+      if (r.code !== 0) return failed(r);
+      return r.stdout.trim() === 'Allow' ? { outcome: 'approved' } : { outcome: 'declined' };
+    },
   };
 }
 
@@ -510,6 +529,7 @@ export function polkitPrompter(
       : ask('service-oauth', { service: request.service, to: request.upstream, token: request.tokenUrl }, request.timeoutSeconds),
     // Asked by the command itself, which has the terminal when there is one.
     askAuditAccept: (request) => ask('audit-accept', { log: Number.isSafeInteger(request.entries) ? String(request.entries) : 'unknown' }, request.timeoutSeconds, process.stdin.isTTY === true),
+    askAgent: (request) => ask('agent-on', { agent: request.agent }, request.timeoutSeconds),
     async askProjectKey(request) {
       if (request.action === 'replace') {
         if (!valueBox) return { outcome: 'unavailable', reason: 'a new value cannot be typed into a dialog here (no desktop session with zenity)' };
@@ -532,7 +552,7 @@ export function polkitPrompter(
 
 function unavailablePrompter(reason: string): CredentialPrompter {
   const result: PromptResult = { outcome: 'unavailable', reason };
-  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result, askService: async () => result, askAuditAccept: async () => result, askProjectKey: async () => result };
+  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result, askService: async () => result, askAuditAccept: async () => result, askProjectKey: async () => result, askAgent: async () => result };
 }
 
 /** The dialog mechanism for this machine, or one that always answers `unavailable`. */

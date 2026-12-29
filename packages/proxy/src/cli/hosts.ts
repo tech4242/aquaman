@@ -10,7 +10,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { getConfigDir, loadConfig } from '../core/index.js';
+import { getConfigDir, loadConfig, loadStoredConfig, saveConfig, withAgentToken, type LoopbackConfig } from '../core/index.js';
 import { findOnPath, helperEnv } from '../core/credentials/vault-cli.js';
 import { createHermesIntegration } from '../hermes/integration.js';
 import { hermesProfileArgs, HERMES_CONFIG_SET_ENV_MIN } from '../hermes/config-writer.js';
@@ -60,14 +60,22 @@ export async function hostReady(host: HostName, profile?: string): Promise<HostS
   return { ok: true };
 }
 
+/** Has a token of its own for the host in config.yaml, where the running daemon sees it at once. */
+export function ownToken(host: HostName): LoopbackConfig {
+  const stored = loadStoredConfig();
+  const loopback = withAgentToken(stored.loopback!, host);
+  if (loopback[`${host}Token`] !== stored.loopback![`${host}Token`]) saveConfig({ ...stored, loopback });
+  return loopback;
+}
+
 /** Points the host at the proxy for these services, whose keys the vault holds. */
 export async function wireHost(host: HostName, services: string[], profile?: string): Promise<HostStep> {
   const config = loadConfig();
-  const loopback = config.loopback;
-  if (!loopback?.enabled || !loopback.token) return { ok: false, error: 'The address the host sends its requests to is not switched on', fix: 'aquaman start' };
+  if (!config.loopback?.enabled || !config.loopback.token) return { ok: false, error: 'The address the host sends its requests to is not switched on', fix: 'aquaman start' };
+  const loopback = ownToken(host);
   const at = loopback.host || '127.0.0.1';
   if (host === 'hermes') {
-    const hermes = createHermesIntegration({ port: loopback.port, token: loopback.token, host: at, services, config: config.hermes });
+    const hermes = createHermesIntegration({ port: loopback.port, token: loopback.hermesToken!, host: at, services, config: config.hermes });
     // The keys it holds were stored in the vault and read back a moment ago, so they may be replaced.
     const r = await hermes.applyConfiguration(hermes.configureHermes(), { profile, replaceKeys: true });
     if (r.status === 'applied') return { ok: true };
@@ -109,7 +117,7 @@ export async function wireHost(host: HostName, services: string[], profile?: str
     return { ok: false, error: `OpenClaw sends ${wired.keptUserBaseUrl.join(' and ')} requests to an address of your own, so its settings were left as they are` };
   }
   if (services.includes('telegram')) {
-    const routed = wireChannelRouting(next, { loopbackOrigin: origin, loopbackToken: loopback.token, tokenRef: true, hasVaultCredential: () => true });
+    const routed = wireChannelRouting(next, { loopbackOrigin: origin, loopbackToken: loopback.openclawToken!, tokenRef: true, hasVaultCredential: () => true });
     if (!routed.routedChannels.includes('telegram')) return { ok: false, error: 'The Telegram channel is set up in a way aquaman does not change (several accounts, a token file or a server of your own)' };
   }
   const w = await applyOpenClawPatch(configMergePatch(before, next), { patchDir: getConfigDir(), profile, binary: 'openclaw', current: before, configPath: paths.configPath });

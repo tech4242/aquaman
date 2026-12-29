@@ -4,9 +4,12 @@ import Combine
 import ServiceManagement
 import SwiftUI
 
-@MainActor final class App: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+@MainActor final class App: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
   // A build from the repository names its own command; a released one finds the installed one.
-  let store = Store(tool: CommandLineTool(path: Bundle.main.object(forInfoDictionaryKey: "AquamanCommand") as? String))
+  let store = Store(tool: CommandLineTool(path: Bundle.main.object(forInfoDictionaryKey: "AquamanCommand") as? String,
+                                          bundled: Bundle.main.resourceURL?.appendingPathComponent("engine/bin/aquaman").path),
+                    appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+  var window: NSWindow?
   let popover = NSPopover()
   var item: NSStatusItem!
   var watching: AnyCancellable?
@@ -18,19 +21,21 @@ import SwiftUI
     item.button?.action = #selector(toggle)
     item.button?.setAccessibilityLabel("aquaman")
     drawIcon()
-    let host = NSHostingController(rootView: Panel(store: store))
+    let host = NSHostingController(rootView: Menu(store: store))
     host.sizingOptions = .preferredContentSize
     popover.contentViewController = host
     popover.behavior = .transient
     popover.delegate = self
     watching = store.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.drawIcon() }
-    store.attention = { [weak self] in self?.show() }
+    store.attention = { [weak self] in self?.answer() }
+    store.openWindow = { [weak self] in self?.open() }
     store.openAtLogin = { on in
       do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { NSLog("aquaman: open at login: \(error.localizedDescription)") }
     }
     Task { await store.open() }
     // Opened by hand, it shows itself: an icon in a full menu bar is easily missed.
-    if !openedAtLogin { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.show() } }
+    if !openedAtLogin { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.open() } }
+    watch(every: 300)
   }
 
   private var openedAtLogin: Bool {
@@ -38,7 +43,50 @@ import SwiftUI
     return e.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
   }
 
-  private func drawIcon() { item.button?.image = Mascot.image(pixel: 1.25, template: true, faded: store.isOff) }
+  private func drawIcon() {
+    let waiting = store.todos.contains(where: \.urgent)
+    item.button?.image = Mascot.image(pixel: 1.25, template: !waiting, faded: store.isOff, mark: waiting, dark: item.button?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+    item.button?.setAccessibilityLabel(waiting ? "aquaman, needs you" : "aquaman")
+  }
+
+  /** The person's answer arrived: show it where they were. */
+  private func answer() { if window?.isVisible == true { open() } else { show() } }
+
+  private func open() {
+    popover.performClose(nil)
+    if window == nil {
+      let w = NSWindow(contentRect: .init(x: 0, y: 0, width: 1100, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+      w.title = "Aquaman"
+      w.titlebarAppearsTransparent = true
+      w.titleVisibility = .hidden
+      w.isReleasedWhenClosed = false
+      w.contentViewController = NSHostingController(rootView: MainWindow(store: store).ignoresSafeArea())
+      w.setContentSize(.init(width: 1100, height: 720))
+      w.center()
+      w.setFrameAutosaveName("main")
+      w.delegate = self
+      window = w
+    }
+    // With a window it is an app like others: in the Dock and among the open ones.
+    NSApp.setActivationPolicy(.regular)
+    let fresh = window?.isVisible != true
+    window?.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    if fresh { Task { await store.lookAround() }; watch(every: 5) }
+  }
+  func windowWillClose(_ note: Notification) { NSApp.setActivationPolicy(.accessory); watch(every: 300) }
+
+  /** Reads what costs little: often while something is on screen, now and then for the icon. */
+  private func watch(every seconds: TimeInterval) {
+    timer?.invalidate()
+    timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: true) { _ in
+      Task { @MainActor in
+        guard self.store.busy == nil else { return }
+        await self.store.refresh()
+        if self.window?.isVisible == true, self.store.page != .settings, self.store.page != .keys { await self.store.readActivity() }
+      }
+    }
+  }
 
   @objc func toggle() { if popover.isShown { popover.performClose(nil) } else { show() } }
 
@@ -50,13 +98,11 @@ import SwiftUI
   }
 
   func popoverDidShow(_ note: Notification) {
-    Task { await store.refresh() }
-    timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
-      Task { @MainActor in if self.store.busy == nil { await self.store.refresh() } }
-    }
+    Task { await store.refresh(); if store.agents == nil { await store.lookAround() } }
+    watch(every: 5)
   }
-  func popoverDidClose(_ note: Notification) { timer?.invalidate(); timer = nil }
-  func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return false }
+  func popoverDidClose(_ note: Notification) { if window?.isVisible != true { watch(every: 300) } }
+  func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { open(); return false }
 }
 
 let app = NSApplication.shared

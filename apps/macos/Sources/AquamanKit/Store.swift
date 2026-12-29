@@ -1,7 +1,8 @@
 import Foundation
 import Combine
 
-public enum Screen: Equatable { case home, found(String), vault(String), settings }
+/** What the window shows. */
+public enum Page: Hashable { case overview, keys, activity, settings, agent(String) }
 
 public struct Notice: Equatable {
   public enum Kind { case done, info, problem }
@@ -12,18 +13,28 @@ public struct Notice: Equatable {
   public init(_ kind: Kind, _ text: String, fix: String? = nil) { self.kind = kind; self.text = text; self.fix = fix.map { $0.hasPrefix("Run: ") ? String($0.dropFirst(5)) : $0 } }
 }
 
-/** What the panel shows, and the only place that runs commands. */
+/** What the window and the menu show, and the only place that runs commands. */
 @MainActor public final class Store: ObservableObject {
   @Published public private(set) var scan: ScanReply?
   @Published public private(set) var vault: KeysReply?
   @Published public private(set) var busy: String?
   @Published public private(set) var scanning = false
   @Published public var notice: Notice?
-  @Published public var screen: Screen = .home
+  @Published public private(set) var agents: [Agent]?
+  @Published public private(set) var activity: [Activity]?
+  /** Whether the activity log is whole; nil while nobody looked. */
+  @Published public private(set) var logIsWhole: Bool?
+  @Published public private(set) var checks: [String: CheckReply] = [:]
+  @Published public var page: Page = .overview { didSet { if page != oldValue { notice = nil } } }
+  /** The key whose details the window shows, by `Entry.id`. */
+  @Published public var selected: String?
+  @Published public var filter: Entry.Filter = .all
   @Published public var chats: Bool { didSet { memory.set(chats, forKey: "chats") } }
 
   /** Called when an answer arrives that the person should see. */
   public var attention: () -> Void = {}
+  /** Opens the window. */
+  public var openWindow: () -> Void = {}
   /** Opens this app at login, or stops doing so. */
   public var openAtLogin: (Bool) -> Void = { _ in }
 
@@ -32,12 +43,13 @@ public struct Notice: Equatable {
   private var again = false
   private let tool: Tool
   private let memory: UserDefaults
+  let appVersion: String?
   /** The most keys one question may show. */
   nonisolated static let perQuestion = 10
   static let waits = "120"
 
-  public init(tool: Tool, memory: UserDefaults = .standard) {
-    self.tool = tool; self.memory = memory
+  public init(tool: Tool, memory: UserDefaults = .standard, appVersion: String? = nil) {
+    self.tool = tool; self.memory = memory; self.appVersion = appVersion
     chats = memory.bool(forKey: "chats")
   }
 
@@ -47,9 +59,12 @@ public struct Notice: Equatable {
   var onlyInChats: [FoundKey] { scan?.keys.filter { $0.action == nil && $0.replace } ?? [] }
   func found(_ ref: String) -> FoundKey? { scan?.keys.first { $0.ref == ref } }
   func stored(_ id: String) -> VaultKey? { vault?.keys.first { $0.id == id } }
+  func agent(_ name: String) -> Agent? { agents?.first { $0.name == name } }
   var running: Bool { vault?.daemon.running ?? false }
+  var used: Bool { memory.bool(forKey: "used") }
+  var looked: Bool { scan != nil || memory.bool(forKey: "looked") }
   /** Something on this Mac depends on aquaman running, and it does not. */
-  public var isOff: Bool { vault != nil && !running && (memory.bool(forKey: "used") || !(scan?.moved.isEmpty ?? true)) }
+  public var isOff: Bool { vault != nil && !running && (used || !(scan?.moved.isEmpty ?? true)) }
 
   // MARK: reading
 
@@ -57,6 +72,44 @@ public struct Notice: Equatable {
   public func open() async {
     await refresh()
     if vault != nil, !running, memory.bool(forKey: "used") { await start() }
+  }
+
+  /**
+   When the window opens, and when the person asks. Files are only looked at
+   once they asked for that the first time: macOS may ask them about folders.
+   */
+  public func lookAround(again: Bool = false) async {
+    async let a: Void = refresh()
+    async let b: Void = readAgents()
+    async let c: Void = readActivity()
+    async let d: Void = verifyLog()
+    if again || memory.bool(forKey: "looked") { await look() }
+    _ = await (a, b, c, d)
+  }
+
+  func readAgents() async {
+    do { agents = try await tool.ask(AgentsReply.self, ["agents", "--json"]).agents } catch { if notice == nil { show(error) } }
+  }
+  /** What is on screen is read again; a failure here is said by the reading of the keys. */
+  public func readActivity() async {
+    if let r = try? await tool.ask(ActivityReply.self, ["audit", "tail", "-n", "1000", "--json"]) { activity = r.entries }
+  }
+  private func verifyLog() async { logIsWhole = (try? await tool.ask(VerifyReply.self, ["audit", "verify", "--chain-only", "--json"]))?.valid }
+
+  /** Asks the agent's doctor. It can open the vault, so it runs only when the person asks. */
+  func check(_ agent: Agent) async {
+    let doctor = ["openclaw": ["openclaw", "doctor"], "hermes": ["hermes", "doctor"]][agent.name] ?? ["coder", "doctor"]
+    await working("Checking \(agent.title)…") { checks[agent.name] = try await tool.ask(CheckReply.self, doctor + ["--json"]) }
+    await readAgents()
+  }
+
+  func setAccess(_ agent: Agent, _ on: Bool) async {
+    await working(on ? "Answer the window to go on…" : "Ending \(agent.title)'s access…") {
+      let r = try await tool.ask(Outcome.self, ["agents", on ? "on" : "off", agent.name] + (on ? ["--timeout", Self.waits] : []) + ["--json"])
+      notice = Self.refusal(r) ?? Notice(.done, (on ? "\(agent.title) can use your keys again." : "\(agent.title) can no longer use any of your keys. They are still in your vault.") + (r.note.map { " \($0)." } ?? ""))
+    }
+    await readAgents()
+    if on { attention() }
   }
 
   /** One reading at a time: whoever asks while one is under way gets the next, so an older answer never replaces a newer one. */
@@ -77,7 +130,6 @@ public struct Notice: Equatable {
       if now.error != nil, now.keys.isEmpty { now.keys = vault?.keys ?? [] }
       vault = now
       if let v = vault, !v.keys.isEmpty || !v.agents.isEmpty { memory.set(true, forKey: "used") }
-      if case .vault(let id) = screen, running, stored(id) == nil { screen = .home }
     } catch { if notice == nil { show(error) } }
   }
 
@@ -88,7 +140,8 @@ public struct Notice: Equatable {
     again = false
     do { scan = try await tool.ask(ScanReply.self, ["scan", "--json"] + (chats ? ["--chats"] : [])) } catch { show(error) }
     } while again
-    if case .found(let ref) = screen, found(ref) == nil { screen = .home }
+    memory.set(true, forKey: "looked")
+    if let id = selected, entry(id) == nil { selected = nil }
   }
 
   // MARK: doing
@@ -132,7 +185,7 @@ public struct Notice: Equatable {
         else { notice = Notice(.done, text) }
       }
     }
-    if changed { screen = .home }
+    if changed { selected = nil }
     attention()
     if changed { await look() }
   }
@@ -165,9 +218,9 @@ public struct Notice: Equatable {
       if let copy = r.copies?.first { text += " Once everything works, delete its backup, which still holds the old key: \(tilde(copy))" }
       notice = Notice(.done, text, fix: r.plugin_install)
     }
-    if changed { screen = .home }
+    if changed { selected = nil }
     attention()
-    if changed { await look() }
+    if changed { await look(); await readAgents() }
   }
 
   /** The words after `aquaman` of the command a scan names, if it is a move of an agent's settings. */

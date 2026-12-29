@@ -16,7 +16,8 @@ import { createSandbox, baseConfig, runCli, addCredential, type Sandbox } from '
 import { installFakeHermes, fakeHermesCalls, type FakeHermesOptions } from '../helpers/fake-hermes.js';
 
 const T = 120_000;
-const TOKEN = 'aqm_lb_0123456789abcdef0123456789abcdef';
+const TOKEN = 'aqm_lb_0123456789abcdef0123456789abcdef0123456789abcdef';
+const SHARED = 'aqm_lb_' + 'f0'.repeat(24);
 
 function fakeHermes(sb: Sandbox, version = '0.23.1', options: FakeHermesOptions = {}): void {
   installFakeHermes(sb.bin, { version, ...options });
@@ -56,7 +57,8 @@ const loopback = (port: number, token: string | null = TOKEN): string[] => [
   '  enabled: true',
   `  port: ${port}`,
   '  host: 127.0.0.1',
-  ...(token ? [`  token: ${token}`] : []),
+  // Hermes's own token, beside the one that hosts set up earlier share.
+  ...(token ? [`  token: ${SHARED}`, `  hermesToken: ${token}`] : []),
 ];
 
 describe('aquaman hermes (cli-hosts coverage)', () => {
@@ -114,7 +116,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       const cfg = sb.readConfig();
       expect(cfg).toMatch(/loopback:\n\s+enabled: true/);
       expect(cfg).toContain('port: 9912');
-      const token = /token: (aqm_lb_[A-Za-z0-9_-]+)/.exec(cfg)?.[1];
+      const token = /hermesToken: (aqm_lb_[0-9a-f]{48})/.exec(cfg)?.[1];
       expect(token).toBeTruthy();
 
       // Hermes wrote the file: its own line is kept and nothing of aquaman's but the settings is added.
@@ -272,7 +274,8 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.stdout).toContain(`AQUAMAN_LOOPBACK_TOKEN=${TOKEN}`);
       expect(r.stdout).toContain('  hermes -p work config set ANTHROPIC_BASE_URL http://127.0.0.1:9913/anthropic');
       expect(r.stdout).toContain('✓ Hermes 0.23.1 detected');
-      expect(sb.readConfig()).toContain(`token: ${TOKEN}`);
+      expect(sb.readConfig()).toContain(`hermesToken: ${TOKEN}`);
+      expect(r.all).not.toContain(SHARED);
       expect(setKeys(sb)).toEqual([]);
       expect(fs.existsSync(envFile())).toBe(false);
     }, T);

@@ -31,11 +31,16 @@ public protocol Tool: Sendable { func run(_ args: [String]) async throws -> Repl
 /** The installed `aquaman` command. The app does everything through it and nothing beside it. */
 public final class CommandLineTool: Tool, @unchecked Sendable {
   private let given: String?
+  private let bundled: String?
   private let lock = NSLock()
   private var found: (tool: String, path: String)?
 
-  /** `path`: the command to run, when the bundle names one. */
-  public init(path: String? = nil) { given = path }
+  /**
+   `path`: the only command to run, when a build from the repository names it.
+   `bundled`: the one inside the app, for an app that brings its own; without
+   it the installed command is used.
+   */
+  public init(path: String? = nil, bundled: String? = nil) { given = path; self.bundled = bundled }
 
   static let folders = ["/opt/homebrew/bin", "/usr/local/bin"]
 
@@ -54,7 +59,7 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     // agents are found where the person's terminal finds them.
     var path = Self.terminalPath()
     for folder in Self.folders + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] where !path.contains(folder) { path.append(folder) }
-    let tools = given.map { [$0] } ?? (Self.folders + path).map { $0 + "/aquaman" }
+    let tools = given.map { [$0] } ?? [bundled].compactMap { $0 } + (Self.folders + path).map { $0 + "/aquaman" }
     guard let tool = tools.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { throw ToolError.missing }
     let here = (tool: tool, path: path.joined(separator: ":"))
     found = here

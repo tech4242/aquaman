@@ -1,0 +1,180 @@
+import SwiftUI
+
+/** One key, wherever it is: a line of the window's list. */
+public struct Entry: Identifiable, Hashable {
+  public enum Filter: String, CaseIterable { case all = "All", plain = "In plain text", vault = "In your vault" }
+  enum Of: Hashable { case found(FoundKey), vault(VaultKey), agent(AgentKey) }
+  public var id: String
+  var of: Of
+  /** The project or the agent it belongs to. */
+  var group: String
+  var file: String
+  var name: String
+  var service: String
+  var state: String
+  var detail: String
+  var dot: Color
+  var inVault: Bool
+}
+
+/** Something that needs the person, with the one thing to do about it. */
+public struct Todo: Identifiable {
+  public var id: String { title }
+  public var title: String
+  public var detail: String
+  public var button: String
+  public var urgent: Bool
+  /** Shows a part of the window; otherwise it does the thing itself. */
+  var shows = false
+  public var act: @MainActor (Store) -> Void
+}
+
+let serviceNames = ["anthropic": "Anthropic", "openai": "OpenAI", "github": "GitHub", "xai": "xAI", "huggingface": "Hugging Face", "elevenlabs": "ElevenLabs", "aws": "AWS", "openrouter": "OpenRouter", "deepseek": "DeepSeek", "cloudflare-ai": "Cloudflare AI", "aquaman-proxy": "aquaman", "aquaman_internal": "aquaman", "aquaman-vault": "aquaman"]
+func serviceName(_ s: String) -> String { serviceNames[s] ?? s.prefix(1).uppercased() + s.dropFirst() }
+
+/** Who asked, as a person would say it. */
+func callerName(_ caller: String, kind: String = "request") -> String {
+  if caller.hasPrefix("agent:") { return ["agent:openclaw": "OpenClaw", "agent:hermes": "Hermes"][caller] ?? String(caller.dropFirst(6)) }
+  if caller.hasPrefix("project:") { return String(caller.dropFirst(8)) }
+  return ["operator": kind == "change" ? "You" : "A command", "loopback": "An agent", "route": "An app", "openshell": "OpenShell", "": "Unknown"][caller] ?? caller
+}
+
+extension Store {
+  /** Every key that was found or is held, the ones in plain text first within their group. */
+  public var entries: [Entry] {
+    let plain = (scan?.keys ?? []).map { k -> Entry in
+      let p = k.places.first
+      let state = ["move": "Plain text", "code": "Needs a code change", "host": "Plain text", "stays": "Stays for now"][k.action ?? ""] ?? "In an AI chat"
+      return Entry(id: "f:\(k.ref)", of: .found(k), group: k.action == nil ? "AI chats" : p?.project ?? hostName(p?.file) ?? "Elsewhere", file: p?.file ?? "",
+                   name: p?.name.map(lastPart) ?? k.label, service: k.label, state: state, detail: k.tail.map { "ends in \($0)" } ?? "",
+                   dot: k.replace ? .red : k.action == "stays" ? .secondary : .orange, inVault: false)
+    }
+    let agents = (vault?.agents ?? []).map { a -> Entry in
+      let cut = agent(a.host)?.access == "off"
+      return Entry(id: "a:\(a.id)", of: .agent(a), group: a.called, file: a.host == "hermes" ? "Hermes settings" : "OpenClaw settings", name: lastPart(a.name), service: serviceName(a.service),
+                   state: cut ? "Access ended" : "In your vault", detail: usage(a.last_used, a.uses_today), dot: cut ? .secondary : .green, inVault: true)
+    }
+    let kept = (vault?.keys ?? []).map { k in
+      Entry(id: "v:\(k.id)", of: .vault(k), group: k.project, file: k.file, name: k.name, service: serviceName(k.service),
+            state: ["ok": "In your vault", "ended": "Access ended", "gone": "File is not there"][k.state] ?? "File was changed", detail: usage(k.last_used, k.uses_today),
+            dot: k.state == "ok" ? .green : k.state == "ended" ? .secondary : .orange, inVault: true)
+    }
+    return plain + agents + kept
+  }
+  public func entry(_ id: String) -> Entry? { entries.first { $0.id == id } }
+
+  func shown(_ filter: Entry.Filter, _ search: String) -> [(group: String, entries: [Entry])] {
+    let mine = entries.filter { (filter == .all || $0.inVault == (filter == .vault)) && (search.isEmpty || "\($0.name) \($0.group) \($0.service)".localizedCaseInsensitiveContains(search)) }
+    var groups: [String] = []
+    for e in mine where !groups.contains(e.group) { groups.append(e.group) }
+    return groups.map { g in (g, mine.filter { $0.group == g }) }
+  }
+
+  /** What needs the person, the most pressing first. The menu shows the first three. */
+  public var todos: [Todo] {
+    var out: [Todo] = []
+    if let app = appVersion, let tool = vault?.version, tool.compare(app, options: .numeric) == .orderedAscending {
+      out.append(Todo(title: "The aquaman command is older than this app", detail: "In a terminal: brew upgrade aquaman", button: "Copy", urgent: true) { _ in copy("brew upgrade aquaman") })
+    }
+    if isOff {
+      out.append(Todo(title: "aquaman is not running", detail: "Apps whose keys are in your vault cannot reach their services.", button: "Start", urgent: true) { s in Task { await s.start() } })
+    } else if running, let problem = vault?.error {
+      if let fix = Notice(.problem, "", fix: vault?.fix).fix, fix != "aquaman start" {
+        out.append(Todo(title: problem, detail: "In a terminal: \(fix)", button: "Copy", urgent: true) { _ in copy(fix) })
+      } else { out.append(Todo(title: problem, detail: "Starting it again usually helps.", button: "Start again", urgent: true) { s in Task { await s.start() } }) }
+    }
+    for k in keys("host") {
+      let who = hostName(k.files.first?.file) ?? "An agent"
+      let movable = Self.hostArguments(k.command) != nil
+      out.append(Todo(title: "\(who) can read your \(k.label) key", detail: "It is in plain text in \(tilde(k.files.first?.file ?? "")).", button: movable ? "Move it" : "Review", urgent: true, shows: !movable) { s in
+        if movable { Task { await s.moveHost(k) } } else { s.show(key: "f:\(k.ref)") }
+      })
+    }
+    if logIsWhole == false {
+      out.append(Todo(title: "The activity log was changed", detail: "Entries are missing or were altered. In a terminal: aquaman audit verify", button: "Copy", urgent: true) { _ in copy("aquaman audit verify") })
+    }
+    for a in agents ?? [] where a.access != "off" {
+      guard let p = a.problem else { continue }
+      out.append(Todo(title: "\(a.title) needs a look", detail: p.text + ".", button: "Review", urgent: true, shows: true) { s in s.page = .agent(a.name) })
+    }
+    let ready = keys("move")
+    if !ready.isEmpty {
+      let places = ready.compactMap { $0.places.first?.project }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+      let named = places.prefix(3).joined(separator: ", ") + (places.count > 3 ? " and \(plural(places.count - 3, "more project"))" : "")
+      out.append(Todo(title: "\(plural(ready.count, "key")) can move to your vault now", detail: "\(named). The apps need no change.", button: "Review", urgent: false, shows: true) { s in s.filter = .plain; s.selected = nil; s.page = .keys })
+    }
+    let exposed = scan?.keys.filter(\.replace) ?? []
+    if !exposed.isEmpty {
+      out.append(Todo(title: "\(plural(exposed.count, "key")) \(exposed.count == 1 ? "is" : "are") in your AI chats", detail: "Make a new key where you got it, and delete the old one there.", button: "Review", urgent: false, shows: true) { s in s.show(key: "f:\(exposed[0].ref)") })
+    }
+    let lost = (vault?.keys ?? []).filter { $0.state == "gone" || $0.state == "changed" }
+    if !lost.isEmpty {
+      out.append(Todo(title: "\(plural(lost.count, "project file")) no longer \(lost.count == 1 ? "holds its" : "hold their") local token", detail: "The file was changed, moved or deleted.", button: "Review", urgent: false, shows: true) { s in s.show(key: "v:\(lost[0].id)") })
+    }
+    for file in (agents ?? []).flatMap({ $0.backups ?? [] }) {
+      out.append(Todo(title: "OpenClaw kept a backup with an old key", detail: "Once OpenClaw works, you can delete \((file as NSString).lastPathComponent).", button: "Show in Finder", urgent: false) { _ in reveal(file) })
+    }
+    if let denied = scan?.unread.denied, !denied.isEmpty {
+      out.append(Todo(title: "macOS did not let aquaman look everywhere", detail: "Not opened: \(denied.prefix(3).map(tilde).joined(separator: ", ")).", button: "Open Settings", urgent: false) { _ in openAddress("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") })
+    }
+    // A vault that asks at every start cannot be opened by a login item.
+    if let v = vault, used, !v.daemon.starts_at_login, !["1password", "encrypted-file"].contains(v.backend) {
+      out.append(Todo(title: "aquaman does not start when you log in", detail: "After a restart, your apps cannot reach their services until you open it.", button: "Turn on", urgent: false) { s in Task { await s.setLogin(true) } })
+    }
+    return out
+  }
+
+  /** The plain keys in this agent's own settings. */
+  func held(by a: Agent) -> [FoundKey] { keys("host").filter { hostName($0.files.first?.file) == a.title } }
+  func trouble(_ a: Agent) -> Bool { a.access != "off" && (a.problem != nil || !held(by: a).isEmpty) }
+  func state(_ a: Agent) -> (text: String, dot: Color) {
+    if a.access == "off" { return ("Access ended", .secondary) }
+    if !held(by: a).isEmpty { return ("Still holds a key", .red) }
+    if a.problem != nil { return ("Needs a look", .red) }
+    return a.connected == true ? ("Connected", .green) : a.connected == false ? ("Not connected", .secondary) : ("Did not answer", .orange)
+  }
+
+  static let vaults = ["keychain": "Mac Keychain", "1password": "1Password", "bitwarden": "Bitwarden", "vault": "HashiCorp Vault", "keepassxc": "KeePassXC", "keeper": "Keeper", "encrypted-file": "Encrypted file"]
+  var vaultName: String? { vault.map { Self.vaults[$0.backend] ?? $0.backend } }
+
+  public var headline: String {
+    if scan == nil && scanning { return "Looking…" }
+    let n = todos.count
+    return n > 0 ? "\(plural(n, "thing")) to look at" : vault == nil ? "One moment…" : looked ? "All calm" : "Welcome to the reef"
+  }
+  public var summary: String {
+    let kept = entries.filter(\.inVault).count
+    let held = "\(plural(kept, "key")) in your vault"
+    guard let scan else { return kept > 0 ? held : looked ? "" : "Let's see where your keys are." }
+    return "\(held), \(scan.keys.isEmpty ? "none" : "\(scan.keys.count)") in plain text"
+  }
+
+  struct Good: Identifiable { var id: String { title }; var title: String; var detail: String }
+  /** What was looked at and is fine; what is not is among the things that need the person. */
+  var working: [Good] {
+    guard let v = vault else { return [] }
+    var out: [Good] = []
+    if v.daemon.running { out.append(Good(title: "aquaman is running", detail: "Version \(v.version)")) }
+    if v.daemon.running, v.error == nil { out.append(Good(title: "Your vault opens", detail: vaultName ?? "")) }
+    if logIsWhole == true { out.append(Good(title: "The activity log is complete", detail: "Nothing was altered or removed")) }
+    if v.daemon.starts_at_login { out.append(Good(title: "Starts when you log in", detail: "")) }
+    return out
+  }
+
+  func show(key id: String) { filter = .all; selected = id; page = .keys }
+}
+
+/** "14:02" today, "28 Dec 14:02" before. */
+func clock(_ at: String) -> String {
+  let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+  guard let d = f.date(from: at) else { return at }
+  return Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened) : d.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+}
+
+/** The agent a settings file belongs to. */
+func hostName(_ file: String?) -> String? {
+  guard let file else { return nil }
+  if file.contains("/.openclaw") { return "OpenClaw" }
+  if file.contains("/.hermes") { return "Hermes" }
+  return nil
+}

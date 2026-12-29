@@ -1,0 +1,254 @@
+/**
+ * `aquaman agents`: which agents are on this machine, how each gets keys, and
+ * cutting one off. Reading the list opens no key in the vault, so it can be
+ * asked for at any time.
+ */
+
+import type { Command } from 'commander';
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { getConfigDir, loadConfig } from '../core/index.js';
+import { AGENT_TITLE, isAgentHost, type AgentHost } from '../core/credentials/agent-access.js';
+import { findOnPath, helperEnv } from '../core/credentials/vault-cli.js';
+import { KEYS_PATH } from '../caller.js';
+import { defaultProjectsPath } from '../broker-scope.js';
+import { createHermesIntegration } from '../hermes/integration.js';
+import { openclawPaths } from '../openclaw/config-file.js';
+import { openclawTooOld, OPENCLAW_MIN } from '../openclaw/integration.js';
+import { backupsWithKeys } from '../move/hosts.js';
+import { LOCAL_ADDRESS } from '../move/openclaw-routes.js';
+import { unansweredIntents } from '../audit-record.js';
+import type { CredentialAccess } from '../core/types.js';
+import { ownToken, pluginInstall } from './hosts.js';
+import { agentKeys, type KeyCliHelpers, type LogEntry } from './keys.js';
+
+export interface Activity {
+  id: string; at: string; caller: string; service: string;
+  kind: 'request' | 'read' | 'change'; what: string; status?: number;
+  /** `blocked`: aquaman refused it. `failed`: it was sent, or tried, and did not work. */
+  result: 'ok' | 'blocked' | 'failed' | 'unknown'; error?: string;
+}
+
+/** The log as a list a person can read, newest first: one line for a request, whatever number of entries it has. */
+export function activityIn(entries: LogEntry[]): Activity[] {
+  const unanswered = unansweredIntents(entries);
+  const out: Activity[] = [];
+  for (const e of entries) {
+    const d = e.data as CredentialAccess;
+    if (e.type !== 'credential_access' || d.pruned || (d.phase === 'intent' && !unanswered.has(e.id))) continue;
+    const kind = d.method ? 'request' : d.operation === 'read' ? 'read' : d.operation === 'rotate' ? 'change' : 'request';
+    const result = d.phase === 'intent' ? 'unknown'
+      : d.success ? ((d.status ?? 200) < 400 ? 'ok' : 'failed')
+      : d.phase === 'outcome' || (d.status ?? 0) >= 500 ? 'failed' : 'blocked';
+    out.push({
+      id: e.id, at: new Date(e.timestamp).toISOString(), caller: d.caller ?? '', service: d.service, kind,
+      what: d.method ? `${d.method} ${withoutService(d.path ?? '', d.service)}` : kind === 'read' ? 'key given to a command' : changeSaid(d.path ?? ''),
+      ...(d.status === undefined ? {} : { status: d.status }), result, ...(d.error ? { error: d.error } : {}),
+    });
+  }
+  return out.reverse();
+}
+
+/** The path as the vendor sees it; the service has a column of its own. */
+const withoutService = (at: string, service: string): string => at.startsWith(`/${service}/`) ? at.slice(service.length + 1) : at || '/';
+
+function changeSaid(where: string): string {
+  const [, root, action, on, name] = where.split('/');
+  if (root === '_keys') {
+    if (action === 'agent') return `${isAgentHost(name) ? AGENT_TITLE[name] : name}'s access ${on === 'on' ? 'turned on' : 'ended'}`;
+    const said = { move: 'key moved into the vault', restore: 'key put back into its file', replace: 'key replaced', revoke: 'access ended' }[action ?? ''];
+    if (said) return action === 'replace' ? said : `${said}: ${on}`;
+  }
+  return { '/broker/resolve': 'key given to a command', '/broker/route': 'app routed', '/broker/request': 'key asked for', '/_vault/unlock': 'vault unlocked', '/_vault/lock': 'vault locked', '/_cache/drop': 'stored copies dropped', '/_service/consent': 'start at login', '/_services/approve': 'service approved' }[where] ?? where;
+}
+
+/** The version a program names, or null when it does not answer. */
+function versionOf(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+  return new Promise((done) => {
+    execFile(program, ['--version'], { timeout: 20_000, env }, (_err, out) => done(String(out).match(/\d+\.\d+[\w.-]*/)?.[0] ?? null));
+  });
+}
+
+const text = (file: string): string => { try { return fs.readFileSync(file, 'utf-8'); } catch { return ''; } };
+
+/** The services whose requests OpenClaw sends to the proxy, as its settings have it. */
+export function openclawRoutes(config: any): string[] {
+  const local = (url: unknown): boolean => typeof url === 'string' && LOCAL_ADDRESS.test(url);
+  return [
+    ...Object.entries<any>(config?.models?.providers ?? {}).filter(([, p]) => local(p?.baseUrl)).map(([name]) => name),
+    ...(local(config?.channels?.telegram?.apiRoot) ? ['telegram'] : []),
+  ];
+}
+
+interface Agent {
+  name: 'openclaw' | 'hermes' | 'claude-code' | 'codex';
+  title: string;
+  version: string | null;
+  /** Null when the agent did not say. */
+  connected: boolean | null;
+  /** Whether it may use keys; absent where there is no token to end, or nobody to ask. */
+  access?: 'on' | 'off';
+  /** Services whose requests go through aquaman. */
+  routes?: string[];
+  /** Variables its commands get, by project. */
+  projects?: Array<{ project: string; name: string; service: string; key: string; routed: boolean }>;
+  /** Copies of its settings it keeps that still hold a key which can be moved. Named, never touched. */
+  backups?: string[];
+  problem?: { text: string; fix?: string };
+}
+
+async function openclaw(): Promise<Agent | null> {
+  const program = findOnPath('openclaw');
+  if (!program) return null;
+  const version = await versionOf(program, helperEnv(process.env, 'openclaw'));
+  const at = openclawPaths();
+  const file = text(at.configPath);
+  let config: unknown = {};
+  let problem: Agent['problem'];
+  if (file) try { config = JSON.parse(file); } catch { problem = { text: 'Its settings hold comments or are not complete, so aquaman cannot read them', fix: 'openclaw doctor --fix' }; }
+  const routes = openclawRoutes(config);
+  if (openclawTooOld(version)) problem = { text: `OpenClaw ${version} is too old to work with aquaman. It needs ${OPENCLAW_MIN} or later` };
+  else if (!problem && routes.length > 0 && !fs.existsSync(path.join(at.stateDir, 'extensions', 'aquaman-plugin'))) {
+    problem = { text: 'aquaman\'s plugin is missing, so OpenClaw cannot reach your keys', fix: pluginInstall('openclaw', undefined, version).join(' ') };
+  }
+  const backups = backupsWithKeys(at.configPath);
+  return { name: 'openclaw', title: 'OpenClaw', version, ...(backups.length ? { backups } : {}), connected: problem && routes.length === 0 ? null : routes.length > 0, routes, ...(problem ? { problem } : {}) };
+}
+
+async function hermes(): Promise<Agent | null> {
+  const config = loadConfig();
+  const program = config.hermes?.binaryPath || findOnPath('hermes');
+  if (!program) return null;
+  const integration = createHermesIntegration({ port: 0, token: '', services: [], config: config.hermes });
+  const names = { ANTHROPIC_BASE_URL: 'anthropic', OPENAI_BASE_URL: 'openai' } as const;
+  const [info, stored] = await Promise.all([integration.detect(), integration.storedSettings(Object.keys(names))]);
+  if (!info.installed) return null;
+  const answers = Object.entries(names).map(([name, service]) => ({ service, have: stored[name]! }));
+  const routes = answers.filter(({ have }) => have.state === 'set' && LOCAL_ADDRESS.test(have.value)).map((a) => a.service);
+  return { name: 'hermes', title: 'Hermes', version: info.version ?? null, connected: answers.some((a) => a.have.state === 'unknown') ? null : routes.length > 0, routes };
+}
+
+/** What coding agents' commands get, as projects.yaml has it. */
+function bindings(): NonNullable<Agent['projects']> {
+  let parsed: any;
+  try { parsed = parseYaml(text(defaultProjectsPath())); } catch { return []; }
+  return Object.entries<any>(parsed?.projects ?? {}).flatMap(([project, p]) => Object.entries<any>(p?.env ?? {}).flatMap(([name, ref]) => {
+    const m = /^aquaman:\/\/([^/]+)\/(.+)$/.exec(String(ref));
+    return m ? [{ project, name, service: m[1]!, key: m[2]!, routed: Boolean(p.routes?.[name]) }] : [];
+  }));
+}
+
+async function coding(name: 'claude-code' | 'codex'): Promise<Agent | null> {
+  const [title, command, folder, file] = name === 'claude-code'
+    ? ['Claude Code', 'claude', process.env['CLAUDE_CONFIG_DIR'] || path.join(os.homedir(), '.claude'), 'settings.json'] as const
+    : ['Codex', 'codex', process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex'), 'hooks.json'] as const;
+  const program = findOnPath(command);
+  if (!program) return null;
+  const connected = /aquaman[- ]coder hook/.test(text(path.join(folder, file)));
+  return { name, title, version: await versionOf(program, helperEnv()), connected, projects: connected ? bindings() : [] };
+}
+
+/**
+ * After one agent was cut off, the token both hosts used to share opens
+ * nothing. The other one gets its own here, so that it goes on; what a person
+ * has to restart is said.
+ */
+async function separate(other: AgentHost): Promise<string | null> {
+  const loopback = loadConfig().loopback;
+  if (!loopback?.token) return null;
+  const title = AGENT_TITLE[other];
+  if (other === 'openclaw') {
+    let config: unknown;
+    try { config = JSON.parse(text(openclawPaths().configPath)); } catch { return null; }
+    if (openclawRoutes(config).length === 0) return null;
+    // The resolver in the installed plugin is what hands OpenClaw its token.
+    const resolver = text(path.join(openclawPaths().stateDir, 'extensions', 'aquaman-plugin', 'dist', 'secrets-resolver.mjs'));
+    if (!resolver.includes('openclawToken')) return `${title}'s aquaman plugin is older and has no token of its own, so ${title} is cut off too. Update the plugin: openclaw plugins update aquaman-plugin`;
+    if (loopback.openclawToken) return null;
+    ownToken('openclaw');
+    return `Restart the ${title} gateway: it has a token of its own from now on`;
+  }
+  const integration = createHermesIntegration({ port: 0, token: '', services: [], config: loadConfig().hermes });
+  const profiles = [undefined, ...new Set(agentKeys().filter((a) => a.host === 'hermes' && a.profile).map((a) => a.profile))];
+  let changed = false;
+  for (const profile of profiles) {
+    const stored = await integration.storedSettings(['AQUAMAN_LOOPBACK_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'], profile);
+    for (const [name, have] of Object.entries(stored)) {
+      if (have.state !== 'set' || have.value !== loopback.token) continue;
+      if (!(await integration.setOne(name, ownToken('hermes').hermesToken!, profile))) return `${title} did not take a token of its own, so it is cut off too. Run: aquaman hermes setup`;
+      changed = true;
+    }
+  }
+  return changed ? `Restart ${title}: it has a token of its own from now on` : null;
+}
+
+export function registerAgentCommands(program: Command, helpers: KeyCliHelpers): void {
+  const socket = (): string => path.join(getConfigDir(), 'proxy.sock');
+  const ask = async (body: Record<string, unknown>, waits = 60): Promise<Record<string, any>> => {
+    const r = await helpers.proxyPost(socket(), KEYS_PATH, body, (waits + 60) * 1000);
+    return 'error' in r ? { error: 'aquaman is not running', code: r.code, fix: 'aquaman start' } : r.json;
+  };
+
+  const agents = program
+    .command('agents')
+    .description('The agents on this machine, how each gets your keys, and cutting one off')
+    .option('--json', 'Print one JSON object and nothing else')
+    .action(async (opts: { json?: boolean }) => {
+      const [found, listed, entries] = await Promise.all([
+        Promise.all([openclaw(), hermes(), coding('claude-code'), coding('codex')]),
+        ask({ action: 'list' }),
+        helpers.readLog().catch((): LogEntry[] => []),
+      ]);
+      const uses = activityIn(entries).filter((a) => a.kind !== 'change');
+      const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+      const list = found.filter((a): a is Agent => a !== null).map((a) => {
+        const caller = isAgentHost(a.name) ? `agent:${a.name}` : null;
+        const mine = caller ? uses.filter((u) => u.caller === caller) : uses.filter((u) => u.caller === 'operator' && u.kind === 'read');
+        return {
+          ...a,
+          ...(caller && Array.isArray(listed['agents_off']) ? { access: listed['agents_off'].includes(a.name) ? 'off' as const : 'on' as const } : {}),
+          ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length,
+        };
+      });
+      if (opts.json) { console.log(JSON.stringify({ v: 1, agents: list }, null, 2)); process.exit(0); }
+      if (list.length === 0) console.log('No agent that aquaman knows was found: OpenClaw, Hermes, Claude Code, Codex.');
+      for (const a of list) {
+        const state = a.access === 'off' ? 'cut off' : a.connected === null ? 'did not say' : a.connected ? 'connected' : 'not connected';
+        console.log(`${a.title.padEnd(12)} ${(a.version ?? '').padEnd(12)} ${state.padEnd(14)} ${a.routes?.join(', ') || (a.projects ?? []).map((p) => p.name).join(', ')}`);
+        if (a.problem) { console.log(`  ✗ ${a.problem.text}`); if (a.problem.fix) console.log(`    → ${a.problem.fix}`); }
+      }
+      process.exit(0);
+    });
+
+  const change = (on: boolean) => async (name: string, opts: { json?: boolean; timeout?: string }): Promise<void> => {
+    const json = Boolean(opts.json ?? agents.opts()['json']);
+    if (!isAgentHost(name)) {
+      const error = `aquaman ends the access of openclaw and hermes. A coding agent's commands run as you; to end what they get: aquaman broker revoke <reference>`;
+      if (json) console.log(JSON.stringify({ status: 'error', error }, null, 2)); else console.error(error);
+      process.exit(1);
+    }
+    const waits = Math.min(600, Math.max(10, Number(opts.timeout) || 90));
+    if (on && !json) console.log('A window is asking you to confirm.');
+    const r = await ask({ action: on ? 'agent_on' : 'agent_off', agent: name, ...(on ? { timeout_seconds: waits } : {}) }, waits);
+    // The cut comes first; what the other agent needs so that it goes on follows.
+    const other = !on && r['status'] === 'off' ? await separate(name === 'hermes' ? 'openclaw' : 'hermes') : null;
+    const note = [r['note'], other].filter(Boolean).join('. ');
+    if (json) console.log(JSON.stringify({ ...r, status: r['status'] ?? 'error', ...(note ? { note } : {}) }, null, 2));
+    else if (r['error'] || r['status'] === 'declined' || r['status'] === 'pending') {
+      console.error(r['error'] ?? r['reason']);
+      if (r['fix']) console.error(`Fix: ${String(r['fix']).replace(/^Run: /, '')}`);
+    } else {
+      console.log(on ? `${AGENT_TITLE[name]} can use your keys again` : `${AGENT_TITLE[name]} can no longer use your keys. They are still in your vault. To turn it on again: aquaman agents on ${name}`);
+      if (note) console.log(`${note}.`);
+    }
+    process.exit(({ declined: 2, pending: 3, on: 0, off: 0 } as Record<string, number>)[r['status']] ?? (r['fix'] === 'aquaman start' ? 4 : 1));
+  };
+  agents.command('off <name>').description('Cut OpenClaw or Hermes off from every key at once')
+    .option('--json', 'Print one JSON object and nothing else').action(change(false));
+  agents.command('on <name>').description('Give OpenClaw or Hermes access again. A person approves it in a dialog')
+    .option('--timeout <seconds>', 'How long the dialog waits for an answer', '90')
+    .option('--json', 'Print one JSON object and nothing else').action(change(true));
+}

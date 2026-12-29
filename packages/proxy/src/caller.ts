@@ -9,11 +9,13 @@
  * otherwise. Trust is never "everything that is not the loopback listener".
  */
 
+import type { AgentHost } from './core/credentials/agent-access.js';
+
 export type Caller =
   /** The owner-only Unix socket: the person, or software running as them. */
   | { kind: 'operator' }
-  /** The loopback listener with the loopback token: an agent host (Hermes, OpenClaw). */
-  | { kind: 'loopback' }
+  /** The loopback listener with an agent host's token. `host` is absent for the shared token, which does not say who holds it. */
+  | { kind: 'loopback'; host?: AgentHost }
   /** The loopback listener with the route token: a program routed with `--via-proxy`. */
   | { kind: 'route' }
   /** The loopback listener with a project's own token, which stands where one of its keys was. */
@@ -82,8 +84,9 @@ export function isOperator(caller: Caller): boolean {
   return caller.kind === 'operator';
 }
 
-/** The caller as it is written into a record: `operator`, `loopback`, `route`, `project:<name>`, `agent:<name>`. */
+/** The caller as it is written into a record: `operator`, `loopback`, `route`, `project:<name>`, `agent:<name>` (an agent host with its own token too). */
 export function callerLabel(caller: Caller): string {
+  if (caller.kind === 'loopback' && caller.host) return `agent:${caller.host}`;
   return caller.kind === 'agent' || caller.kind === 'project' ? `${caller.kind}:${caller.name}` : caller.kind;
 }
 

@@ -92,7 +92,10 @@ describe('setup commands and config.yaml', () => {
   ];
   const expectUserSettingsKept = () => {
     const c = config();
-    expect(c.loopback).toEqual({ enabled: true, port: 9931, host: '127.0.0.1', token: 'aqm_lb_existing-token-kept' });
+    // A host that is set up gets a token of its own beside the shared one.
+    const { openclawToken, ...loopback } = c.loopback;
+    if (openclawToken !== undefined) expect(openclawToken).toMatch(/^aqm_lb_[0-9a-f]{48}$/);
+    expect(loopback).toEqual({ enabled: true, port: 9931, host: '127.0.0.1', token: 'aqm_lb_existing-token-kept' });
     expect(c.broker).toEqual({ enabled: true, allowedRefs: ['aquaman://github/token'] });
     expect(c.credentials.proxiedServices).toEqual(['anthropic', 'openai', 'my-internal-api']);
     expect(c.policy['my-internal-api']).toEqual({ defaultAction: 'allow', rules: [{ method: 'DELETE', path: '/**', action: 'deny' }] });

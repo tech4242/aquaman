@@ -111,3 +111,67 @@ public struct Outcome: Codable {
   public var results: [One]?
   public var human_steps: [String]?
 }
+
+/** An agent on this Mac, as `aquaman agents --json` has it. */
+public struct Agent: Codable, Hashable, Identifiable {
+  public struct Problem: Codable, Hashable { public var text: String; public var fix: String? }
+  public struct Binding: Codable, Hashable { public var project: String; public var name: String; public var service: String; public var key: String; public var routed: Bool }
+  public var name: String
+  public var title: String
+  public var version: String?
+  /** nil when the agent did not say. */
+  public var connected: Bool?
+  /** "on" or "off"; nil for an agent that has no switch, and while nobody could be asked. */
+  public var access: String?
+  public var routes: [String]?
+  public var projects: [Binding]?
+  public var backups: [String]?
+  public var problem: Problem?
+  public var last_used: String?
+  public var uses_today: Int
+  public var id: String { name }
+  var hasSwitch: Bool { name == "openclaw" || name == "hermes" }
+}
+public struct AgentsReply: Codable { public var v: Int; public var agents: [Agent] }
+
+/** One line of `aquaman audit tail --json`. */
+public struct Activity: Codable, Hashable, Identifiable {
+  public var id: String
+  public var at: String
+  public var caller: String
+  public var service: String
+  public var kind: String
+  public var what: String
+  public var status: Int?
+  public var result: String
+  public var error: String?
+}
+public struct ActivityReply: Codable { public var v: Int; public var entries: [Activity] }
+
+/** What a doctor found. The one for coding agents names its checks and says ok or not; the others say it in words. */
+public struct CheckReply: Codable {
+  public struct Check: Codable, Hashable {
+    public var result: String?
+    public var text: String?
+    public var name: String?
+    public var ok: Bool?
+    public var detail: String?
+    public var fix: Fix?
+    var bad: Bool { result == "problem" || ok == false }
+    var said: String { text ?? [name, detail].compactMap { $0 }.joined(separator: ": ") }
+  }
+  /** One command, or several lines. */
+  public struct Fix: Codable, Hashable {
+    public var lines: [String]
+    public init(from decoder: Decoder) throws {
+      let c = try decoder.singleValueContainer()
+      if let many = try? c.decode([String].self) { lines = many } else { lines = [try c.decode(String.self)] }
+    }
+    public func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(lines) }
+  }
+  public var ok: Bool
+  public var checks: [Check]
+}
+
+/** `aquaman audit verify --chain-only --json`. */
+struct VerifyReply: Codable { var valid: Bool }

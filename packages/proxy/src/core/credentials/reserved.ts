@@ -19,6 +19,9 @@ export const SERVICE_APPROVALS_KEY = 'service_approvals';
 /** Under the reserved service: the local tokens that stand where a project's keys were. */
 export const PROJECT_TOKENS_KEY = 'project_tokens';
 
+/** Under the reserved service: which agent hosts a person cut off from their keys. */
+export const AGENT_ACCESS_KEY = 'agent_access';
+
 export function isReservedService(service: unknown): boolean {
   return typeof service === 'string' && /^aquaman[._-]?internal$/i.test(service);
 }

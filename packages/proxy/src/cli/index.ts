@@ -23,6 +23,9 @@ import {
   readServingConfig,
   getConfigDir,
   getConfigPath,
+  agentToken,
+  agentTokensIn,
+  withAgentToken,
   ensureConfigDir,
   getDefaultConfig,
   expandPath,
@@ -74,6 +77,11 @@ import { registerUnlockCommands } from './unlock.js';
 import { registerKeyCommands } from './keys.js';
 import { stablePath } from '../stable-path.js';
 import { ProjectTokens } from '../core/credentials/project-tokens.js';
+import { AgentAccess } from '../core/credentials/agent-access.js';
+import { activityIn, registerAgentCommands } from './agents.js';
+import { printChecksAsJson } from './checks.js';
+import type { KeyCliHelpers } from './keys.js';
+import type { CredentialProxyOptions } from '../daemon.js';
 import { KEYS_PATH } from '../caller.js';
 import { registerPolkitCommands, startTerminalAgent } from './polkit.js';
 import { polkitStatus } from '../polkit.js';
@@ -215,7 +223,7 @@ function reportVaultState(store: { vaultState?(): string }): void {
  */
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
-function loadLoopbackOptions(config: WrapperConfig): { port: number; token: string; host?: string; maxRequestsInFlight?: number } | undefined {
+function loadLoopbackOptions(config: WrapperConfig): CredentialProxyOptions['loopback'] {
   const lb = config.loopback;
   if (!lb?.enabled) return undefined;
   if (!lb.token) {
@@ -229,7 +237,7 @@ function loadLoopbackOptions(config: WrapperConfig): { port: number; token: stri
     console.error('Fix: set loopback.host to 127.0.0.1 in config.yaml.');
     return undefined;
   }
-  return { port: lb.port || DEFAULT_LOOPBACK_PORT, token: lb.token, host, ...(lb.maxRequestsInFlight ? { maxRequestsInFlight: lb.maxRequestsInFlight } : {}) };
+  return { port: lb.port || DEFAULT_LOOPBACK_PORT, token: lb.token, host, agentTokens: agentTokensIn(getConfigPath()), ...(lb.maxRequestsInFlight ? { maxRequestsInFlight: lb.maxRequestsInFlight } : {}) };
 }
 
 /**
@@ -732,7 +740,9 @@ program
 program
   .command('doctor')
   .description('Overview health check (vault + integration summaries with soft upsells)')
-  .action(async () => {
+  .option('--json', 'Print the findings as one JSON object')
+  .action(async (doctorOptions: { json?: boolean }) => {
+    if (doctorOptions.json) printChecksAsJson(VERSION);
     const os = await import('node:os');
     const configDir = getConfigDir();
     const configPath = path.join(configDir, 'config.yaml');
@@ -1119,6 +1129,7 @@ openclaw
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
       projectTokens: new ProjectTokens(credentialStore),
+      agentAccess: new AgentAccess(credentialStore),
       dialogLimits: dialogLimitsFile(path.join(getConfigDir(), 'dialog-limits.json')),
       socketPath,
       store: credentialStore,
@@ -1345,6 +1356,7 @@ program
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
       projectTokens: new ProjectTokens(credentialStore),
+      agentAccess: new AgentAccess(credentialStore),
       dialogLimits: dialogLimitsFile(path.join(getConfigDir(), 'dialog-limits.json')),
       // What a login item would run, for the dialog that approves one: this process's own program.
       loginItem: { node: stablePath(process.execPath), cli: stablePath(__cliFilename), ...(process.env['AQUAMAN_CONFIG_DIR'] ? { configDir: path.resolve(getConfigDir()) } : {}) },
@@ -1473,6 +1485,7 @@ openclaw
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
       projectTokens: new ProjectTokens(credentialStore),
+      agentAccess: new AgentAccess(credentialStore),
       dialogLimits: dialogLimitsFile(path.join(getConfigDir(), 'dialog-limits.json')),
       socketPath,
       store: credentialStore,
@@ -1656,7 +1669,9 @@ hermes
     }
 
     const host = config.loopback?.host || '127.0.0.1';
-    const token = config.loopback?.token || generateLoopbackToken();
+    // The shared token stays for hosts that were set up with it; Hermes gets its own.
+    const loopback = withAgentToken({ ...config.loopback, enabled: true, port, host, token: config.loopback?.token || generateLoopbackToken() }, 'hermes');
+    const token = loopback.hermesToken!;
 
     // Which services get wired (anthropic/openai today).
     const integration = createHermesIntegration({
@@ -1687,7 +1702,7 @@ hermes
     // Written onto the file as stored, so that nothing else that exists only
     // as an environment override is saved along with the listener settings.
     const stored = loadStoredConfig();
-    stored.loopback = { enabled: true, port, host, token };
+    stored.loopback = { ...stored.loopback, ...loopback };
     saveConfig(stored);
     console.log(`✓ Loopback listener enabled on http://${host}:${port} (saved to ${path.join(getConfigDir(), 'config.yaml')})`);
 
@@ -1732,14 +1747,14 @@ hermes
     console.log('Hermes integration status\n');
     if (lb?.enabled) {
       console.log(`  Loopback listener: ${aqua('enabled')}  http://${lb.host || '127.0.0.1'}:${lb.port || DEFAULT_LOOPBACK_PORT}`);
-      console.log(`  Token:             ${lb.token ? maskToken(lb.token) : aqua('MISSING — run: aquaman hermes setup')}`);
+      console.log(`  Token:             ${lb.token ? maskToken(agentToken(lb, 'hermes')!) : aqua('MISSING — run: aquaman hermes setup')}`);
     } else {
       console.log(`  Loopback listener: disabled  (enable with: ${aqua('aquaman hermes setup')})`);
     }
 
     const integration = createHermesIntegration({
       port: lb?.port || DEFAULT_LOOPBACK_PORT,
-      token: lb?.token || '',
+      token: agentToken(lb, 'hermes') || '',
       host: lb?.host || '127.0.0.1',
       services: config.credentials.proxiedServices,
       config: config.hermes,
@@ -1774,7 +1789,9 @@ hermes
   .command('doctor')
   .description('Deep diagnostic — loopback config, listener reachability, env wiring, per-service vault credentials')
   .option('--profile <name>', 'Hermes profile to check (default: the profile Hermes selects)')
+  .option('--json', 'Print the findings as one JSON object')
   .action(async (options) => {
+    if (options.json) printChecksAsJson(VERSION);
     const profile = hermesProfileOption(options.profile);
     const config = loadConfig();
     const lb = config.loopback;
@@ -1803,7 +1820,7 @@ hermes
     // 3. Hermes holds the settings that point it at the proxy
     const integration = createHermesIntegration({
       port: lb?.port || DEFAULT_LOOPBACK_PORT,
-      token: lb?.token || '',
+      token: agentToken(lb, 'hermes') || '',
       host: lb?.host || '127.0.0.1',
       services: config.credentials.proxiedServices,
       config: config.hermes,
@@ -1927,7 +1944,7 @@ hermes
     }
     const integration = createHermesIntegration({
       port: lb.port || DEFAULT_LOOPBACK_PORT,
-      token: lb.token,
+      token: agentToken(lb, 'hermes')!,
       host: lb.host || '127.0.0.1',
       services: config.credentials.proxiedServices,
       config: { configMethod: options.method === 'dotenv' ? 'dotenv' : 'env', binaryPath: config.hermes?.binaryPath },
@@ -2976,12 +2993,12 @@ openclaw
             // OpenClaw's documented local-provider pattern (v0.15.0).
             const lbHost = config.loopback?.host || '127.0.0.1';
             const lbPort = config.loopback?.port || DEFAULT_LOOPBACK_PORT;
-            const lbToken = config.loopback?.token || generateLoopbackToken();
-            config.loopback = { enabled: true, host: lbHost, port: lbPort, token: lbToken };
+            // The shared token stays for hosts that were set up with it; OpenClaw's resolver answers with its own.
+            config.loopback = withAgentToken({ ...config.loopback, enabled: true, host: lbHost, port: lbPort, token: config.loopback?.token || generateLoopbackToken() }, 'openclaw');
             saveConfig(config);
             const origin = `http://${lbHost}:${lbPort}`;
             console.log(`  \u2713 Loopback listener enabled on ${origin} (token-gated, loopback-bound)`);
-            return { loopbackOrigin: origin, loopbackToken: lbToken };
+            return { loopbackOrigin: origin, loopbackToken: config.loopback.openclawToken! };
           })();
 
           {
@@ -3120,7 +3137,9 @@ openclaw
   .command('doctor')
   .description('Deep diagnostic for the OpenClaw integration (vault + plugin + auth profiles)')
   .option('--profile <name>', 'OpenClaw profile to check (as in `openclaw --profile <name>`)')
-  .action(async (doctorOptions: { profile?: string }) => {
+  .option('--json', 'Print the findings as one JSON object')
+  .action(async (doctorOptions: { profile?: string; json?: boolean }) => {
+    if (doctorOptions.json) printChecksAsJson(VERSION);
     const configDir = getConfigDir();
     const configPath = path.join(configDir, 'config.yaml');
     const ocPaths = openclawPaths(openclawProfileOption(doctorOptions.profile));
@@ -3655,6 +3674,7 @@ audit
   .command('tail')
   .description('Show recent audit entries')
   .option('-n, --lines <count>', 'Number of lines', '20')
+  .option('--json', 'Print what was asked for and what became of it as one JSON object, newest first')
   .action(async (options) => {
     const config = loadConfig();
     // Opened for reading: a proxy may be writing this log right now.
@@ -3666,6 +3686,10 @@ audit
     await auditLogger.initialize();
 
     const entries = await auditLogger.tail(parseInt(options.lines, 10));
+    if (options.json) {
+      console.log(JSON.stringify({ v: 1, entries: activityIn(entries) }, null, 2));
+      return;
+    }
 
     if (entries.length === 0) {
       console.log('No audit entries found.');
@@ -5307,7 +5331,7 @@ const serviceCliHelpers: ServiceCliHelpers = {
 };
 registerServiceCommands(program, serviceCliHelpers);
 registerUnlockCommands(program, proxyPost);
-registerKeyCommands(program, {
+const keyCliHelpers: KeyCliHelpers = {
   version: VERSION, proxyPost, proxyPid, loginItemPresent,
   readLog: async () => {
     const logger = createAuditLogger({ logDir: loadConfig().audit.logDir, enabled: true, readOnly: true });
@@ -5324,7 +5348,9 @@ registerKeyCommands(program, {
     result['ok'] = true;
     return result;
   },
-});
+};
+registerKeyCommands(program, keyCliHelpers);
+registerAgentCommands(program, keyCliHelpers);
 registerPolkitCommands(program);
 
 // Register the `coder` namespace so it shows up in `aquaman --help`.

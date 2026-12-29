@@ -58,6 +58,7 @@ function readLoopback() {
     let inBlock = false;
     let enabled = false;
     let token = null;
+    let own = null;
     let port = DEFAULT_LOOPBACK_PORT;
     for (const rawLine of text.split('\n')) {
       const line = rawLine.replace(/\r$/, '');
@@ -70,10 +71,14 @@ function readLoopback() {
       if (enabledMatch) enabled = enabledMatch[1] === 'true';
       const tokenMatch = line.match(/^\s+token\s*:\s*["']?([A-Za-z0-9._-]+)["']?\s*$/);
       if (tokenMatch) token = tokenMatch[1];
+      const ownMatch = line.match(/^\s+openclawToken\s*:\s*["']?([A-Za-z0-9._-]+)["']?\s*$/);
+      if (ownMatch) own = ownMatch[1];
       const portMatch = line.match(/^\s+port\s*:\s*["']?(\d{1,5})["']?\s*$/);
       if (portMatch) port = Number(portMatch[1]);
     }
-    return enabled && token ? { token, port } : null;
+    // OpenClaw's own token, or the one agent hosts share when it was set up without.
+    const answer = own ?? token;
+    return enabled && answer ? { token: answer, port } : null;
   } catch {
     return null; // absent/unreadable/malformed — fall back to the placeholder
   }
