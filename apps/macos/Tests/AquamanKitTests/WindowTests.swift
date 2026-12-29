@@ -395,7 +395,8 @@ import XCTest
     await store.lookAround()
     try await screen.press("OpenClaw")
     try await screen.expect(
-      "Not connected", "aquaman gives it nothing yet.", "aquaman openclaw setup",
+      "Not connected", "aquaman gives it nothing yet.",
+      "You see what will change before anything is changed.",
       "Start aquaman to see or change whether OpenClaw may use your keys.",
       "No request under its own name yet.", "Nothing yet.")
     try await screen.press("Hermes")
@@ -405,10 +406,174 @@ import XCTest
     try await screen.expect(
       "one command at a time", "GITHUB_TOKEN", "GitHub · shop · the app gets a local token")
     try await screen.press("Codex")
-    try await screen.expect("aquaman coder setup codex")
+    try await screen.until("its Connect button") { screen.canPress("Connect…") }
     script.answers["agents --json"] = Say.agents()
     await store.readAgents()
     try await screen.expect("This agent is not on this Mac any more.")
+  }
+
+  // MARK: connecting an agent
+
+  private static let plan =
+    #"{"status":"preview","agent":"openclaw","changes":["OpenClaw installs aquaman's plugin"],"left":[],"plugin_may":["add one tool"],"after":["Restart it"]}"#
+
+  func testConnectingShowsWhatChangesAndGivesTheConsentOnlyAfterAYes() async throws {
+    script.answers["agents --json"] = Say.agents(
+      Say.agent("openclaw", "OpenClaw", #""connected":false,"access":"on""#))
+    script.answers["agents connect"] = (
+      0, #"{"status":"connected","agent":"openclaw","note":"Restart the OpenClaw gateway"}"#
+    )
+    script.answers["agents connect openclaw --preview"] = (0, Self.plan)
+    script.after["agents connect openclaw --accept"] = [
+      "agents --json": Say.agents(
+        Say.agent(
+          "openclaw", "OpenClaw", #""connected":true,"access":"on","routes":["anthropic"]"#))
+    ]
+    await store.lookAround()
+    try await screen.expect("What is connected", "Not connected")
+    try await screen.press("Connect OpenClaw")
+    try await screen.expect(
+      "What will change", "OpenClaw installs aquaman's plugin.",
+      "OpenClaw wants your consent to what aquaman's plugin may do", "Add one tool.",
+      "Restart it.")
+    XCTAssertFalse(screen.shows("What stays as it is"))
+    try await screen.press("Not now")
+    try await screen.gone("What will change")
+    XCTAssertEqual(
+      asked("agents connect"), [["agents", "connect", "openclaw", "--preview", "--json"]])
+
+    try await screen.press("Connect…")
+    try await screen.press("Agree and connect")
+    try await screen.expect(
+      "OpenClaw is connected. Restart the OpenClaw gateway.", "Requests go through aquaman")
+    XCTAssertEqual(
+      asked("agents connect").last,
+      ["agents", "connect", "openclaw", "--accept-capabilities", "--json"])
+    try await screen.gone("What will change")
+    XCTAssertFalse(screen.has("Connect…"))
+  }
+
+  func testAPlanWithoutAConsentSendsNoneAndAFailureKeepsThePlan() async throws {
+    script.answers["agents --json"] = Say.agents(
+      Say.agent("codex", "Codex", #""connected":false"#))
+    script.answers["agents connect codex --preview"] = (
+      0, #"{"status":"preview","agent":"codex","changes":["A hook"],"left":["No project"]}"#
+    )
+    script.answers["agents connect"] = (
+      1, #"{"status":"failed","error":"The hook was not installed"}"#
+    )
+    await store.lookAround()
+    try await screen.press("Codex")
+    try await screen.press("Connect…")
+    try await screen.expect("A hook.", "What stays as it is", "No project.")
+    // A coding agent's plan needs no vault, so aquaman is not started for it.
+    XCTAssertEqual(asked("start").count, 0)
+    try await screen.press("Connect")
+    try await screen.expect("The hook was not installed", "A hook.")
+    XCTAssertEqual(
+      asked("agents connect").last, ["agents", "connect", "codex", "--json"])
+    // Anything but the word for it is not taken for connected.
+    script.answers["agents connect"] = (0, #"{"status":"preview","agent":"codex"}"#)
+    try await screen.press("Connect")
+    try await screen.expect("does not understand")
+    try await screen.press("Overview")
+    try await screen.press("Codex")
+    try await screen.gone("A hook.")
+  }
+
+  func testAnAgentThatCannotBeConnectedSaysWhyAndOneWithAKeyOfItsOwnMovesItFirst() async throws {
+    script.answers["agents --json"] = Say.agents(
+      Say.agent("hermes", "Hermes", #""connected":false,"access":"on""#),
+      Say.agent("openclaw", "OpenClaw", #""connected":false,"access":"off""#))
+    script.answers["agents connect hermes --preview"] = (
+      1,
+      #"{"status":"failed","error":"Your vault holds no key yet","fix":"Run: aquaman credentials add anthropic api_key"}"#
+    )
+    await store.lookAround()
+    XCTAssertFalse(screen.has("Connect OpenClaw"))
+    try await screen.press("Connect Hermes")
+    try await screen.expect("Your vault holds no key yet")
+    XCTAssertFalse(screen.shows("What will change"))
+    try await screen.press("Copy")
+    XCTAssertEqual(outer.copied, ["aquaman credentials add anthropic api_key"])
+    // A plan for another agent than the one asked about is not shown.
+    script.answers["agents connect hermes --preview"] = (0, Self.plan)
+    try await screen.press("Connect…")
+    try await screen.expect("does not understand")
+    script.answers["scan --json"] = Say.scan(
+      Say.found("h", "host", #""host":"hermes","#))
+    await store.look()
+    try await screen.gone("You see what will change")
+    XCTAssertFalse(screen.has("Connect…"))
+  }
+
+  // MARK: the vault
+
+  private static let held =
+    #"{"backend":"keychain","held":[{"service":"anthropic","key":"api_key","linked":false,"shared":true,"projects":["shop"],"last_used":"2026-01-02T10:00:00.000Z","uses_today":2},{"service":"github","key":"token","linked":true,"shared":true,"projects":[],"uses_today":0}]}"#
+
+  func testTheVaultPageShowsNamesAndWhatTheyAreFor() async throws {
+    script.answers["vault --json"] = (0, Self.held)
+    script.answers["agents --json"] = Say.agents(
+      Say.agent("openclaw", "OpenClaw", #""connected":true,"access":"on","routes":["anthropic"]"#)
+    )
+    await store.lookAround()
+    XCTAssertEqual(asked("vault").count, 0)
+    try await screen.press("Vault")
+    try await screen.expect(
+      "Open", "Your keys are kept here: Keychain, on this Mac.", "Anthropic · api_key",
+      "For shop, OpenClaw", "used 2 times today", "GitHub · token",
+      "For no project or agent yet · your own item, aquaman only reads it", "aquaman setup")
+    script.answers["vault --json"] = (0, #"{"backend":"keychain","held":[]}"#)
+    try await screen.press("Read again")
+    try await screen.expect("No key yet.")
+  }
+
+  func testAVaultThatAsksThePersonIsReadOnlyWhenTheyWantIt() async throws {
+    script.answers["keys --json"] = Say.keys(backend: "1password", asks: true)
+    script.answers["vault --json"] = (
+      1, #"{"backend":"1password","held":[],"error":"The prompt was dismissed","fix":"Approve it"}"#
+    )
+    await store.lookAround()
+    try await screen.press("Vault")
+    try await screen.expect("1Password may ask you before it is read.")
+    XCTAssertEqual(asked("vault").count, 0)
+    try await screen.press("Show what it holds")
+    try await screen.expect("The prompt was dismissed", "Approve it")
+    XCTAssertFalse(screen.shows("No key yet."))
+    script.answers["vault --json"] = (0, Self.held)
+    try await screen.press("Show what it holds")
+    try await screen.expect("Anthropic · api_key")
+  }
+
+  func testAVaultThatIsOffOrLockedSaysSo() async throws {
+    script.answers["keys --json"] = Say.keys(running: false)
+    script.after["start"] = [
+      "keys --json": Say.keys(
+        asks: true, more: #""error":"The vault is locked","fix":"Run: aquaman unlock","#)
+    ]
+    await store.lookAround()
+    try await screen.press("Vault")
+    try await screen.expect("Not known while aquaman is off", "aquaman has to run to read it.")
+    try await screen.press("Start aquaman")
+    try await screen.expect("Needs a look", "The vault is locked", "aquaman unlock")
+    XCTAssertEqual(asked("vault").count, 0)
+  }
+
+  func testThePictureOnTheOverviewLeadsToEachPart() async throws {
+    script.answers["keys --json"] = Say.keys(Say.kept("a1", "shop"))
+    script.answers["vault --json"] = (0, Self.held)
+    await store.lookAround()
+    try await screen.expect("1 project")
+    try await screen.press("Projects")
+    XCTAssertEqual([store.page == .keys, store.filter == .vault], [true, true])
+    store.page = .overview
+    try await screen.press("On this Mac")
+    XCTAssertEqual(store.page, .activity)
+    store.page = .overview
+    try await screen.until("the vault's tile") { screen.has("Vault, Mac Keychain") }
+    try await screen.press("Vault, Mac Keychain")
+    XCTAssertEqual(store.page, .vault)
   }
 
   // MARK: overview and settings
@@ -429,7 +594,7 @@ import XCTest
     try await screen.expect("aquaman is not running", "Not running")
     try await screen.press("Start")
     try await screen.expect(
-      "aquaman is running", "Your vault opens", "The activity log checks out", "Running on this Mac"
+      "Running", "Open", "The activity log checks out", "Running on this Mac"
     )
     try await screen.press("Show in Finder")
     XCTAssertEqual(outer.revealed, [["/h/openclaw.json.bak"]])
@@ -457,7 +622,7 @@ import XCTest
     try await screen.expect("Starting it again usually helps.")
     script.after["start"] = ["keys --json": Say.keys()]
     try await screen.press("Start again")
-    try await screen.expect("Your vault opens")
+    try await screen.gone("Needs a look")
   }
 
   func testSettings() async throws {
@@ -469,7 +634,7 @@ import XCTest
     script.after["service uninstall"] = ["keys --json": Say.keys()]
     await store.lookAround(again: true)
     try await screen.press("Settings")
-    try await screen.expect("Mac Keychain", "2.0.0", "This app")
+    try await screen.expect("aquaman command", "2.0.0", "This app")
     XCTAssertTrue(screen.isOn("Start at login"))
     try await screen.press("Start at login")
     try await screen.until("the switch off") {

@@ -67,6 +67,14 @@ Task { @MainActor in
     await store.setAccess(a, false)
     draw(store, "6-off")
   }
+  if let a = store.agents?.first(where: { store.canConnect($0) }) {
+    store.page = .agent(a.name)
+    await store.prepare(a)
+    draw(store, "6-connect")
+  }
+  store.page = .vault
+  await store.readVault()
+  draw(store, "6-vault")
   store.page = .activity
   await store.lookAround()
   draw(store, "7-activity")

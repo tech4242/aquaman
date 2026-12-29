@@ -973,6 +973,7 @@ export class CredentialProxy {
         hangUp: (host) => { for (const name of [`agent:${host}`, 'loopback']) for (const open of [...(this.inFlight.get(name) ?? [])]) open.destroy(); },
         origin: () => { const at = this.getLoopbackAddress(); return at === null ? null : `http://${at}`; },
         credentialKey: (service) => this.serviceRegistry.get(service)!.credentialKey,
+        isShared: (service, key) => this.serviceRegistry.get(service)?.credentialKey === key,
         serve: (service) => {
           if (this.options.allowedServices.includes(service)) return;
           this.options.credentialRequests?.serve?.(service);

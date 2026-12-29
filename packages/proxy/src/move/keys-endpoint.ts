@@ -3,6 +3,7 @@
  * shows them. Operator only, on the owner-only socket.
  *
  *   { action: "list" }                         what was moved, where it was, and whether it can work
+ *   { action: "stored" }                       the names of what the vault holds, aquaman's own records left out
  *   { action: "move", items: [{file, name}] }  .env → vault, after a yes in the daemon's dialog
  *   { action: "take", host, profile, file }         an agent host's keys → vault, after a yes; its settings are not changed
  *   { action: "restore", ids: [id] }           vault → .env, after a yes in the daemon's dialog
@@ -22,6 +23,7 @@ import type { PromptLimiter } from '../service-consent.js';
 import type { ProjectToken, ProjectTokens } from '../core/credentials/project-tokens.js';
 import type { CredentialStore } from '../core/credentials/store.js';
 import { AGENT_TITLE, isAgentHost, type AgentAccess, type AgentHost } from '../core/credentials/agent-access.js';
+import { isReservedService } from '../core/credentials/reserved.js';
 import { OneAtATime } from '../core/credentials/one-at-a-time.js';
 import { hostKeys, takeHostKey } from './hosts.js';
 import { dirname } from 'node:path';
@@ -44,6 +46,8 @@ export interface KeysContext {
   /** Where programs reach the proxy, `http://127.0.0.1:<port>`; null while the listener is off. */
   origin(): string | null;
   credentialKey(service: string): string;
+  /** Whether this is the key agent hosts get for the service. */
+  isShared(service: string, key: string): boolean;
   /** Resolves false when the entry could not be written; nothing is changed then. */
   audit(service: string, what: string, error?: string): Promise<boolean>;
   /** Agent hosts reach this service from now on: a person agreed to that by moving its key. */
@@ -85,6 +89,11 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
   try {
     switch (body['action']) {
       case 'list': return reply(200, { v: 1, origin: ctx.origin(), keys: (await tokens.list()).map(shown), agents_off: (await ctx.access?.list()) ?? [] });
+      // Names only, for the person's own view of the vault. On some vaults the reading asks them, so nothing does this by itself.
+      case 'stored': return reply(200, {
+        v: 1,
+        stored: (await ctx.store.list()).filter((c) => !isReservedService(c.service)).map((c) => ({ service: c.service, key: c.key, linked: c.linked !== undefined, shared: ctx.isShared(c.service, c.key) })),
+      });
       case 'move': return reply(...await move(body, ctx, tokens));
       case 'take': return reply(...await take(body, ctx));
       case 'restore': return reply(...await restore(body, ctx, tokens));
@@ -92,7 +101,7 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
       case 'revoke': return reply(...await revoke(body, ctx, tokens));
       case 'agent_off':
       case 'agent_on': return reply(...await agent(body, ctx, body['action'] === 'agent_on'));
-      default: return reply(400, { error: 'Unknown action', fix: 'list, move, take, restore, replace, revoke, agent_off or agent_on', code: 'action_unknown' });
+      default: return reply(400, { error: 'Unknown action', fix: 'list, stored, move, take, restore, replace, revoke, agent_off or agent_on', code: 'action_unknown' });
     }
   } catch (err) {
     if (isVaultState(err)) return reply(503, ctx.lockedBody(err));

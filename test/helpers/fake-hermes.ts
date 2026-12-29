@@ -31,6 +31,8 @@ export interface FakeHermesOptions {
   storeNothing?: boolean;
   /** `config env-path` fails. */
   noEnvPath?: boolean;
+  /** `plugins install` fails, as without a network. */
+  noPlugins?: boolean;
   /** `config get` is not a command of this Hermes. */
   noConfigGet?: boolean;
 }
@@ -135,6 +137,14 @@ if (rest[0] === 'config' && rest[1] === 'set' && rest.length === 4) {
   else lines[at] = key + '=' + value;
   fs.writeFileSync(envPath, lines.join('\n') + '\n', existed ? {} : { mode: 0o600 });
   console.log('✓ Set ' + key + ' in ' + envPath);
+  process.exit(0);
+}
+
+const plugins = path.join(home, 'plugins', 'aquaman');
+if (rest[0] === 'plugins' && rest[1] === 'list') { console.log(fs.existsSync(plugins) ? 'aquaman  enabled' : 'No plugins installed.'); process.exit(0); }
+if (rest[0] === 'plugins' && rest[1] === 'install' && rest[2] === 'aquaman' && rest[3] === '--enable') {
+  if (opts.noPlugins) { console.error('Could not reach the plugin catalog.'); process.exit(1); }
+  fs.mkdirSync(plugins, { recursive: true });
   process.exit(0);
 }
 

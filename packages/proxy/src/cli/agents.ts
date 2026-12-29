@@ -21,6 +21,7 @@ import { openclawPaths } from '../openclaw/config-file.js';
 import { openclawTooOld, OPENCLAW_MIN } from '../openclaw/integration.js';
 import { backupsWithKeys } from '../move/hosts.js';
 import { LOCAL_ADDRESS } from '../move/openclaw-routes.js';
+import { registerConnect } from './connect.js';
 import { ownToken, pluginInstall } from './hosts.js';
 import { agentKeys, type KeyCliHelpers } from './keys.js';
 
@@ -74,7 +75,7 @@ async function openclaw(): Promise<Agent | null> {
   const routes = openclawRoutes(config);
   if (openclawTooOld(version)) problem = { text: `OpenClaw ${version} is too old to work with aquaman. It needs ${OPENCLAW_MIN} or later` };
   else if (!problem && routes.length > 0 && !fs.existsSync(path.join(at.stateDir, 'extensions', 'aquaman-plugin'))) {
-    problem = { text: 'aquaman\'s plugin is missing, so OpenClaw cannot reach your keys', fix: pluginInstall('openclaw', undefined, version).join(' ') };
+    problem = { text: 'aquaman\'s plugin is missing, so OpenClaw cannot reach your keys', fix: pluginInstall('openclaw').join(' ') };
   }
   const backups = backupsWithKeys(at.configPath);
   return { name: 'openclaw', title: 'OpenClaw', version, ...(backups.length ? { backups } : {}), connected: problem && routes.length === 0 ? null : routes.length > 0, routes, ...(problem ? { problem } : {}) };
@@ -94,7 +95,7 @@ async function hermes(): Promise<Agent | null> {
 }
 
 /** What coding agents' commands get, as projects.yaml has it. */
-function bindings(): NonNullable<Agent['projects']> {
+export function bindings(): NonNullable<Agent['projects']> {
   let parsed: any;
   try { parsed = parseYaml(text(defaultProjectsPath())); } catch { return []; }
   return Object.entries<any>(parsed?.projects ?? {}).flatMap(([project, p]) => Object.entries<any>(p?.env ?? {}).flatMap(([name, ref]) => {
@@ -176,6 +177,7 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
       process.exit(0);
     });
 
+  registerConnect(agents, helpers);
   const change = (on: boolean) => async (name: string, opts: { json?: boolean; timeout?: string }): Promise<void> => {
     const json = Boolean(opts.json ?? agents.opts()['json']);
     if (!isAgentHost(name)) {

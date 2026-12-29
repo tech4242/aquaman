@@ -11,6 +11,10 @@
  * that names a plugin which is not installed, and saves nothing when it
  * refuses. `OPENCLAW_CONFIG_READONLY=1` is refused from 2026.10 on, as there.
  *
+ * `plugins install <spec>` puts a folder where OpenClaw 2026.12.23 does; from
+ * 2026.8 on it refuses without `--accept-capabilities` when nobody can answer.
+ * ClawHub finds the plugin only by its full name (seen 2026-12-29).
+ *
  * Every invocation is appended to `<dir>/openclaw-calls.jsonl` with what it
  * read on stdin, so a test can say what was run and what the patch held.
  */
@@ -111,6 +115,15 @@ if (rest[0] === 'config' && rest[1] === 'patch' && rest[2] === '--stdin') {
   const existed = fs.existsSync(configPath);
   fs.writeFileSync(configPath, JSON.stringify(next, null, 2) + '\n', existed ? {} : { mode: 0o600 });
   console.log('Applied ' + count(patch) + ' config update(s). Restart the gateway to apply.');
+  process.exit(0);
+}
+
+if (rest[0] === 'plugins' && rest[1] === 'install') {
+  log({});
+  const [year, month] = opts.version.split('.').map(Number);
+  if (rest[2] !== 'clawhub:@tech4242/aquaman-plugin') { console.error('Package not found on ClawHub.'); process.exit(1); }
+  if ((year > 2026 || month >= 8) && !rest.includes('--accept-capabilities')) { console.error('Plugin "aquaman-plugin" requires capability consent. The plugin was not installed.'); process.exit(1); }
+  fs.mkdirSync(path.join(stateDir, 'extensions', 'aquaman-plugin', 'dist'), { recursive: true });
   process.exit(0);
 }
 

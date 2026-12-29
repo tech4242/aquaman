@@ -31,6 +31,7 @@ public struct MainWindow: View {
     switch store.page {
     case .overview: Overview(store: store)
     case .keys: Keys(store: store)
+    case .vault: VaultPage(store: store)
     case .activity: ActivityPage(store: store)
     case .settings: SettingsPage(store: store)
     case .agent(let name):
@@ -49,6 +50,7 @@ struct Sidebar: View {
     VStack(alignment: .leading, spacing: 1) {
       place(.overview, "Overview", "water.waves", count: store.todos.count)
       place(.keys, "Keys", "key", count: store.entries.count)
+      place(.vault, "Vault", "lock", count: 0)
       place(.activity, "Activity", "list.bullet.rectangle", count: 0)
       if let agents = store.agents, !agents.isEmpty {
         Text("Agents").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
@@ -162,16 +164,7 @@ struct Overview: View {
         if !todos.isEmpty {
           Section("Needs you") { Rows(todos) { TodoRow(store: store, todo: $0) } }
         }
-        if let agents = store.agents, !agents.isEmpty {
-          Section("Your agents") {
-            Rows(agents) { a in
-              let s = store.state(a)
-              Row(title: a.title, detail: a.version ?? "", dot: s.dot, note: s.text) {
-                store.page = .agent(a.name)
-              }
-            }
-          }
-        }
+        if store.vault != nil { Section("What is connected") { Connections(store: store) } }
         let good = store.working
         if !good.isEmpty {
           Section("Working") {
@@ -179,6 +172,96 @@ struct Overview: View {
           }
         }
       }
+    }
+  }
+}
+
+/// The vault, aquaman, and what uses the keys, with the lines between them as they are now.
+struct Connections: View {
+  @ObservedObject var store: Store
+  var body: some View {
+    let vault = store.vaultState
+    let agents = store.agents ?? []
+    let projects = store.projects
+    Card {
+      HStack(spacing: 0) {
+        tile("Vault", store.vaultName ?? "", vault.text, vault.dot) { store.page = .vault }
+        wire(store.running && store.vault?.error == nil)
+        tile(
+          "On this Mac", "aquaman", store.running ? "Running" : "Not running",
+          store.running ? .green : store.isOff ? .red : .secondary
+        ) { store.page = .activity }
+        wire(store.running && (!projects.isEmpty || agents.contains { live($0) }))
+        VStack(spacing: 0) {
+          user(
+            "Projects", projects.isEmpty ? "None yet" : plural(projects.count, "project"),
+            projects.isEmpty ? .secondary : .green
+          ) {
+            store.filter = .vault
+            store.page = .keys
+          }
+          ForEach(agents) { a in
+            Divider().padding(.leading, 26)
+            let s = store.state(a)
+            HStack(spacing: 0) {
+              user(a.title, s.text, s.dot) { store.page = .agent(a.name) }
+              if store.canConnect(a) {
+                Button("Connect") {
+                  store.page = .agent(a.name)
+                  Task { await store.prepare(a) }
+                }.controlSize(.small).accessibilityLabel("Connect \(a.title)").disabled(
+                  store.busy != nil
+                ).padding(.trailing, 10)
+              }
+            }
+          }
+        }.background(Color(nsColor: .textBackgroundColor).opacity(0.6))
+          .clipShape(RoundedRectangle(cornerRadius: 8)).frame(maxWidth: .infinity)
+      }.padding(12)
+    }
+  }
+  private func live(_ a: Agent) -> Bool { a.connected == true && a.access != "off" }
+  private func wire(_ on: Bool) -> some View {
+    Line().stroke(
+      on ? Color.green : .secondary.opacity(0.5),
+      style: StrokeStyle(lineWidth: 2, dash: on ? [] : [4, 4])
+    ).frame(width: 30, height: 2).accessibilityHidden(true)
+  }
+  private func tile(
+    _ over: String, _ title: String, _ state: String, _ dot: Color, open: @escaping () -> Void
+  ) -> some View {
+    Button(action: open) {
+      VStack(alignment: .leading, spacing: 3) {
+        Small(over)
+        Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Dot(dot)
+          Small(state)
+        }
+      }.padding(11).frame(width: 150, alignment: .leading).contentShape(Rectangle())
+        .background(
+          Color(nsColor: .textBackgroundColor).opacity(0.6),
+          in: RoundedRectangle(cornerRadius: 8))
+    }.buttonStyle(.plain)
+  }
+  private func user(
+    _ title: String, _ state: String, _ dot: Color, open: @escaping () -> Void
+  ) -> some View {
+    Button(action: open) {
+      HStack(spacing: 9) {
+        Dot(dot)
+        Text(title).font(.system(size: 12.5, weight: .medium))
+        Spacer(minLength: 4)
+        Small(state)
+      }.lineLimit(1).padding(.horizontal, 10).padding(.vertical, 7).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+  }
+}
+private struct Line: Shape {
+  func path(in r: CGRect) -> Path {
+    Path {
+      $0.move(to: CGPoint(x: r.minX, y: r.midY))
+      $0.addLine(to: CGPoint(x: r.maxX, y: r.midY))
     }
   }
 }
@@ -366,6 +449,73 @@ struct KeyLine: View {
   }
 }
 
+// MARK: vault
+
+struct VaultPage: View {
+  @ObservedObject var store: Store
+  var body: some View {
+    let state = store.vaultState
+    let asks = store.vault?.vaultAsks == true
+    VStack(spacing: 0) {
+      Bar("Vault", store.vaultName) {
+        if store.held != nil, store.running {
+          Button("Read again") { Task { await store.readVault(wanted: true) } }.disabled(
+            store.readingVault)
+        }
+      }
+      PageBody {
+        Card {
+          VStack(spacing: 0) {
+            HStack(spacing: 11) {
+              Dot(state.dot)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(state.text).font(.system(size: 13, weight: .semibold))
+                Small("Your keys are kept here: \(store.goesTo).")
+              }
+            }.padding(13)
+            if store.running, let e = store.vault?.error {
+              Divider()
+              let n = Notice(.problem, e, fix: store.vault?.fix)
+              Step(e, n.fix.map { [$0] } ?? [])
+            }
+          }
+        }
+        Section("What it holds") {
+          if let held = store.held?.held {
+            if held.isEmpty {
+              Small("No key yet.")
+            } else {
+              Rows(held) { h in
+                Row(
+                  title: "\(serviceName(h.service)) · \(h.key)", detail: store.users(of: h),
+                  dot: h.lastUsed == nil ? .secondary : .green,
+                  note: usage(h.lastUsed, h.usesToday),
+                  open: nil)
+              }
+            }
+            Small("Only names are shown. This app never gets a key.")
+          } else if store.readingVault {
+            Small("One moment…")
+          } else if !store.running {
+            Small("aquaman has to run to read it.")
+            Button("Start aquaman") { Task { await store.start() } }.disabled(store.busy != nil)
+          } else {
+            if asks { Small("\(store.vaultName ?? "Your vault") may ask you before it is read.") }
+            Button("Show what it holds") { Task { await store.readVault(wanted: true) } }
+          }
+        }
+        Section("Another vault") {
+          Card {
+            Step(
+              "To use another one, open the Terminal app and paste this. Keys that are in this vault stay in it.",
+              ["aquaman setup"])
+          }
+        }
+      }
+    }.task(id: store.running) { await store.readVault() }
+  }
+}
+
 // MARK: activity
 
 struct ActivityPage: View {
@@ -471,9 +621,9 @@ struct AgentPage: View {
               Divider()
               Step(p.text, p.fix.map { [$0] } ?? [])
             }
-            if agent.connected == false, agent.access != "off", held.isEmpty {
+            if store.canConnect(agent) {
               Divider()
-              Step("To connect it, open the Terminal app and paste:", [connect])
+              ConnectSteps(store: store, agent: agent)
             }
             if agent.hasSwitch, agent.access == nil {
               Divider()
@@ -564,12 +714,6 @@ struct AgentPage: View {
       ? "It holds a local token, a stand-in that works only on this Mac. aquaman adds the real key to each request, so \(agent.title) does not hold it."
       : "aquaman gives its commands the keys a project names, one command at a time."
   }
-  private var connect: String {
-    [
-      "openclaw": "aquaman openclaw setup", "hermes": "aquaman hermes setup",
-      "claude-code": "aquaman coder setup claude-code",
-    ][agent.name] ?? "aquaman coder setup codex"
-  }
   private struct Use: Identifiable {
     var id: String { title + detail }
     var title: String
@@ -586,6 +730,50 @@ struct AgentPage: View {
             "\(serviceName(p.service)) · \(p.project)\(p.routed ? " · the app gets a local token" : "")"
         )
       }
+  }
+}
+
+/// Connecting an agent: first what will change, then the person's yes.
+struct ConnectSteps: View {
+  @ObservedObject var store: Store
+  let agent: Agent
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      if let p = store.plan, p.agent == agent.name {
+        list("What will change", p.changes ?? [])
+        if let may = p.pluginMay {
+          list("\(agent.title) wants your consent to what aquaman's plugin may do", may)
+        }
+        if let left = p.left, !left.isEmpty { list("What stays as it is", left) }
+        if let after = p.after, !after.isEmpty { list("What you do afterwards", after) }
+        HStack {
+          Button(p.pluginMay == nil ? "Connect" : "Agree and connect") {
+            Task { await store.connect(agent) }
+          }.buttonStyle(.borderedProminent)
+          Button("Not now") { store.forgetPlan() }
+        }.disabled(store.busy != nil)
+      } else {
+        HStack {
+          Text("You see what will change before anything is changed.").foregroundStyle(.secondary)
+          Spacer()
+          Button("Connect…") { Task { await store.prepare(agent) } }.buttonStyle(
+            .borderedProminent
+          ).disabled(store.busy != nil)
+        }
+      }
+    }.padding(13).frame(maxWidth: .infinity, alignment: .leading)
+  }
+  private func list(_ title: String, _ lines: [String]) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title).font(.system(size: 12, weight: .semibold))
+      ForEach(lines, id: \.self) { l in
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+          Text("•").foregroundStyle(.secondary).accessibilityHidden(true)
+          Text(l.prefix(1).uppercased() + l.dropFirst() + ".").fixedSize(
+            horizontal: false, vertical: true)
+        }
+      }
+    }
   }
 }
 
@@ -661,10 +849,6 @@ struct SettingsPage: View {
         }
         Card {
           VStack(spacing: 0) {
-            line(
-              "Vault", store.vaultName ?? "not known",
-              "To use another one, open the Terminal app and paste: aquaman setup")
-            Divider()
             line("aquaman command", store.vault?.version ?? "not found", nil)
             if let v = store.appVersion {
               Divider()

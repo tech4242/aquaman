@@ -121,7 +121,10 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
 
   /// How long a command may take. One that asks the person something waits two
   /// minutes for the answer and may then have an agent's own program save it.
-  static func limit(_ args: [String]) -> TimeInterval { args.contains("--timeout") ? 600 : 120 }
+  /// Connecting an agent can have that program download the plugin.
+  static func limit(_ args: [String]) -> TimeInterval {
+    args.contains("--timeout") || args.contains("connect") ? 600 : 120
+  }
 
   func runNow(_ args: [String], limit: TimeInterval? = nil) throws -> Reply {
     let here = try locate()

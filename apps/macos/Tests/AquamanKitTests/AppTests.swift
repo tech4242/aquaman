@@ -92,7 +92,7 @@ import XCTest
 
   func testOpenedByHandItShowsItsWindowAndCanBeOpenedAgain() async throws {
     let (app, window, screen) = try await started()
-    try await screen.expect("Overview", "aquaman is running")
+    try await screen.expect("Overview", "Running on this Mac")
     XCTAssertEqual(
       NSApp.mainMenu?.items.compactMap { $0.submenu?.title }, ["Aquaman", "Edit", "Window"])
     window.close()

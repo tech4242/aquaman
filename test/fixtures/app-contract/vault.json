@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "backend": "encrypted-file",
+  "held": [
+    {
+      "service": "anthropic",
+      "key": "api_key",
+      "linked": false,
+      "shared": true,
+      "projects": [],
+      "uses_today": 0
+    },
+    {
+      "service": "github",
+      "key": "token",
+      "linked": false,
+      "shared": true,
+      "projects": [
+        "shop"
+      ],
+      "uses_today": 0
+    }
+  ]
+}

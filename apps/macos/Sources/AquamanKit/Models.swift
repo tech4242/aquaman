@@ -99,10 +99,44 @@ public struct KeysReply: Codable, Equatable {
   public var version: String
   public var daemon: Daemon
   public var backend: String
+  /// Reading this vault can make it ask the person, so the app reads it only when they want that.
+  public var vaultAsks: Bool
   public var error: String?
   public var fix: String?
   public var keys: [VaultKey]
   public var agents: [AgentKey]
+}
+
+/// What the vault holds, as `aquaman vault --json` has it. Names and uses, never a key.
+public struct VaultReply: Codable, Equatable {
+  public struct Held: Codable, Hashable, Identifiable {
+    public var service: String
+    public var key: String
+    /// An item of the person's own, which aquaman only reads.
+    public var linked: Bool
+    /// The key agents get for this service.
+    public var shared: Bool
+    public var projects: [String]
+    public var lastUsed: String?
+    public var usesToday: Int
+    public var id: String { "\(service)/\(key)" }
+  }
+  public var held: [Held]
+  public var error: String?
+  public var fix: String?
+}
+
+/// What `aquaman agents connect --preview` says will change.
+public struct ConnectPlan: Codable, Equatable {
+  public var agent: String?
+  public var changes: [String]?
+  public var left: [String]?
+  /// Set where the agent wants a person to agree to what the plugin may do.
+  public var pluginMay: [String]?
+  public var after: [String]?
+  public var status: String
+  public var error: String?
+  public var fix: String?
 }
 
 /// What `start`, `move`, `keys restore|replace|revoke` and `service` answer.

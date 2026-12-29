@@ -75,7 +75,7 @@ extension Script {
   override func tearDown() async throws { XCTAssertEqual(script.strangers, []) }
 
   func vault(running: Bool, keys: String = "") -> String {
-    #"{"v":1,"version":"2.0.0","daemon":{"running":\#(running),"starts_at_login":false,"can_start_at_login":true},"backend":"keychain","keys":[\#(keys)],"agents":[]}"#
+    #"{"v":1,"version":"2.0.0","daemon":{"running":\#(running),"starts_at_login":false,"can_start_at_login":true},"backend":"keychain","vault_asks":false,"keys":[\#(keys)],"agents":[]}"#
   }
   func key(_ project: String, _ extra: String = #""action":"move","#) -> String {
     #"{"id":"\#(project)","kind":"openai","label":"OpenAI","tail":"wxyz",\#(extra)"target":{"file":"/p/\#(project)/.env","name":"OPENAI_API_KEY","service":"openai","address":"OPENAI_BASE_URL"},"replace":false,"places":[{"where":"env","file":"/p/\#(project)/.env","name":"OPENAI_API_KEY","project":"\#(project)","days":3}]}"#

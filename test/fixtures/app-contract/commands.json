@@ -35,6 +35,14 @@
     "--json",
     "--timeout"
   ],
+  "agents connect": [
+    "--accept-capabilities",
+    "--json",
+    "--preview"
+  ],
+  "vault": [
+    "--json"
+  ],
   "audit tail": [
     "--json",
     "-n"

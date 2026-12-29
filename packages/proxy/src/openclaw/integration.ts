@@ -75,12 +75,19 @@ export function legacyAuthProfilesBlockProviders(version: string | undefined | n
 }
 
 /**
+ * How OpenClaw is told to install aquaman's plugin: ClawHub, with the owner.
+ * ClawHub does not find the package by its name alone. From here it lands in
+ * `extensions/`, where setup and doctor look for it, on every version it was
+ * run on (2026.7.33 and 2026.12.23); an npm install lands elsewhere.
+ */
+export const OPENCLAW_PLUGIN = 'clawhub:@tech4242/aquaman-plugin';
+
+/**
  * OpenClaw >= 2026.8.1 gates third-party plugin install/enable on capability
  * consent (#130168/#131301/#134183): non-interactively that's
  * `--accept-capabilities`, and npm/local sources also need `--force`
- * (#102197). A `clawhub:` source needs only the consent flag. 2026.7.33
- * accepts a bare `openclaw plugins install aquaman-plugin` (and rejects the
- * unknown flags), so this gates which command setup runs.
+ * (#102197). A `clawhub:` source needs only the consent flag, which earlier
+ * versions reject as unknown.
  */
 export function pluginInstallNeedsCapabilityConsent(version: string | undefined | null): boolean {
   return parseCalendarVersion(version) === null || calendarAtLeast(version, [2026, 8, 1]);

@@ -50,14 +50,14 @@ import { fileURLToPath } from 'node:url';
 
 import { createCredentialProxy, SocketPathError } from '../daemon.js';
 import { recordInAuditLog, formatAccess, unansweredIntents } from '../audit-record.js';
-import { vaultCliEnv, pinnedPath, helperEnv, withoutOwnSecrets, findOnPath } from '../core/credentials/vault-cli.js';
+import { VAULT_READ_CAN_PROMPT, vaultCliEnv, pinnedPath, helperEnv, withoutOwnSecrets, findOnPath } from '../core/credentials/vault-cli.js';
 import { dialogLimitsFile } from '../dialog-limits.js';
 import { desktopSession, dialogInsteadOfTerminal } from '../desktop-session.js';
 import { RefApprovals } from '../core/credentials/ref-approvals.js';
 import { ServiceApprovals, serviceDestinations, serviceFingerprint } from '../core/credentials/service-approvals.js';
 import { SERVICE_APPROVE_PATH } from '../service-approval.js';
 import { createServiceRegistry, ServiceRegistry } from '../service-registry.js';
-import { createOpenClawIntegration, openclawTooOld, openclawVersion as askOpenclawVersion, OPENCLAW_MIN, legacyAuthProfilesBlockProviders, pluginInstallNeedsCapabilityConsent, pluginProvenanceIsReported } from '../openclaw/integration.js';
+import { createOpenClawIntegration, openclawTooOld, openclawVersion as askOpenclawVersion, OPENCLAW_MIN, legacyAuthProfilesBlockProviders, OPENCLAW_PLUGIN, pluginInstallNeedsCapabilityConsent, pluginProvenanceIsReported } from '../openclaw/integration.js';
 import { wireSecretRefProviders, secretRefWiringStatus } from '../openclaw/secretref.js';
 import { decideResolverCommand, checkResolverCommand, resolverCommandDeps } from '../openclaw/resolver-command.js';
 import { openclawPaths, openclawProfileArgs, isOpenClawProfileName, configMergePatch, applyOpenClawPatch, configHasIncludes, type OpenClawWriteResult } from '../openclaw/config-file.js';
@@ -82,6 +82,7 @@ import { AgentAccess } from '../core/credentials/agent-access.js';
 import { activityIn } from './activity.js';
 import { printJson } from './json.js';
 import { registerAgentCommands } from './agents.js';
+import { registerVaultCommand } from './vault.js';
 import { printChecksAsJson } from './checks.js';
 import type { KeyCliHelpers } from './keys.js';
 import type { CredentialProxyOptions } from '../daemon.js';
@@ -1970,8 +1971,6 @@ hermes
   });
 
 
-/** Backends where reading the vault can ask the person, so a check does not read it unasked. */
-const VAULT_READ_CAN_PROMPT = new Set(['1password', 'bitwarden', 'keeper']);
 
 /**
  * What a doctor says about approvals of declared references: the running
@@ -2879,12 +2878,9 @@ openclaw
             // installer. OpenClaw 2026.8.1+ requires capability consent for
             // third-party plugins: interactively we let OpenClaw show its own
             // consent screen to the human; --non-interactive means the operator
-            // pre-approved, so we pass --accept-capabilities and say so. The
-            // clawhub: source avoids the extra --force an npm spec needs.
+            // pre-approved, so we pass --accept-capabilities and say so.
             const consent = pluginInstallNeedsCapabilityConsent(ocVersion);
-            const args = consent
-              ? ['plugins', 'install', 'clawhub:@tech4242/aquaman-plugin', ...(isNonInteractive ? ['--accept-capabilities'] : [])]
-              : ['plugins', 'install', 'clawhub:@tech4242/aquaman-plugin'];
+            const args = ['plugins', 'install', OPENCLAW_PLUGIN, ...(consent && isNonInteractive ? ['--accept-capabilities'] : [])];
             try {
               const { execFileSync: execFileSyncFallback } = await import('node:child_process');
               execFileSyncFallback('openclaw', [...ocProfileArgs, ...args], { stdio: consent && !isNonInteractive ? 'inherit' : 'pipe', env: helperEnv(process.env, 'openclaw') });
@@ -5350,6 +5346,7 @@ const keyCliHelpers: KeyCliHelpers = {
 };
 registerKeyCommands(program, keyCliHelpers);
 registerAgentCommands(program, keyCliHelpers);
+registerVaultCommand(program, keyCliHelpers);
 registerPolkitCommands(program);
 
 // Register the `coder` namespace so it shows up in `aquaman --help`.

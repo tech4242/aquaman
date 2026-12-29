@@ -72,6 +72,17 @@ Both take `--profile <name>`. aquaman reads the agent's settings once, after you
 - Hermes 0.21.4 or later is needed.
 - Moved OpenClaw settings were run on OpenClaw 2026.7.33, 2026.10.35, 2026.11.35, 2026.12.10 and 2026.12.23, with a model request and the Telegram calls going through aquaman. The Hermes move was run on Hermes 1.1.2: Hermes stored the settings, and a request sent with the address and token that Hermes then gives for the provider arrived with the key from the vault. The vendors were stand-ins in all of these runs.
 
+### Connect one
+
+An agent that has no key of its own yet can use the ones in your vault:
+
+```bash
+aquaman agents connect openclaw --preview   # what will change, and nothing is changed
+aquaman agents connect openclaw             # also: hermes, claude-code, codex
+```
+
+OpenClaw and Hermes store the settings themselves and get a local token, not the key. Claude Code and Codex get a hook, and with it a project's keys for one command at a time. A key or an address you gave it yourself stays as it is. OpenClaw also installs aquaman's plugin and asks you what the plugin may do. In the Mac app this is the Connect button.
+
 ### Cut one off
 
 ```bash
@@ -85,6 +96,8 @@ Each of the two has a local token of its own, so one can be cut off while the ot
 Claude Code and Codex get a key per command and by reference: `aquaman broker revoke aquaman://github/token` ends that.
 
 ## Look after them
+
+`aquaman vault` shows what your vault holds, by name, with who each key is for and when it was used.
 
 ```bash
 aquaman keys                  # what is in the vault for which project, and when it was last used

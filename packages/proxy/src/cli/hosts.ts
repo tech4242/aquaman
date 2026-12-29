@@ -15,7 +15,7 @@ import { findOnPath, helperEnv } from '../core/credentials/vault-cli.js';
 import { createHermesIntegration } from '../hermes/integration.js';
 import { hermesProfileArgs, HERMES_CONFIG_SET_ENV_MIN } from '../hermes/config-writer.js';
 import { applyOpenClawPatch, configHasIncludes, configMergePatch, openclawConfigReadOnly, openclawPaths, openclawProfileArgs } from '../openclaw/config-file.js';
-import { openclawTooOld, openclawVersion, OPENCLAW_MIN, pluginInstallNeedsCapabilityConsent } from '../openclaw/integration.js';
+import { openclawTooOld, openclawVersion, OPENCLAW_MIN, OPENCLAW_PLUGIN } from '../openclaw/integration.js';
 import { wireSecretRefProviders } from '../openclaw/secretref.js';
 import { wireChannelRouting } from '../openclaw/channel-routing.js';
 import { decideResolverCommand, resolverCommandDeps } from '../openclaw/resolver-command.js';
@@ -25,10 +25,10 @@ import type { AgentHost } from '../core/credentials/agent-access.js';
 export type HostStep = { ok: true; note?: string } | { ok: false; error: string; fix?: string };
 
 /** The host's own command that installs aquaman's plugin from the host's catalog. */
-export function pluginInstall(host: AgentHost, profile?: string, version?: string | null): string[] {
+export function pluginInstall(host: AgentHost, profile?: string): string[] {
   return host === 'hermes'
     ? ['hermes', ...hermesProfileArgs(profile), 'plugins', 'install', 'aquaman', '--enable']
-    : ['openclaw', ...openclawProfileArgs(profile), 'plugins', 'install', pluginInstallNeedsCapabilityConsent(version) ? 'clawhub:@tech4242/aquaman-plugin' : 'clawhub:@tech4242/aquaman-plugin'];
+    : ['openclaw', ...openclawProfileArgs(profile), 'plugins', 'install', OPENCLAW_PLUGIN];
 }
 
 const pluginDir = (profile?: string): string => path.join(openclawPaths(profile).stateDir, 'extensions', 'aquaman-plugin');
@@ -40,7 +40,7 @@ export async function hostFile(host: AgentHost, profile?: string): Promise<strin
 }
 
 /** Whether the host can be pointed at the proxy at all. Asked before a person is, so that no yes is for a move that cannot finish. */
-export async function hostReady(host: AgentHost, profile?: string): Promise<HostStep> {
+export async function hostReady(host: AgentHost, profile?: string, installsPlugin = false): Promise<HostStep> {
   if (host === 'hermes') {
     const hermes = createHermesIntegration({ port: 0, token: '', services: [], config: loadConfig().hermes });
     const info = await hermes.detect();
@@ -56,7 +56,7 @@ export async function hostReady(host: AgentHost, profile?: string): Promise<Host
   let config: unknown;
   try { config = JSON.parse(fs.readFileSync(openclawPaths(profile).configPath, 'utf-8')); } catch { return { ok: false, error: 'openclaw.json is not there, or cannot be read as it is', fix: 'Run: openclaw doctor --fix' }; }
   if (configHasIncludes(config)) return { ok: false, error: 'openclaw.json is made of several files, and aquaman sees only the first' };
-  if (!fs.existsSync(pluginDir(profile))) return { ok: false, error: 'OpenClaw needs aquaman\'s plugin first', fix: `Run: ${pluginInstall('openclaw', profile, version).join(' ')}` };
+  if (!installsPlugin && !fs.existsSync(pluginDir(profile))) return { ok: false, error: 'OpenClaw needs aquaman\'s plugin first', fix: `Run: ${pluginInstall('openclaw', profile).join(' ')}` };
   return { ok: true };
 }
 
@@ -68,16 +68,20 @@ export function ownToken(host: AgentHost): LoopbackConfig {
   return loopback;
 }
 
-/** Points the host at the proxy for these services, whose keys the vault holds. */
-export async function wireHost(host: AgentHost, services: string[], profile?: string): Promise<HostStep> {
+/**
+ * Points the host at the proxy for these services, whose keys the vault
+ * holds. `moved` says that the keys the host still has are in the vault, read
+ * back a moment ago: only then are they replaced.
+ */
+export async function wireHost(host: AgentHost, services: string[], profile?: string, moved = true): Promise<HostStep> {
   const config = loadConfig();
   if (!config.loopback?.enabled || !config.loopback.token) return { ok: false, error: 'The address the host sends its requests to is not switched on', fix: 'aquaman start' };
   const loopback = ownToken(host);
   const at = loopback.host || '127.0.0.1';
   if (host === 'hermes') {
     const hermes = createHermesIntegration({ port: loopback.port, token: loopback.hermesToken!, host: at, services, config: config.hermes });
-    // The keys it holds were stored in the vault and read back a moment ago, so they may be replaced.
-    const r = await hermes.applyConfiguration(hermes.configureHermes(), { profile, replaceKeys: true });
+    const r = await hermes.applyConfiguration(hermes.configureHermes(), { profile, replaceKeys: moved });
+    const fix = moved ? 'aquaman hermes setup --replace-keys' : 'aquaman hermes setup';
     if (r.status === 'applied') return { ok: true };
     // The address is stored before the key, so a move that stopped in between left the real key pointed at the proxy.
     const back: boolean[] = [];
@@ -85,8 +89,8 @@ export async function wireHost(host: AgentHost, services: string[], profile?: st
       const [address, key] = [`${s.toUpperCase()}_BASE_URL`, `${s.toUpperCase()}_API_KEY`];
       if (r.set.includes(address) && !r.set.includes(key)) back.push(await hermes.setOne(address, VENDOR_ADDRESS[s]!, profile));
     }
-    if (back.includes(false)) return { ok: false, error: `${r.status === 'failed' ? r.detail : ''} Its address points at aquaman already and could not be put back`, fix: 'aquaman hermes setup --replace-keys' };
-    return { ok: false, error: r.status === 'failed' ? r.detail : 'Hermes did not store the settings', fix: 'aquaman hermes setup --replace-keys' };
+    if (back.includes(false)) return { ok: false, error: `${r.status === 'failed' ? r.detail : ''} Its address points at aquaman already and could not be put back`, fix };
+    return { ok: false, error: r.status === 'failed' ? r.detail : 'Hermes did not store the settings', fix };
   }
   const paths = openclawPaths(profile);
   let before: Record<string, any>;
@@ -94,10 +98,10 @@ export async function wireHost(host: AgentHost, services: string[], profile?: st
   const next = structuredClone(before);
   const origin = `http://${at}:${loopback.port}`;
   const providers = services.filter((s) => s !== 'telegram');
-  // What stands there is the key that was moved and the vendor's own address: both are the proxy's to replace now.
+  // What stands there is the vendor's own address and, after a move, the key that was moved: both are the proxy's to replace now.
   for (const s of providers) {
     const provider = next['models']?.providers?.[s];
-    if (typeof provider?.apiKey === 'string') delete provider.apiKey;
+    if (moved && typeof provider?.apiKey === 'string') delete provider.apiKey;
     if (isVendorAddress(s, provider?.baseUrl)) delete provider.baseUrl;
   }
   if (isVendorAddress('telegram', next['channels']?.telegram?.apiRoot)) delete next['channels'].telegram.apiRoot;

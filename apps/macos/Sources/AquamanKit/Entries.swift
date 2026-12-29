@@ -310,6 +310,30 @@ extension Store {
     }
   }
 
+  /// How the vault is, as far as aquaman said.
+  var vaultState: (text: String, dot: Color) {
+    guard let v = vault else { return ("One moment…", .secondary) }
+    if !v.daemon.running { return ("Not known while aquaman is off", .secondary) }
+    return v.error == nil ? ("Open", .green) : ("Needs a look", .red)
+  }
+  /// The projects whose keys are in the vault.
+  var projects: [String] {
+    (vault?.keys ?? []).filter { $0.state != "ended" }.map(\.project).reduce(into: []) {
+      if !$0.contains($1) { $0.append($1) }
+    }
+  }
+  /// An agent that aquaman can connect: one that holds a key of its own has it moved first.
+  func canConnect(_ a: Agent) -> Bool {
+    a.connected == false && a.access != "off" && held(by: a).isEmpty
+  }
+  /// Who a stored key is for.
+  func users(of h: VaultReply.Held) -> String {
+    let agents = (agents ?? []).filter { h.shared && $0.routes?.contains(h.service) == true }
+    let all = h.projects + agents.map(\.title)
+    return (all.isEmpty ? "For no project or agent yet" : "For \(all.joined(separator: ", "))")
+      + (h.linked ? " · your own item, aquaman only reads it" : "")
+  }
+
   struct Good: Identifiable {
     var id: String { title }
     var title: String
@@ -319,12 +343,6 @@ extension Store {
   var working: [Good] {
     guard let v = vault else { return [] }
     var out: [Good] = []
-    if v.daemon.running {
-      out.append(Good(title: "aquaman is running", detail: "Version \(v.version)"))
-    }
-    if v.daemon.running, v.error == nil {
-      out.append(Good(title: "Your vault opens", detail: vaultName ?? ""))
-    }
     if logIsWhole == true {
       out.append(
         Good(title: "The activity log checks out", detail: "Its entries follow on from each other"))

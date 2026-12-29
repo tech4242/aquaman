@@ -3,7 +3,7 @@ import Foundation
 
 /// What the window shows.
 public enum Page: Hashable {
-  case overview, keys, activity, settings
+  case overview, keys, vault, activity, settings
   case agent(String)
 }
 
@@ -41,7 +41,19 @@ public struct Notice: Equatable {
   /// Whether the activity log is whole; nil while nobody looked.
   @Published public private(set) var logIsWhole: Bool?
   @Published public private(set) var checks: [String: CheckReply] = [:]
-  @Published public var page: Page = .overview { didSet { if page != oldValue { notice = nil } } }
+  /// What the vault holds; nil until it was read.
+  @Published public private(set) var held: VaultReply?
+  @Published private(set) var readingVault = false
+  /// What connecting an agent will change, while the person decides.
+  @Published public private(set) var plan: ConnectPlan?
+  @Published public var page: Page = .overview {
+    didSet {
+      if page != oldValue {
+        notice = nil
+        plan = nil
+      }
+    }
+  }
   /// The key whose details the window shows, by `Entry.id`.
   @Published public var selected: String?
   @Published public var filter: Entry.Filter = .all
@@ -118,6 +130,53 @@ public struct Notice: Equatable {
   private func verifyLog() async {
     logIsWhole =
       (try? await tool.ask(VerifyReply.self, ["audit", "verify", "--chain-only", "--json"]))?.valid
+  }
+
+  /// Reads the names of what the vault holds. A vault that can ask the person is read only on their wish.
+  func readVault(wanted: Bool = false) async {
+    guard running, !readingVault, wanted || vault?.vaultAsks == false else { return }
+    readingVault = true
+    defer { readingVault = false }
+    do {
+      let now = try await tool.ask(VaultReply.self, ["vault", "--json"])
+      if now.error == nil {
+        held = now
+      } else {
+        notice = Notice(.problem, now.error!, fix: now.fix)
+      }
+    } catch { show(error) }
+  }
+
+  /// Asks what connecting would change. Nothing is changed by that.
+  func prepare(_ agent: Agent) async {
+    await working("Looking at what will change…") {
+      // Which keys an agent can use is in the vault, which only a running aquaman reads.
+      if agent.hasSwitch { guard try await started() else { return } }
+      let p = try await tool.ask(
+        ConnectPlan.self, ["agents", "connect", agent.name, "--preview", "--json"])
+      if p.status == "preview", p.agent == agent.name, p.changes != nil {
+        if page == .agent(agent.name) { plan = p }
+      } else {
+        notice = Notice(.problem, p.error ?? Self.notUnderstood, fix: p.fix)
+      }
+    }
+  }
+  func forgetPlan() { plan = nil }
+
+  /// Does what the plan on screen says. The consent an agent wants is given only for a plan that showed it.
+  func connect(_ agent: Agent) async {
+    guard let p = plan, p.agent == agent.name else { return }
+    await working("Connecting \(agent.title)… This can take a minute.") {
+      guard try await started() else { return }
+      let (r, not) = try await act(
+        ["agents", "connect", agent.name] + (p.pluginMay == nil ? [] : ["--accept-capabilities"]),
+        done: "connected")
+      if not == nil { plan = nil }
+      notice =
+        not ?? Notice(.done, "\(agent.title) is connected.\(r.note.map { " \($0)." } ?? "")")
+    }
+    await readAgents()
+    attention()
   }
 
   /// Asks the agent's doctor. It can open the vault, so it runs only when the person asks.

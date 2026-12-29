@@ -500,6 +500,19 @@ describe('keys of projects', () => {
     }
   });
 
+  it('the list of what the vault holds has names only, leaves out aquaman\'s own records, and is for the person\'s socket', async () => {
+    const value = anthropicKey();
+    await store.set('anthropic', 'api_key', value);
+    await store.set('openai', 'api_key_shop', value);
+    await store.set(RESERVED_SERVICE, PROJECT_TOKENS_KEY, '{"v":1,"tokens":[]}');
+    const r = await post({ action: 'stored' });
+    expect(r.json.stored).toEqual([{ service: 'anthropic', key: 'api_key', linked: false, shared: true }, { service: 'openai', key: 'api_key_shop', linked: false, shared: false }]);
+    expect(r.body).not.toContain(value);
+    expect(asked).toEqual([]);
+    const outside = await fetch(`http://${proxy.getLoopbackAddress()}${KEYS_PATH}`, { method: 'POST', headers: { 'x-aquaman-token': LOOPBACK_TOKEN }, body: '{"action":"stored"}' });
+    expect([outside.status, await outside.text()]).toEqual([404, expect.not.stringContaining('api_key')]);
+  });
+
   it('a key moved for a project is not handed to agent hosts, which use the service\'s own', async () => {
     await move(project('shop', `OPENAI_API_KEY=${openaiKey()}\n`));
     expect(await store.get('openai', 'api_key')).toBeNull();

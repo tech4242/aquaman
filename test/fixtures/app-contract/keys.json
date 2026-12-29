@@ -7,6 +7,7 @@
     "can_start_at_login": false
   },
   "backend": "encrypted-file",
+  "vault_asks": false,
   "keys": [
     {
       "id": "49c92f3e",

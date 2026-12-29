@@ -79,6 +79,9 @@ export function pinnedPath(whichStdout: unknown): string | null {
   return text.startsWith('/') && !/[\r\n]/.test(text) ? text : null;
 }
 
+/** Vaults whose tool can ask the person for each read, so they are read only when somebody asked for that. */
+export const VAULT_READ_CAN_PROMPT: ReadonlySet<string> = new Set(['1password', 'bitwarden', 'keeper']);
+
 /** An `AQUAMAN_*` variable that carries a secret: the encrypted-file and KeePassXC passwords, the loopback token, a Vault token. */
 function isOwnSecretName(name: string): boolean {
   return name.startsWith('AQUAMAN_') && /PASSWORD|TOKEN|SECRET|KEY/.test(name);

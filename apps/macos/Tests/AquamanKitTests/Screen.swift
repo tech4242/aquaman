@@ -155,11 +155,11 @@ struct Stopped: Error {}
 enum Say {
   static func keys(
     _ keys: String = "", agents: String = "", running: Bool = true, login: Bool = false,
-    canLogin: Bool = true, backend: String = "keychain", more: String = ""
+    canLogin: Bool = true, backend: String = "keychain", asks: Bool = false, more: String = ""
   ) -> (Int32, String) {
     (
       0,
-      #"{"version":"2.0.0",\#(more)"daemon":{"running":\#(running),"starts_at_login":\#(login),"can_start_at_login":\#(canLogin)},"backend":"\#(backend)","keys":[\#(keys)],"agents":[\#(agents)]}"#
+      #"{"version":"2.0.0",\#(more)"daemon":{"running":\#(running),"starts_at_login":\#(login),"can_start_at_login":\#(canLogin)},"backend":"\#(backend)","vault_asks":\#(asks),"keys":[\#(keys)],"agents":[\#(agents)]}"#
     )
   }
   static func kept(_ id: String, _ project: String, state: String = "ok") -> String {

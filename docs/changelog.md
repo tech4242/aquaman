@@ -6,8 +6,8 @@ To update:
 
 ```bash
 npm install -g aquaman-proxy aquaman-coder
-openclaw plugins install clawhub:aquaman-plugin   # OpenClaw users
-pip install -U aquaman-hermes                     # Hermes users
+openclaw plugins install clawhub:@tech4242/aquaman-plugin   # OpenClaw users
+pip install -U aquaman-hermes                               # Hermes users
 ```
 
 ## 2.0.0
@@ -21,6 +21,9 @@ aquaman now deals with the keys you already have. It finds the ones that lie in 
 - **A Mac app.** One window over all of this: what needs you, your keys with the lines before and after, every request, and a page per agent. The menu bar shows the state and what needs you.
 - **Each agent has a local token of its own, and can be cut off.** `aquaman agents off openclaw` (or `hermes`) takes effect at once, also for requests under way; turning it on again asks you. The log now says which of the two sent a request. Run `aquaman openclaw setup` and `aquaman hermes setup` once to give each its own.
 - **[What leaves your machine](move-keys.md#what-leaves-your-machine)** is written down, with a way to check it, and a test keeps it that way.
+- **`aquaman agents connect <name>`** connects OpenClaw, Hermes, Claude Code or Codex: `--preview` says what will change, and each agent's own program makes the change. The app has a Connect button for it.
+- **`aquaman vault`** shows which vault is used and what it holds, by name, with when each was used.
+- **The OpenClaw plugin is installed by its full name**, `clawhub:@tech4242/aquaman-plugin`. ClawHub does not find it by the short one, which made `aquaman openclaw setup` end without the plugin.
 - **`aquaman start`** starts aquaman in the background with everything the above needs.
 - **The Claude Code hook no longer approves commands.** Until now it answered the permission prompt for every command it wrapped. Claude Code now asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). Codex is unchanged.
 - **One proxy per machine.** An OpenClaw gateway joins the daemon when one is running, and a daemon that starts takes over from a gateway's proxy. The two no longer take the socket from each other.

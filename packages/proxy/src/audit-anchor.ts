@@ -35,6 +35,7 @@ import { LEGACY_CHAIN, chainCoverage, chainOlder, type AuditLogger, type ChainHe
 import { fresh, type CredentialStore } from './core/credentials/store.js';
 import { RESERVED_SERVICE } from './broker-scope.js';
 import { isVaultLocked } from './core/credentials/vault-lock.js';
+import { VAULT_READ_CAN_PROMPT } from './core/credentials/vault-cli.js';
 
 /** The anchor's key under `RESERVED_SERVICE`. */
 export const AUDIT_ANCHOR_KEY = 'audit_anchor';
@@ -63,7 +64,6 @@ const FIX_ACCEPT =
  * Backends where each write starts a vendor CLI, which can ask the person to
  * unlock the vault. An anchor a minute would be a prompt a minute.
  */
-const PROMPTING_BACKENDS: readonly string[] = ['1password', 'bitwarden', 'keeper'];
 export const PROMPTING_BACKEND_ANCHOR_INTERVAL_SECONDS = 900;
 
 /**
@@ -74,7 +74,7 @@ export const PROMPTING_BACKEND_ANCHOR_INTERVAL_SECONDS = 900;
 export function resolveAnchorInterval(config: { audit?: { anchorIntervalSeconds?: unknown }; credentials?: { backend?: string } }): number {
   const value = config.audit?.anchorIntervalSeconds;
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return PROMPTING_BACKENDS.includes(config.credentials?.backend ?? '')
+    return VAULT_READ_CAN_PROMPT.has(config.credentials?.backend ?? '')
       ? PROMPTING_BACKEND_ANCHOR_INTERVAL_SECONDS
       : DEFAULT_ANCHOR_INTERVAL_SECONDS;
   }
