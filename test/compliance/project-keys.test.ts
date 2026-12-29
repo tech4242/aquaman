@@ -475,4 +475,83 @@ describe('keys of projects', () => {
     expect((await move(file)).json).toMatchObject({ status: 'failed', code: 'listener_off' });
     expect(read(file)).toContain('sk-');
   });
+
+  describe('the keys of an agent host', () => {
+    let kept: Record<string, string | undefined>;
+    const names = ['HOME', 'HERMES_HOME', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH'];
+    beforeEach(() => { kept = Object.fromEntries(names.map((n) => [n, process.env[n]])); for (const n of names) delete process.env[n]; process.env['HOME'] = home; });
+    afterEach(() => { for (const n of names) { if (kept[n] === undefined) delete process.env[n]; else process.env[n] = kept[n]; } });
+    const hermes = (text: string, profile = ''): string => {
+      const dir = path.join(home, '.hermes', profile);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, '.env'), text, { mode: 0o600 });
+      return path.join(dir, '.env');
+    };
+    const openclaw = (config: unknown): string => {
+      fs.mkdirSync(path.join(home, '.openclaw'), { recursive: true });
+      fs.writeFileSync(path.join(home, '.openclaw/openclaw.json'), typeof config === 'string' ? config : JSON.stringify(config), { mode: 0o600 });
+      return path.join(home, '.openclaw/openclaw.json');
+    };
+    const take = (body: Record<string, unknown>) => post({ action: 'take', ...body });
+
+    it('Hermes: the keys are stored after a yes, the file is only read, and nothing else in it is named', async () => {
+      const [a, b] = [anthropicKey(), openaiKey()];
+      const text = `ANTHROPIC_API_KEY=${a}\nOPENAI_API_KEY="${b}"\nMY_OTHER_TOKEN=${hex(40)}\n`;
+      const file = hermes(text);
+      const r = await take({ host: 'hermes' });
+      expect(r.json).toMatchObject({ status: 'stored', results: [{ service: 'anthropic', status: 'stored' }, { service: 'openai', status: 'stored' }] });
+      expect([await store.get('anthropic', 'api_key'), await store.get('openai', 'api_key')]).toEqual([a, b]);
+      expect(read(file)).toBe(text);
+      expect(asked[0]!.items.map((i) => [i.name, i.project, i.file])).toEqual([['ANTHROPIC_API_KEY', 'Hermes', file], ['OPENAI_API_KEY', 'Hermes', file]]);
+      expect(r.body + JSON.stringify(log) + JSON.stringify(asked)).not.toMatch(new RegExp(`${a}|${b}|MY_OTHER_TOKEN`));
+      // The host's token reaches the service from then on, without a restart.
+      expect((await call('/openai/v1/models', LOOPBACK_TOKEN)).status).toBe(200);
+    });
+
+    it('OpenClaw: provider keys and the Telegram token, and nothing that is a reference already', async () => {
+      const [a, t] = [anthropicKey(), `${'123456789'}:AA${hex(33)}`];
+      openclaw({ models: { providers: { anthropic: { apiKey: a }, openai: { apiKey: { source: 'exec', provider: 'aquaman', id: 'openai/api_key' } } } }, channels: { telegram: { botToken: t }, discord: { token: hex(60) } } });
+      expect((await take({ host: 'openclaw' })).json.results.map((r: any) => r.service)).toEqual(['anthropic', 'telegram']);
+      expect(await store.get('telegram', 'bot_token')).toBe(t);
+      expect(await store.get('discord', 'bot_token')).toBeNull();
+    });
+
+    it.each([['declined', 'declined'], ['timeout', 'pending']] as const)('%s: nothing is stored', async (outcome, status) => {
+      hermes(`OPENAI_API_KEY=${openaiKey()}\n`);
+      answer = { outcome };
+      expect((await take({ host: 'hermes' })).json.status).toBe(status);
+      expect(await store.list()).toEqual([]);
+      expect((await call('/openai/v1/models', LOOPBACK_TOKEN)).status).toBe(404);
+    });
+
+    it('a key that changed while the question was open is not stored', async () => {
+      const file = hermes(`OPENAI_API_KEY=${openaiKey()}\n`);
+      answer = () => { fs.writeFileSync(file, `OPENAI_API_KEY=${openaiKey()}\n`); return { outcome: 'approved' }; };
+      expect((await take({ host: 'hermes' })).json.results[0].code).toBe('file_changed');
+      expect(await store.get('openai', 'api_key')).toBeNull();
+    });
+
+    it('another key in the vault is not replaced', async () => {
+      const theirs = openaiKey();
+      await store.set('openai', 'api_key', theirs);
+      hermes(`OPENAI_API_KEY=${openaiKey()}\n`);
+      expect((await take({ host: 'hermes' })).json.results[0].code).toBe('vault_has_other');
+      expect(await store.get('openai', 'api_key')).toBe(theirs);
+    });
+
+    const nothing: Array<[string, () => void, Record<string, unknown>]> = [
+      ['a placeholder and a reference to a variable', () => hermes('OPENAI_API_KEY=aqm_lb_0123456789abcdef\nANTHROPIC_API_KEY=${KEY_FROM_ELSEWHERE}\n'), { host: 'hermes' }],
+      ['a link in place of the file', () => { const t = project('x', `OPENAI_API_KEY=${openaiKey()}\n`); fs.mkdirSync(path.join(home, '.hermes')); fs.symlinkSync(t, path.join(home, '.hermes/.env')); }, { host: 'hermes' }],
+      ['a config with comments', () => openclaw(`{ // mine\n "models": { "providers": { "openai": { "apiKey": "${openaiKey()}" } } } }`), { host: 'openclaw' }],
+      ['a profile that is a path', () => hermes(`OPENAI_API_KEY=${openaiKey()}\n`, 'profiles/x'), { host: 'hermes', profile: '../profiles/x' }],
+      ['a host that is none', () => {}, { host: 'constructor' }],
+      ['a file named by the caller', () => project('x', `OPENAI_API_KEY=${openaiKey()}\n`), { host: 'hermes', file: '/x/.env' }],
+    ];
+    it.each(nothing)('nobody is asked and nothing is stored: %s', async (_what, make, body) => {
+      make();
+      expect((await take(body)).json.status).not.toBe('stored');
+      expect(asked).toEqual([]);
+      expect(await store.list()).toEqual([]);
+    });
+  });
 });

@@ -4,6 +4,7 @@
  *
  *   { action: "list" }                         what was moved, where it was, and whether it can work
  *   { action: "move", items: [{file, name}] }  .env → vault, after a yes in the daemon's dialog
+ *   { action: "take", host, profile }          an agent host's keys → vault, after a yes; its settings are not changed
  *   { action: "restore", ids: [id] }           vault → .env, after a yes in the daemon's dialog
  *   { action: "replace", id }                  a new key, typed into the daemon's dialog
  *   { action: "revoke", id }                   ends one token at once; nobody is asked, nothing is handed out
@@ -18,6 +19,7 @@ import { clampPromptTimeout, type CredentialPrompter, type ProjectKeyItem, type 
 import type { PromptLimiter } from '../service-consent.js';
 import type { ProjectToken, ProjectTokens } from '../core/credentials/project-tokens.js';
 import type { CredentialStore } from '../core/credentials/store.js';
+import { hostKeys, isHostName, takeHostKey } from './hosts.js';
 import { KeyError, checkRestore, isVaultState, moveKey, planMove, restoreKey, type MovePlan } from './keys.js';
 
 /** As many keys as one dialog can show in full. */
@@ -36,6 +38,8 @@ export interface KeysContext {
   credentialKey(service: string): string;
   /** Resolves false when the entry could not be written; nothing is changed then. */
   audit(service: string, what: string, error?: string): Promise<boolean>;
+  /** Agent hosts reach this service from now on: a person agreed to that by moving its key. */
+  serve(service: string): void;
   lockedBody(err: unknown): Record<string, unknown>;
 }
 
@@ -74,10 +78,11 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
     switch (body['action']) {
       case 'list': return reply(200, { v: 1, origin: ctx.origin(), dialogs: ctx.prompter !== undefined, keys: (await tokens.list()).map(shown) });
       case 'move': return reply(...await move(body, ctx, tokens));
+      case 'take': return reply(...await take(body, ctx));
       case 'restore': return reply(...await restore(body, ctx, tokens));
       case 'replace': return reply(...await replace(body, ctx, tokens));
       case 'revoke': return reply(...await revoke(body, ctx, tokens));
-      default: return reply(400, { error: 'Unknown action', fix: 'list, move, restore, replace or revoke', code: 'action_unknown' });
+      default: return reply(400, { error: 'Unknown action', fix: 'list, move, take, restore, replace or revoke', code: 'action_unknown' });
     }
   } catch (err) {
     if (isVaultState(err)) return reply(503, ctx.lockedBody(err));
@@ -183,6 +188,37 @@ async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: Pro
     }
   }
   return together(results, 'moved');
+}
+
+async function take(body: Record<string, unknown>, ctx: KeysContext): Promise<Reply> {
+  const { host, profile } = body;
+  if (!isHostName(host) || (profile !== undefined && typeof profile !== 'string')) return [400, { error: 'Give a host: hermes or openclaw', code: 'host_invalid' }];
+  const read = (): ReturnType<typeof hostKeys> => hostKeys(host, profile);
+  const found = await read();
+  if (found.length === 0) return [200, { status: 'nothing', results: [] }];
+  const answer = await ask(ctx, { action: 'move', items: found.map(({ name, file, project, service }) => ({ name, file, project, service })) }, body['timeout_seconds']);
+  if (!answer.yes) {
+    for (const k of found) await ctx.audit(k.service, `move ${host}`, `${answer.reply[1]['status'] ?? 'refused'}: move ${k.name}`);
+    return answer.reply;
+  }
+  // The yes was for the keys that were there then.
+  const now = await read();
+  const results: Array<Record<string, unknown>> = [];
+  for (const k of found) {
+    const about = { name: k.name, file: k.file, service: k.service };
+    if (now.find((n) => n.name === k.name)?.value !== k.value) { results.push({ ...about, status: 'failed', code: 'file_changed', error: 'The setting was changed while the question was open', fix: 'Try again' }); continue; }
+    if (!(await ctx.audit(k.service, `move ${host}`))) { results.push({ ...about, ...NOT_RECORDED[1] }); continue; }
+    try {
+      await takeHostKey(ctx.store, ctx.credentialKey(k.service), k);
+      ctx.serve(k.service);
+      results.push({ ...about, status: 'stored' });
+    } catch (err) {
+      const why = failure(err);
+      await ctx.audit(k.service, `move ${host}`, `failed: ${why.code}`);
+      results.push({ ...about, ...why, status: 'failed' });
+    }
+  }
+  return together(results, 'stored');
 }
 
 /** The records of these ids, or null when one of them is unknown. */

@@ -44,6 +44,11 @@ interface OpenFile { text: string; mode: number }
 /** The file as it is, if it is one that is changed at all: a plain `.env` file of this user. */
 async function openEnv(file: string): Promise<OpenFile> {
   if (!path.isAbsolute(file) || path.normalize(file) !== file || !ENV_NAME.test(path.basename(file))) throw new KeyError('file_not_env', 'Only a .env file is changed, named by its full path');
+  return openOwn(file);
+}
+
+/** A plain file of this user, read whole. */
+export async function openOwn(file: string): Promise<OpenFile> {
   let handle: fs.promises.FileHandle;
   try {
     // Asynchronous on purpose: the system may ask the person for access to the folder, and other requests go on meanwhile.
@@ -105,7 +110,7 @@ export async function planMove(file: string, name: string, origin: string): Prom
 
 export interface KeyDeps { store: CredentialStore; tokens: ProjectTokens; credentialKey(service: string): string }
 
-async function fresh(store: CredentialStore, service: string, key: string): Promise<string | null> {
+export async function fresh(store: CredentialStore, service: string, key: string): Promise<string | null> {
   const cached = store as CredentialStore & { getFresh?: (service: string, key: string) => Promise<string | null> };
   return cached.getFresh ? cached.getFresh(service, key) : store.get(service, key);
 }

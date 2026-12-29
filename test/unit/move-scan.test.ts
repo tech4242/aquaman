@@ -167,7 +167,7 @@ describe('scanForKeys', () => {
       put('.openclaw/openclaw.json', JSON.stringify({ models: { providers: { anthropic: { apiKey: key.anthropic() } } } }));
       const file = project('app', `OPENAI_API_KEY=aqm_pt_${rnd(43)}\n`);
       const r = scan();
-      expect(r.keys[0]).toMatchObject({ action: 'host', command: 'aquaman openclaw setup' });
+      expect(r.keys[0]).toMatchObject({ action: 'host', command: 'aquaman move openclaw' });
       expect(r.moved).toEqual([{ file, name: 'OPENAI_API_KEY', project: 'app', service: 'openai' }]);
     });
   });

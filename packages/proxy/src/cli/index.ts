@@ -1306,6 +1306,13 @@ program
       process.exit(1);
     }
 
+    // One proxy serves this machine. A gateway's own is asked to end; the plugin starts it again and it joins this daemon.
+    const other = await proxyState(socketPath);
+    if (other?.role === 'daemon') {
+      console.error(`Daemon is already running (PID ${other.pid}). Use 'aquaman stop' first.`);
+      process.exit(1);
+    }
+
     const config = loadServingConfig();
 
     console.log('Starting aquaman credential proxy daemon...\n');
@@ -1342,6 +1349,7 @@ program
     // Set once the audit anchor exists; called when `aquaman unlock` opened the vault.
     const vaultOpened = { run: (): void => {} };
     const credentialProxy = createCredentialProxy({
+      role: 'daemon',
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
       projectTokens: new ProjectTokens(credentialStore),
@@ -1364,6 +1372,12 @@ program
         ? {
             prompter: createNativePrompter(),
             declare: (service, key) => { writeBrokerAllowedRefs([formatAquamanRef(service, key)], 'allow'); },
+            serve: (service) => {
+              const stored = loadStoredConfig();
+              if (stored.credentials.proxiedServices.includes(service)) return;
+              stored.credentials.proxiedServices = [...stored.credentials.proxiedServices, service];
+              saveConfig(stored);
+            },
             links: createCredentialLinker({ store: credentialStore, backend: config.credentials.backend, configPath: getConfigPath() }),
           }
         : undefined,
@@ -1372,6 +1386,7 @@ program
         return recordInAuditLog(auditLogger, info);
       }
     });
+    await endGatewayProxy(socketPath);
     await startProxyOrExit(credentialProxy);
     const auditAnchor = startAuditAnchor(config, auditLogger, credentialStore);
     vaultOpened.run = () => { void auditAnchor.recheck(); };
@@ -1430,6 +1445,9 @@ openclaw
     const config = loadServingConfig();
     const socketPath = path.join(getConfigDir(), 'proxy.sock');
 
+    const running = await proxyState(socketPath);
+    if (running?.role === 'daemon') { await joinDaemon(socketPath, running.pid, config); return; }
+
     // Initialize credential store
     let credentialStore;
     try {
@@ -1459,6 +1477,7 @@ openclaw
     // Set once the audit anchor exists; called when `aquaman unlock` opened the vault.
     const vaultOpened = { run: (): void => {} };
     const credentialProxy = createCredentialProxy({
+      role: 'openclaw',
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
       projectTokens: new ProjectTokens(credentialStore),
@@ -4369,6 +4388,53 @@ async function askYesAtTerminal(question: string): Promise<boolean> {
 function auditMaxArchives(config: WrapperConfig): number | undefined {
   const n = config.audit.maxArchives;
   return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : undefined;
+}
+
+/** The proxy that answers on the socket: its process, and whether it is the daemon or one a gateway started. */
+async function proxyState(socketPath: string): Promise<{ pid: number; role?: string } | null> {
+  return new Promise((resolve) => {
+    const req = http.request({ socketPath, path: '/_health', timeout: 2000 }, (res) => {
+      let text = '';
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => {
+        try {
+          const { pid, role } = JSON.parse(text);
+          resolve(Number.isSafeInteger(pid) && pid > 1 ? { pid, ...(typeof role === 'string' ? { role } : {}) } : null);
+        } catch { resolve(null); }
+      });
+      res.on('error', () => resolve(null));
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.end();
+  });
+}
+
+/**
+ * Two proxies cannot serve one socket and one port, so where `aquaman daemon`
+ * runs, the process a gateway starts serves nothing: it says where the daemon
+ * is, and ends when the daemon does, so that the plugin starts one of its own.
+ */
+async function joinDaemon(socketPath: string, pid: number, config: ReturnType<typeof loadServingConfig>): Promise<void> {
+  const end = (): void => process.exit(0);
+  process.on('SIGINT', end);
+  process.on('SIGTERM', end);
+  const hostMap = Object.fromEntries(createServiceRegistry({ configPath: config.services.configPath }).buildHostMap());
+  console.log(JSON.stringify({ ready: true, socketPath, services: config.credentials.proxiedServices, backend: config.credentials.backend, hostMap }));
+  for (let missed = 0; missed < 3;) {
+    await new Promise((r) => setTimeout(r, 1000));
+    missed = isProcessRunning(pid) ? 0 : missed + 1;
+  }
+  console.error('The aquaman daemon ended.');
+  process.exit(1);
+}
+
+/** Ends a proxy a gateway started for itself, so that the daemon can serve. Its process is known from the owner-only socket. */
+async function endGatewayProxy(socketPath: string): Promise<void> {
+  const other = await proxyState(socketPath);
+  if (other?.role !== 'openclaw') return;
+  try { process.kill(other.pid, 'SIGTERM'); } catch { return; }
+  for (let i = 0; i < 50 && isProcessRunning(other.pid); i++) await new Promise((r) => setTimeout(r, 100));
 }
 
 /** Start the proxy; a socket path too long to bind ends the command with the reason and the fix, not a stack trace. */

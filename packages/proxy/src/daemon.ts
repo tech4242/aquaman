@@ -212,6 +212,8 @@ export interface CredentialProxyOptions {
     prompter: CredentialPrompter;
     /** Persist the ref as declared, so the broker scope serves it from now on. */
     declare(service: string, key: string): void | Promise<void>;
+    /** Keeps a service agent hosts may reach from now on in the config; `allowedServices` follows at once. */
+    serve?: (service: string) => void;
     /**
      * Makes links to items that already exist in the vault (`from` in the
      * request). Without it a request that names an item is refused.
@@ -245,6 +247,8 @@ export interface CredentialProxyOptions {
    * are only moved where dialogs are shown.
    */
   projectTokens?: ProjectTokens;
+  /** What this proxy is, said over the socket: the daemon, or one an OpenClaw gateway started for itself. */
+  role?: 'daemon' | 'openclaw';
   /**
    * What a login item for this proxy runs: its own Node binary, CLI entry and
    * config directory. Named in the login-item dialog and returned with an
@@ -795,7 +799,7 @@ export class CredentialProxy {
         uptime: process.uptime(),
         services: this.options.allowedServices,
         // Only over the socket: lets `aquaman init` confirm the pid file names this process before signalling it.
-        ...(operator ? { pid: process.pid } : {}),
+        ...(operator ? { pid: process.pid, ...(this.options.role ? { role: this.options.role } : {}) } : {}),
         // Only over the socket, and only for a backend a person unlocks:
         // whether reads are refused until `aquaman unlock`. Answered from
         // memory, so a health check never starts the vault's CLI.
@@ -899,6 +903,11 @@ export class CredentialProxy {
         tokens: this.options.projectTokens,
         origin: () => { const at = this.getLoopbackAddress(); return at === null ? null : `http://${at}`; },
         credentialKey: (service) => this.serviceRegistry.get(service)!.credentialKey,
+        serve: (service) => {
+          if (this.options.allowedServices.includes(service)) return;
+          this.options.credentialRequests?.serve?.(service);
+          this.options.allowedServices = [...this.options.allowedServices, service];
+        },
         audit: (service, what, error) => this.recordRequest({
           id: requestId, service, method: 'PROJECT_KEY', path: `${KEYS_PATH}/${what.replace(/ /g, '/')}`,
           timestamp: new Date(), authenticated: false, statusCode: 200, error,

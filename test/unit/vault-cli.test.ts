@@ -159,7 +159,7 @@ describe('every program the proxy package starts', () => {
   });
 
   // aquaman starting itself keeps the environment it was given: the daemon needs the vault password it is started with.
-  const OWN_PROCESS = /spawn\(process\.execPath, \[fileURLToPath\(import\.meta\.url\), 'daemon'\]/;
+  const OWN_PROCESS = /spawn\(stablePath\(process\.execPath\), \[stablePath\(__cliFilename\), 'daemon'\]/;
 
   it('is given an environment chosen for it, never the process\'s own by default', () => {
     const bare = starts.filter((s) => !/\benv\b/.test(s.statement) && !OWN_PROCESS.test(s.statement));

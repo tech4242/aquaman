@@ -13,6 +13,8 @@ import { getConfigDir, loadConfig } from '../core/index.js';
 import { KEYS_PATH } from '../caller.js';
 import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
 import { assignment } from '../move/env-file.js';
+import { hostReady, pluginInstall, pluginPresent, wireHost } from './hosts.js';
+import { isHostName, type HostName } from '../move/hosts.js';
 import { KEYS_PER_DIALOG } from '../move/keys-endpoint.js';
 import { codeRequest, scanForKeys, LOCAL_TOKEN, type FoundKey, type ScanResult } from '../move/scan.js';
 
@@ -156,6 +158,31 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
     }
     process.exit(({ declined: 2, pending: 3, failed: 1, partly: 1 } as Record<string, number>)[r.status] ?? (r.error ? 1 : 0));
   };
+  /** An agent host: its keys to the vault first, then its settings through its own program, then its plugin. */
+  const moveHost = async (host: HostName, profile: string | undefined, waits: number, json: boolean): Promise<void> => {
+    const called = host === 'hermes' ? 'Hermes' : 'OpenClaw';
+    const ready = await hostReady(host, profile);
+    if (!ready.ok) fail(json, { ...ready, status: 'failed', code: 'host_not_ready' });
+    if (!json) console.log('A window is asking you to confirm.');
+    const taken = await post({ action: 'take', host, ...(profile ? { profile } : {}) }, json, waits);
+    const stored: any[] = (taken.results ?? []).filter((r: any) => r.status === 'stored');
+    if (taken.status === 'nothing') {
+      if (json) console.log(JSON.stringify({ status: 'nothing', host }, null, 2)); else console.log(`${called} holds no key that can be moved.`);
+      process.exit(0);
+    }
+    if (stored.length === 0) outcome(taken, json, () => '');
+    const wired = await wireHost(host, stored.map((r) => r.service), profile);
+    if (!wired.ok) {
+      fail(json, { status: 'failed', host, code: 'host_not_changed', error: `The keys are in your vault, but ${called} still uses its own copy: ${wired.error}`, ...(wired.fix ? { fix: wired.fix } : {}), results: taken.results });
+    }
+    const plugin = pluginPresent(host, profile) ? null : pluginInstall(host, profile).join(' ');
+    const result = { ...taken, status: stored.length === taken.results.length ? 'moved' : 'partly', host, ...(wired.ok && wired.note ? { note: wired.note } : {}), ...(plugin ? { plugin_install: plugin } : {}), results: taken.results.map((r: any) => (r.status === 'stored' ? { ...r, status: 'moved' } : r)) };
+    if (!json) {
+      if (wired.ok && wired.note) console.log(`  • ${wired.note}.`);
+      if (plugin) console.log(`  • To see aquaman's state inside ${called}, add its plugin from ${called}'s own catalog: ${plugin}`);
+    }
+    outcome(result, json, (one) => `${one.name} is in your vault. ${called} holds a local token now`);
+  };
   const CODES = `
 Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
 3 nobody answered, 4 the daemon is not running or does not take the question.`;
@@ -188,14 +215,17 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
 
   program
     .command('move')
-    .description('Move keys from a .env file into your vault. The app keeps working: a local token takes the key\'s place. A person approves it in a dialog')
-    .argument('[what...]', 'A .env file for every key that can be moved, or <file>:<NAME> for one (default: .env here)')
+    .description('Move keys from a .env file, Hermes or OpenClaw into your vault. What uses them keeps working. A person approves it in a dialog')
+    .argument('[what...]', 'A .env file for every key that can be moved, or <file>:<NAME> for one (default: .env here); or hermes, or openclaw')
+    .option('--profile <name>', 'With hermes or openclaw: the profile whose keys to move')
     .option('--timeout <seconds>', `How long the dialog waits for an answer (${PROMPT_TIMEOUT_MIN_SECONDS}-${PROMPT_TIMEOUT_MAX_SECONDS})`, String(PROMPT_TIMEOUT_SECONDS))
     .option('--json', 'Print one JSON object and nothing else')
     .addHelpText('after', CODES)
-    .action(async (what: string[], opts: { json?: boolean; timeout: string }) => {
+    .action(async (what: string[], opts: { json?: boolean; timeout: string; profile?: string }) => {
       const json = Boolean(opts.json);
       const waits = seconds(opts.timeout, json);
+      if (what.length === 1 && isHostName(what[0])) return moveHost(what[0], opts.profile, waits, json);
+      if (opts.profile !== undefined) fail(json, { error: '--profile goes with hermes or openclaw: aquaman move hermes --profile <name>' });
       const { items, problems } = moveItems(what, process.cwd());
       if (items.length === 0) fail(json, { error: problems.join('\n') });
       if (items.length > KEYS_PER_DIALOG) fail(json, { error: `${items.length} keys at once are more than one question can show`, fix: `Name at most ${KEYS_PER_DIALOG}: aquaman move <file>:<NAME> ...` });

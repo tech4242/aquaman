@@ -295,22 +295,86 @@ export function codeRequest(service: string, name: string, address: string, proj
 
 // ---- agent hosts ----
 
-interface HostFile { file: string; host: string; command?: string }
+interface HostFile { file: string; host: string; form: 'env' | 'json' | 'text' }
 
+/**
+ * Where agent hosts keep their settings. Read only, and only by a scan a
+ * person started: whatever changes a host's settings goes through that host's
+ * own program.
+ */
 function hostFiles(scan: Scan): HostFile[] {
   const at = (...p: string[]): string => path.join(scan.home, ...p);
+  const there = (dir: string): fs.Dirent[] => (fs.existsSync(dir) ? scan.list(dir) : []);
   const out: HostFile[] = [
-    { file: at('.hermes', '.env'), host: 'Hermes', command: 'aquaman hermes setup' },
-    { file: at('.codex', 'config.toml'), host: 'Codex' },
-    { file: at('.claude', 'settings.json'), host: 'Claude Code' },
-    { file: at('.claude.json'), host: 'Claude Code' },
-    { file: at('.cursor', 'mcp.json'), host: 'Cursor' },
-    { file: at('Library', 'Application Support', 'Claude', 'claude_desktop_config.json'), host: 'Claude Desktop' },
+    { file: at('.hermes', '.env'), host: 'Hermes', form: 'env' },
+    { file: at('.codex', 'config.toml'), host: 'Codex', form: 'text' },
+    { file: at('.claude', 'settings.json'), host: 'Claude Code', form: 'json' },
+    { file: at('.claude.json'), host: 'Claude Code', form: 'text' },
+    { file: at('.cursor', 'mcp.json'), host: 'Cursor', form: 'json' },
+    { file: at('Library', 'Application Support', 'Claude', 'claude_desktop_config.json'), host: 'Claude Desktop', form: 'json' },
   ];
+  for (const e of there(at('.hermes', 'profiles'))) {
+    if (e.isDirectory()) out.push({ file: at('.hermes', 'profiles', e.name, '.env'), host: `Hermes (${e.name})`, form: 'env' });
+  }
   for (const e of scan.list(scan.home)) {
-    if (e.isDirectory() && /^\.openclaw(?:-|$)/.test(e.name)) out.push({ file: at(e.name, 'openclaw.json'), host: 'OpenClaw', command: 'aquaman openclaw setup' });
+    const profile = /^\.openclaw(?:-(.+))?$/.exec(e.name);
+    if (!profile || !e.isDirectory()) continue;
+    const host = profile[1] ? `OpenClaw (${profile[1]})` : 'OpenClaw';
+    out.push({ file: at(e.name, 'openclaw.json'), host, form: 'json' }, { file: at(e.name, '.env'), host, form: 'env' });
+    for (const agent of there(at(e.name, 'agents'))) {
+      if (agent.isDirectory()) out.push({ file: at(e.name, 'agents', agent.name, 'agent', 'auth-profiles.json'), host, form: 'json' });
+    }
   }
   return out;
+}
+
+/** A setting's name that says its value is a secret, as JSON settings spell them. */
+const SECRET_SETTING = /(?:api_?key|token|secret|password|passwd|access_?key|private_?key)$/i;
+
+/** Every key in a host's settings, by the name it stands under. */
+function keysOfHost(text: string, form: HostFile['form'], place: Omit<KeyPlace, 'name' | 'line'>): Sighting[] {
+  if (form === 'env') return keysInSettings(text, place);
+  let settings: unknown;
+  if (form === 'json') try { settings = JSON.parse(text); } catch { /* with comments, say: looked through as text below */ }
+  if (settings === null || typeof settings !== 'object') {
+    return keysInText(text, true).map(({ value, kind }) => ({ value, kind, label: kind.label, place }));
+  }
+  const out: Sighting[] = [];
+  const look = (node: unknown, names: string[]): void => {
+    if (names.length > 24) return;
+    if (node !== null && typeof node === 'object') { for (const [k, v] of Object.entries(node)) look(v, [...names, k]); return; }
+    if (typeof node !== 'string' || LOCAL_TOKEN.test(node)) return;
+    const at = { ...place, name: names.join('.') };
+    const known = keysInText(node, true);
+    for (const { value, kind } of known) out.push({ value, kind, label: kind.label, place: at });
+    const last = names.at(-1)!;
+    if (known.length === 0 && (SECRET_SETTING.test(last) || SECRET_NAME.test(last)) && secretLooking(node) && !looksMadeUp(node)) {
+      out.push({ value: node, kind: null, label: last, place: at, password: true });
+    }
+  };
+  look(settings, []);
+  return out;
+}
+
+/**
+ * What can be done about a key in a host's settings. `host` is only said of
+ * the settings the host's own setup really moves.
+ */
+function judgeHost(place: KeyPlace): { action: Action; why: string; command?: string } {
+  const [, host, profile] = /^(OpenClaw|Hermes)(?: \((.+)\))?$/.exec(place.project ?? '') ?? [];
+  const name = place.name ?? '';
+  const flag = profile ? ` --profile ${profile}` : '';
+  if (host === 'Hermes') {
+    if (name === 'ANTHROPIC_API_KEY' || name === 'OPENAI_API_KEY') return { action: 'host', command: `aquaman move hermes${flag}`, why: 'Hermes gets a local token in its place, and aquaman adds the key to its requests.' };
+    return { action: 'stays', why: 'Hermes hands this value to its tools, so it needs the value itself.' };
+  }
+  if (host === 'OpenClaw') {
+    if (path.basename(place.file) === 'openclaw.json' && /^(?:models\.providers\.(?:anthropic|openai)\.apiKey|channels\.telegram\.botToken)$/.test(name)) {
+      return { action: 'host', command: `aquaman move openclaw${flag}`, why: 'OpenClaw gets a reference in its place, and aquaman adds the key to its requests.' };
+    }
+    return { action: 'stays', why: 'OpenClaw has no setting that sends these requests through aquaman, so it needs the value itself.' };
+  }
+  return { action: 'stays', why: `${place.project ?? 'This program'} needs the value in its settings.` };
 }
 
 /** Keys of a known shape anywhere in a text. */
@@ -415,20 +479,20 @@ export function scanForKeys(options: ScanOptions = {}): ScanResult {
       const got = fs.existsSync(file) ? scan.read(file, FILE_MAX) : null;
       if (got) scan.seen.push(...keysInSettings(got.text, { where: 'shell', file, days: got.days }));
     }
-    for (const { file, host } of hostFiles(scan)) {
+    for (const { file, host, form } of hostFiles(scan)) {
       const got = fs.existsSync(file) ? scan.read(file, 64 * FILE_MAX) : null;
       if (!got) continue;
-      for (const { value, kind } of keysInText(got.text, true)) scan.seen.push({ value, kind, label: kind.label, place: { where: 'agent', file, project: host, days: got.days } });
+      scan.seen.push(...keysOfHost(got.text, form, { where: 'agent', file, project: host, days: got.days }));
     }
     if (options.chats) {
       const known = new Map(scan.seen.map((s) => [s.value, s]));
       for (const file of chatFiles(scan)) { if (scan.over()) break; scanChat(scan, file, known); }
     }
   }
-  return result(scan, hostFiles(scan));
+  return result(scan);
 }
 
-function result(scan: Scan, hosts: HostFile[]): ScanResult {
+function result(scan: Scan): ScanResult {
   // An id says that two places hold one key, and nothing about the key: it is made with a value that is thrown away.
   const salt = randomBytes(32);
   const byValue = new Map<string, Sighting[]>();
@@ -459,10 +523,7 @@ function result(scan: Scan, hosts: HostFile[]): ScanResult {
         entry.action = 'stays';
         entry.why = 'Every program you start from a terminal reads this file. Put the key into the project that uses it, then it can be moved.';
       } else {
-        const host = hosts.find((h) => h.file === place.file);
-        entry.action = host?.command ? 'host' : 'stays';
-        if (host?.command) { entry.command = host.command; entry.why = `${host.host} has a setup of its own that moves it.`; }
-        else entry.why = `${host?.host ?? 'This program'} needs the value in its settings.`;
+        Object.assign(entry, judgeHost(place));
       }
       keys.push(entry);
     });
