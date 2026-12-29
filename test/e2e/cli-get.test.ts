@@ -174,8 +174,8 @@ describe('aquaman get', () => {
 describe('aquaman get is not reachable through the OpenClaw plugin', () => {
   it('the plugin never forwards `get` to the proxy CLI', () => {
     const src = fs.readFileSync(path.resolve('packages/plugin/index.ts'), 'utf-8');
-    const forwarded = [...src.matchAll(/execAquamanProxy(?:Cli|Interactive)\(\[\s*'([^']+)'/g)].map((m) => m[1]);
-    expect(forwarded.length).toBeGreaterThan(0);
+    const forwarded = [...src.matchAll(/\b(?:ask\(\[|show\()"([^"]+)"/g)].map((m) => m[1]);
+    expect(forwarded).toHaveLength(7);
     expect(forwarded).not.toContain('get');
   });
 });

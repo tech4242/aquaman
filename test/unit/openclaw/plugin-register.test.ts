@@ -2,14 +2,11 @@
  * register() side effects across host versions and registration modes
  * (v0.15.0). Drives the real plugin entry with a fake OpenClaw API.
  *
- * - OpenClaw calls register() with registrationMode "discovery" /
- *   "tool-discovery" for `plugins inspect|doctor|install`. Those calls must
- *   only collect registrations, never write files or process env (verified on
- *   2026.7.33 and 2026.9.1: they were writing auth-profiles.json).
- * - On OpenClaw >= 2026.6.5 the legacy auth-profiles.json is never written.
- *   On the 2.0 line (2026.8.1+) it locks anthropic/openai out with
- *   AUTH_PROFILE_MIGRATION_REQUIRED and came back after every
- *   `openclaw doctor --fix`.
+ * OpenClaw calls register() with registrationMode "discovery" /
+ * "tool-discovery" for `plugins inspect|doctor|install`. Those calls must only
+ * collect registrations. A full load says whether model traffic is routed, and
+ * no load writes a file or sets a variable: an auth-profiles.json locks
+ * anthropic/openai out on 2026.8.1+ (AUTH_PROFILE_MIGRATION_REQUIRED).
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -49,7 +46,7 @@ function fakeApi(opts: { registrationMode?: string; version?: string; config?: u
 
 describe('aquaman-plugin register()', () => {
   let stateDir: string;
-  const envKeys = ['OPENCLAW_STATE_DIR', 'ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL'];
+  const envKeys = ['OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH', 'ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL'];
   const saved: Record<string, string | undefined> = {};
   const profilesPath = () => path.join(stateDir, 'agents', 'main', 'agent', 'auth-profiles.json');
 
@@ -57,6 +54,7 @@ describe('aquaman-plugin register()', () => {
     for (const k of envKeys) saved[k] = process.env[k];
     stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-plugin-register-'));
     process.env['OPENCLAW_STATE_DIR'] = stateDir;
+    delete process.env['OPENCLAW_CONFIG_PATH'];
     delete process.env['ANTHROPIC_BASE_URL'];
     delete process.env['OPENAI_BASE_URL'];
     binary.path = '/usr/local/bin/aquaman';
@@ -86,38 +84,24 @@ describe('aquaman-plugin register()', () => {
     });
   }
 
-  it('full load on a pre-2026.6.5 gateway writes the legacy placeholder and sentinel env', () => {
-    const { api } = fakeApi({ registrationMode: 'full', version: '2026.5.12' });
-    plugin.register!(api);
-    const profiles = JSON.parse(fs.readFileSync(profilesPath(), 'utf-8'));
-    expect(profiles.profiles['anthropic:default'].key).toBe('aquaman-proxy-managed');
-    expect(process.env['ANTHROPIC_BASE_URL']).toBe('http://aquaman.local/anthropic');
-  });
-
-  it('full load on a host that reports no mode or version keeps the legacy behavior', () => {
-    const { api } = fakeApi({});
-    plugin.register!(api);
-    expect(fs.existsSync(profilesPath())).toBe(true);
-  });
-
-  for (const version of ['2026.6.5', '2026.7.33', '2026.9.1', '2026.9.4-beta.2']) {
-    it(`full load on OpenClaw ${version} never writes auth-profiles.json and points at SecretRef setup`, () => {
-      const { api, calls } = fakeApi({ registrationMode: 'full', version });
+  for (const mode of ['full', undefined]) {
+    it(`registrationMode ${mode}: writes no file, sets no variable, and names setup when nothing is routed`, () => {
+      const { api, calls } = fakeApi({ registrationMode: mode, version: '2026.9.1' });
       plugin.register!(api);
-      expect(fs.existsSync(profilesPath())).toBe(false);
-      expect(calls.warns.join('\n')).toContain('aquaman openclaw setup');
-      // The proxy path itself is unaffected.
-      expect(process.env['ANTHROPIC_BASE_URL']).toBe('http://aquaman.local/anthropic');
+      expect(fs.readdirSync(stateDir)).toEqual([]);
+      expect(process.env['ANTHROPIC_BASE_URL']).toBeUndefined();
+      expect(calls.warns).toEqual(['Model traffic for anthropic, openai is not routed through the proxy. Run: aquaman openclaw setup']);
     });
   }
 
-  it('stays quiet about SecretRef when the wiring is already present', () => {
-    fs.writeFileSync(path.join(stateDir, 'openclaw.json'), JSON.stringify({
-      secrets: { providers: { aquaman: { source: 'exec', pluginIntegration: { pluginId: 'aquaman-plugin', integrationId: 'aquaman' } } } },
-    }));
+  it('reads the config file OPENCLAW_CONFIG_PATH names, and stays quiet when both providers are routed', () => {
+    const file = path.join(stateDir, 'elsewhere.json');
+    process.env['OPENCLAW_CONFIG_PATH'] = file;
+    fs.writeFileSync(file, JSON.stringify({ models: { providers: {
+      anthropic: { baseUrl: 'http://127.0.0.1:8585/anthropic' }, openai: { baseUrl: 'http://127.0.0.1:8585/openai/v1' },
+    } } }));
     const { api, calls } = fakeApi({ registrationMode: 'full', version: '2026.9.1' });
     plugin.register!(api);
-    expect(fs.existsSync(profilesPath())).toBe(false);
-    expect(calls.warns.join('\n')).not.toContain('aquaman openclaw setup');
+    expect(calls.warns).toEqual([]);
   });
 });

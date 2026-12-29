@@ -35,7 +35,10 @@ import { helperEnv } from '../core/credentials/vault-cli.js';
 
 export interface HermesInfo {
   installed: boolean;
+  /** `x.y.z`. Not there when Hermes does not know its own version, which it reads with git. */
   version?: string;
+  /** What to call it in a message. */
+  label?: string;
   path?: string;
 }
 
@@ -117,7 +120,8 @@ export async function detectHermes(binaryPath = 'hermes'): Promise<HermesInfo> {
         const match = stdout.match(/Hermes(?:\s+Agent)?\s+v?(\d+\.\d+\.\d+)/i);
         resolve({
           installed: true,
-          version: match ? match[1] : stdout.trim().split('\n')[0],
+          ...(match ? { version: match[1] } : {}),
+          label: match ? `Hermes ${match[1]}` : 'Hermes (it does not say which version it is)',
           path: binaryPath,
         });
       } else {
@@ -187,6 +191,17 @@ export class HermesIntegration {
     return Object.fromEntries(keys.map((k, i) => [k, parseHermesConfigGet(answers[i])]));
   }
 
+  /**
+   * Whether `hermes config set` of this Hermes puts our settings into `.env`.
+   * Told by its version, or, when it does not know that, by whether it
+   * answers `hermes config get <KEY> --raw`, which came with the same release.
+   */
+  async takesSettings(info: HermesInfo): Promise<boolean> {
+    if (info.version) return hermesConfigSetWritesEnv(info.version);
+    const key = 'AQUAMAN_LOOPBACK_URL';
+    return (await this.storedSettings([key]))[key]!.state !== 'unknown';
+  }
+
   /** The `hermes config set` commands that store `env`, for a person to run. */
   commandsForDisplay(env: Record<string, string>, profile?: string): string {
     return formatHermesConfigSetCommands(env, profile);
@@ -209,7 +224,7 @@ export class HermesIntegration {
       return { status: 'manual', reason: 'not_installed', envPath: this.envPath(opts.profile) };
     }
     const envPath = await this.resolveEnvPath(opts.profile);
-    if (!hermesConfigSetWritesEnv(info.version)) {
+    if (!(await this.takesSettings(info))) {
       return { status: 'manual', reason: 'old_hermes', envPath, version: info.version };
     }
     const scrub = (text: string) => {

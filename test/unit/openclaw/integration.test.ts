@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { OpenClawIntegration, createOpenClawIntegration } from 'aquaman-proxy';
-import type { WrapperConfig, ServiceConfig } from 'aquaman-core';
+import type { WrapperConfig } from 'aquaman-core';
 
 describe('OpenClawIntegration', () => {
   let tempDir: string;
@@ -26,22 +26,6 @@ describe('OpenClawIntegration', () => {
     }
   };
 
-  const defaultServices: ServiceConfig[] = [
-    {
-      name: 'anthropic',
-      upstream: 'https://api.anthropic.com',
-      authHeader: 'x-api-key',
-      credentialKey: 'api_key'
-    },
-    {
-      name: 'openai',
-      upstream: 'https://api.openai.com',
-      authHeader: 'Authorization',
-      authPrefix: 'Bearer ',
-      credentialKey: 'api_key'
-    }
-  ];
-
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-test-'));
   });
@@ -53,7 +37,7 @@ describe('OpenClawIntegration', () => {
 
   describe('createOpenClawIntegration', () => {
     it('should create an integration instance', () => {
-      const integration = createOpenClawIntegration(defaultConfig, defaultServices);
+      const integration = createOpenClawIntegration(defaultConfig);
       expect(integration).toBeInstanceOf(OpenClawIntegration);
     });
   });
@@ -68,71 +52,11 @@ describe('OpenClawIntegration', () => {
         }
       };
 
-      const integration = new OpenClawIntegration(config, defaultServices);
+      const integration = new OpenClawIntegration(config);
       const info = await integration.detectOpenClaw();
 
       expect(info.installed).toBe(false);
       expect(info.version).toBeUndefined();
-    });
-  });
-
-  describe('configureOpenClaw', () => {
-    it('should generate environment variables with sentinel hostname', async () => {
-      const integration = new OpenClawIntegration(defaultConfig, defaultServices);
-
-      const env = await integration.configureOpenClaw();
-
-      expect(env['ANTHROPIC_BASE_URL']).toBe('http://aquaman.local/anthropic');
-      expect(env['OPENAI_BASE_URL']).toBe('http://aquaman.local/openai');
-    });
-  });
-
-  describe('writeConfiguration', () => {
-    it('should write dotenv file when configMethod is dotenv', async () => {
-      const config: WrapperConfig = {
-        ...defaultConfig,
-        openclaw: {
-          ...defaultConfig.openclaw,
-          configMethod: 'dotenv'
-        }
-      };
-
-      const integration = new OpenClawIntegration(config, defaultServices);
-      const env = { 'TEST_VAR': 'test_value' };
-
-      // Mock process.cwd to return tempDir without actually changing directory
-      vi.spyOn(process, 'cwd').mockReturnValue(tempDir);
-
-      try {
-        const result = await integration.writeConfiguration(env);
-        expect(result).toBe(path.join(tempDir, '.env.aquaman'));
-        expect(fs.existsSync(result)).toBe(true);
-
-        const content = fs.readFileSync(result, 'utf-8');
-        expect(content).toContain('TEST_VAR="test_value"');
-      } finally {
-        vi.mocked(process.cwd).mockRestore();
-      }
-    });
-
-    it('should return formatted string when configMethod is env', async () => {
-      const integration = new OpenClawIntegration(defaultConfig, defaultServices);
-      const env = { 'TEST_VAR': 'test_value' };
-
-      const result = await integration.writeConfiguration(env);
-
-      expect(result).toContain('TEST_VAR=test_value');
-    });
-  });
-
-  describe('getEnvForDisplay', () => {
-    it('should return formatted environment variables', async () => {
-      const integration = new OpenClawIntegration(defaultConfig, defaultServices);
-
-      const display = await integration.getEnvForDisplay();
-
-      expect(display).toContain('ANTHROPIC_BASE_URL=');
-      expect(display).toContain('OPENAI_BASE_URL=');
     });
   });
 });

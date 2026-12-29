@@ -61,7 +61,7 @@ openclaw                                          # 3. done - proxy starts autom
 
 The `aquaman-proxy` binary is bundled as an exact-pinned npm dependency - no separate download or install needed.
 
-> **Using npm directly?** `npm install -g aquaman-proxy && aquaman openclaw setup` does the same thing - installs the proxy CLI, stores your keys, installs the plugin into `~/.openclaw/extensions/aquaman-plugin/`, and wires the credentials (SecretRef refs on OpenClaw ≥ 2026.6.5, the auth-profiles.json placeholder on older versions).
+> **Using npm directly?** `npm install -g aquaman-proxy && aquaman openclaw setup` does the same thing - installs the proxy CLI, stores your keys, installs the plugin into `~/.openclaw/extensions/aquaman-plugin/`, and wires the credentials (OpenClaw 2026.6.5 or later).
 
 Troubleshooting: `openclaw aquaman doctor` (or `aquaman openclaw doctor` from a regular shell).
 
@@ -69,13 +69,13 @@ Troubleshooting: `openclaw aquaman doctor` (or `aquaman openclaw doctor` from a 
 
 Aquaman keeps API credentials out of the agent process by running them in a separate proxy process. The agent never sees the secret - only a local proxy URL and a marker; the proxy authenticates and forwards. See the [architecture diagram in the main README](https://github.com/tech4242/aquaman#how-it-works).
 
-**How model traffic reaches the proxy (v0.15.0+)**
+**How model traffic reaches the proxy**
 
 - `aquaman openclaw setup` enables aquaman's loopback listener and points `models.providers.<svc>.baseUrl` at it (`http://127.0.0.1:<port>/anthropic`, `…/openai/v1`). That is OpenClaw's documented local-provider pattern, and it trusts that exact origin for model requests.
 - The SecretRef resolver hands the gateway the **loopback token** as the provider api key. The listener is token-gated, the token only grants access to 127.0.0.1, and the proxy strips it before injecting your real key from the vault.
-- Why not the Unix socket: OpenClaw's model transport builds its own HTTP client. It never calls `globalThis.fetch` and resolves hostnames itself, so the older `aquaman.local` sentinel could not work for model traffic on 2026.7.33+. `aquaman openclaw doctor` fails if a provider is credential-wired but not routed.
+- Why not the Unix socket: OpenClaw's model transport builds its own HTTP client. It never calls `globalThis.fetch` and resolves hostnames itself, `aquaman openclaw doctor` fails if a provider is credential-wired but not routed.
 
-**Channel credentials on current OpenClaw (2026.7.33 and later): Telegram routed, the rest at rest only**
+**Channel credentials: Telegram routed, the rest at rest only**
 
 Each channel builds its own HTTP client per request, so this plugin's interceptor no longer sees channel traffic. Model-provider isolation is unaffected, since it no longer depends on the interceptor either.
 
@@ -102,31 +102,29 @@ The token is a capability to reach the local proxy, not a credential: generated 
 
 - **Not your keys.** They are in the proxy's address space. The proxy this plugin spawns (`aquaman openclaw plugin-mode`) serves no endpoint that returns a credential value. Use 0.15.0 or later.
 - **Requests through the proxy** to the services in your `services` list. Request policy (deny rules, enforced before injection) bounds what those requests can do, and every one is in the hash-chained audit log.
-- **If you also run `aquaman daemon`** for coding agents or the Hermes secret source: both proxies bind `~/.aquaman/proxy.sock`; the one started last owns it, and this plugin's proxy never serves the broker.
+- **If you also run `aquaman daemon`** (for coding agents, moved keys or the Hermes secret source): one proxy serves the machine, and it is the daemon. The plugin's own proxy waits while a daemon runs, and serves again when it ends. It never serves the broker.
 
 aquaman is not a sandbox: software running as the same user on the machine is outside what it protects against.
 
 **Proxy process**
 
 - The plugin spawns the `aquaman` binary from the `aquaman-proxy` npm package, declared as an exact-pinned dependency (no semver range) and published by the same author (`tech4242`). After spawn, the plugin checks the running proxy's reported version against its own and logs a warning if they disagree.
+- The proxy gets a list of the gateway's environment variables, not all of them: the process basics, what your vault's tool needs to reach the vault, and the settings under aquaman's and the vault tools' own prefixes. A key exported for something else is not passed on.
 - The spawn (`aquaman openclaw plugin-mode`) is what triggers the `dangerous-exec` finding in OpenClaw's static scanner. It's intentional and is the whole point of the plugin.
 
 **HTTP interceptor scope**
 
-- Only services listed in the plugin's `services` config get their traffic redirected to the local proxy. As of v0.11.4, the interceptor filters its known-host map by your `services` list. Channels you didn't opt into keep talking to the upstream directly.
+- The plugin replaces the gateway's global `fetch`. A request to the host of a service in the plugin's `services` list goes to the local proxy, without the key header it carried; model and Telegram traffic does not pass through here, it is routed by `openclaw.json`. Channels you didn't opt into keep talking to the upstream directly.
 - The interceptor uses a Unix Domain Socket (no TCP, no network exposure). UDS file permissions are `chmod 0o600`, enforced explicitly at proxy startup (v0.12.0+).
 
-**Credential wiring: SecretRef (v0.14.0+, OpenClaw ≥ 2026.6.5)**
+**Credential wiring: SecretRef**
 
-- On current OpenClaw, `aquaman openclaw setup` wires the plugin through OpenClaw's canonical **SecretRef** credential surface: the manifest declares an exec resolver (`secretProviderIntegrations.aquaman` → `dist/secrets-resolver.mjs`) and `openclaw.json` gets `models.providers.<svc>.apiKey` refs pointing at it (and `channels.telegram.botToken`, when Telegram is routed). The resolver returns the loopback token only for a reference whose endpoint in `openclaw.json` (`baseUrl`, `apiRoot`) is the proxy, and the `aquaman-proxy-managed` placeholder otherwise, when no listener is configured, or when it cannot read the config whole (comments, trailing commas, `$include`). Either way it's a marker: real keys stay in your vault, and the proxy strips the marker and injects the real credential per request.
-- No `openclaw doctor --fix` import step, and the wiring survives OpenClaw's plaintext-scrub flows (`openclaw secrets configure --apply`). `aquaman openclaw doctor` reports the wiring state and suggests the upgrade on legacy installs.
+- `aquaman openclaw setup` wires the plugin through OpenClaw's canonical **SecretRef** credential surface: the manifest declares an exec resolver (`secretProviderIntegrations.aquaman` → `dist/secrets-resolver.mjs`) and `openclaw.json` gets `models.providers.<svc>.apiKey` refs pointing at it (and `channels.telegram.botToken`, when Telegram is routed). The resolver returns the loopback token only for a reference whose endpoint in `openclaw.json` (`baseUrl`, `apiRoot`) is the proxy, and the `aquaman-proxy-managed` placeholder otherwise, when no listener is configured, or when it cannot read the config whole (comments, trailing commas, `$include`). Either way it's a marker: real keys stay in your vault, and the proxy strips the marker and injects the real credential per request.
+- No `openclaw doctor --fix` import step, and the wiring survives OpenClaw's plaintext-scrub flows (`openclaw secrets configure --apply`). `aquaman openclaw doctor` reports the wiring state.
 
-**Auth profiles (legacy path, OpenClaw < 2026.6.5)**
+**A leftover `auth-profiles.json`**
 
-- On gateways older than 2026.6.5 the plugin writes `~/.openclaw/agents/<id>/agent/auth-profiles.json` on load, with placeholder API-key entries for `anthropic` and `openai`, so OpenClaw doesn't reject requests before they reach the proxy. The proxy strips the placeholder and injects the real credential. It's skipped when the SecretRef wiring is present, and it never happens during OpenClaw's discovery loads (`plugins inspect|doctor|install`) (v0.15.0+).
-- The plugin never overwrites an existing `auth-profiles.json`. To suppress generation entirely, set `autoGenerateAuthProfiles: false` in the plugin config (v0.11.4+).
-- **OpenClaw ≥ 2026.6.5:** provider auth profiles live in SQLite and the runtime read path for `auth-profiles.json` was removed ([openclaw/openclaw#89102](https://github.com/openclaw/openclaw/pull/89102)), so since v0.15.0 the plugin doesn't write the file there. It warns you to run `aquaman openclaw setup`, which wires SecretRef.
-- **OpenClaw 2.0 (≥ 2026.8.1):** a leftover `auth-profiles.json` is no longer ignored. It locks `anthropic`/`openai` out ("requires legacy credential migration"). aquaman-plugin ≤ 0.14.x recreated it on every load, so the lockout came back even after `openclaw doctor --fix`. After upgrading to 0.15.0, run `openclaw doctor --fix` once to archive it. `aquaman openclaw doctor` detects the state and prints the exact steps.
+- aquaman-plugin 0.14 and earlier wrote `~/.openclaw/agents/<id>/agent/auth-profiles.json`. On OpenClaw 2026.8.1 and later that file locks `anthropic` and `openai` out ("requires legacy credential migration"). Run `openclaw doctor --fix` once to archive it; `aquaman openclaw doctor` tells you when it is there.
 
 **Audit log**
 
@@ -138,8 +136,6 @@ aquaman is not a sandbox: software running as the same user on the machine is ou
 
 - `process:spawn`: `aquaman` (the proxy binary; see "Proxy process" above).
 - `global:override`: `globalThis.fetch` (the interceptor; scoped to your `services` list).
-- `env:write`: `*_BASE_URL` and `GITHUB_API_URL` (sentinel base URLs, skipped for providers routed by config).
-- `fs:write`: `~/.openclaw/agents/*/agent/auth-profiles.json` (legacy gateways < 2026.6.5 only; skipped when SecretRef wiring is present, and never during discovery loads).
 - Agent tool `aquaman_status`, declared in the manifest's `contracts.tools` (OpenClaw drops undeclared tools).
 
 ### Scanner findings
@@ -166,7 +162,7 @@ All commands work via OpenClaw CLI or your terminal:
 | `openclaw aquaman policy-list` | `aquaman policy list` | Show request policy rules |
 | `openclaw aquaman audit-tail` | `aquaman audit tail` | Recent audit entries |
 | `openclaw aquaman services-list` | `aquaman services list` | List configured services |
-| `openclaw aquaman status` | `aquaman openclaw status` | Plugin lifecycle + sentinel env vars |
+| `openclaw aquaman status` | `aquaman openclaw status` | Whether the proxy runs, and which model providers are not routed through it |
 
 Slash command in chat: `/aquaman-status`. The other commands run in a terminal as `openclaw aquaman <command>`.
 
@@ -176,9 +172,9 @@ Slash command in chat: `/aquaman-status`. The other commands run in a terminal a
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `backend` | `"keychain"` \| `"1password"` \| `"vault"` \| `"encrypted-file"` \| `"keepassxc"` \| `"systemd-creds"` \| `"bitwarden"` \| `"keeper"` | `"keychain"` | Credential store |
+| `backend` | `"keychain"` \| `"1password"` \| `"vault"` \| `"encrypted-file"` \| `"keepassxc"` \| `"systemd-creds"` \| `"bitwarden"` \| `"keeper"` | `"keychain"` | The vault that setup recorded. The proxy reads it from `~/.aquaman/config.yaml`; change it there or with `aquaman openclaw setup` |
 | `services` | `string[]` | `["anthropic", "openai"]` | Services to proxy (also gates which hostnames the interceptor redirects, v0.11.4+) |
-| `autoGenerateAuthProfiles` | `boolean` | `true` | Auto-generate `auth-profiles.json` with placeholder anthropic/openai entries when the file is absent. Set `false` to manage your own (v0.11.4+) |
+| `autoGenerateAuthProfiles` | `boolean` | | No longer used; accepted so that an existing config stays valid |
 
 Advanced settings (audit, vault, request policies) go in `~/.aquaman/config.yaml`. See the [request policy docs](https://github.com/tech4242/aquaman#request-policies).
 

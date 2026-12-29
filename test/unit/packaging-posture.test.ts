@@ -78,7 +78,7 @@ describe('aquaman-plugin dependency surface', () => {
 
   // ClawScan flags caret ranges on a credential proxy as a reproducibility
   // risk. Dependabot moves these; humans should not widen them back.
-  it.each(['undici', '@sinclair/typebox'])('exact-pins %s', (dep) => {
+  it.each(['undici'])('exact-pins %s', (dep) => {
     expect(pluginPkg.dependencies[dep]).toMatch(/^\d+\.\d+\.\d+$/);
   });
 

@@ -12,11 +12,11 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { getConfigDir, loadConfig } from '../core/index.js';
 import { findOnPath, helperEnv } from '../core/credentials/vault-cli.js';
-import { createHermesIntegration, detectHermes } from '../hermes/integration.js';
-import { hermesConfigSetWritesEnv, hermesProfileArgs, HERMES_CONFIG_SET_ENV_MIN } from '../hermes/config-writer.js';
+import { createHermesIntegration } from '../hermes/integration.js';
+import { hermesProfileArgs, HERMES_CONFIG_SET_ENV_MIN } from '../hermes/config-writer.js';
 import { applyOpenClawPatch, configHasIncludes, configMergePatch, openclawConfigReadOnly, openclawPaths, openclawProfileArgs } from '../openclaw/config-file.js';
-import { pluginInstallNeedsCapabilityConsent } from '../openclaw/integration.js';
-import { supportsSecretRefIntegrations, wireSecretRefProviders } from '../openclaw/secretref.js';
+import { openclawTooOld, openclawVersion, OPENCLAW_MIN, pluginInstallNeedsCapabilityConsent } from '../openclaw/integration.js';
+import { wireSecretRefProviders } from '../openclaw/secretref.js';
 import { wireChannelRouting } from '../openclaw/channel-routing.js';
 import { decideResolverCommand, resolverCommandDeps } from '../openclaw/resolver-command.js';
 import { isVendorAddress, VENDOR_ADDRESS } from '../move/openclaw-routes.js';
@@ -31,13 +31,6 @@ export function pluginInstall(host: HostName, profile?: string, version?: string
     : ['openclaw', ...openclawProfileArgs(profile), 'plugins', 'install', pluginInstallNeedsCapabilityConsent(version) ? 'clawhub:aquaman-plugin' : 'aquaman-plugin'];
 }
 
-function openclawVersion(): string | null {
-  if (process.env['AQUAMAN_OPENCLAW_VERSION']) return process.env['AQUAMAN_OPENCLAW_VERSION'];
-  try {
-    return execFileSync('openclaw', ['--version'], { stdio: 'pipe', encoding: 'utf-8', timeout: 20_000, env: helperEnv(process.env, 'openclaw') }).trim().split('\n').pop()!.trim();
-  } catch { return null; }
-}
-
 const pluginDir = (profile?: string): string => path.join(openclawPaths(profile).stateDir, 'extensions', 'aquaman-plugin');
 
 /** The file the host keeps its settings in, as the host has it in this terminal. */
@@ -49,14 +42,15 @@ export async function hostFile(host: HostName, profile?: string): Promise<string
 /** Whether the host can be pointed at the proxy at all. Asked before a person is, so that no yes is for a move that cannot finish. */
 export async function hostReady(host: HostName, profile?: string): Promise<HostStep> {
   if (host === 'hermes') {
-    const info = await detectHermes(loadConfig().hermes?.binaryPath || 'hermes');
+    const hermes = createHermesIntegration({ port: 0, token: '', services: [], config: loadConfig().hermes });
+    const info = await hermes.detect();
     if (!info.installed) return { ok: false, error: 'The hermes program did not start, and only Hermes changes its settings', fix: 'See that `hermes --version` works, then run this again' };
-    if (!hermesConfigSetWritesEnv(info.version)) return { ok: false, error: `Hermes ${info.version} cannot store these settings itself`, fix: `Update Hermes to ${HERMES_CONFIG_SET_ENV_MIN} or later` };
+    if (!(await hermes.takesSettings(info))) return { ok: false, error: `${info.label} cannot store these settings itself`, fix: `Update Hermes to ${HERMES_CONFIG_SET_ENV_MIN} or later` };
     return { ok: true };
   }
   if (!findOnPath('openclaw')) return { ok: false, error: 'There is no openclaw program on your PATH, and only OpenClaw changes its settings' };
   const version = openclawVersion();
-  if (!supportsSecretRefIntegrations(version)) return { ok: false, error: `OpenClaw ${version ?? 'of an unknown version'} cannot take a key by reference`, fix: 'Update OpenClaw to 2026.6.5 or later' };
+  if (openclawTooOld(version)) return { ok: false, error: `OpenClaw ${version} cannot take a key by reference`, fix: `Update OpenClaw to ${OPENCLAW_MIN} or later` };
   const readOnly = openclawConfigReadOnly();
   if (readOnly) return { ok: false, error: `${readOnly} is set, so OpenClaw's settings are managed elsewhere` };
   let config: unknown;

@@ -92,8 +92,8 @@ describe('plugin proxy-manager with a fake aquaman binary', () => {
       const onError = vi.fn();
       process.env.OPENAI_API_KEY = 'must-not-reach-the-proxy';
       process.env.GH_TOKEN = 'must-not-reach-the-proxy';
+      process.env.OP_SERVICE_ACCOUNT_TOKEN = 'ops_test';
       mgr = createProxyManager({
-        config: { backend: 'encrypted-file', vaultAddress: 'https://vault.test:8200', vaultMountPath: 'kv', onePasswordVault: 'Dev' } as any,
         onReady, onExit, onError,
       });
       expect(mgr.isRunning()).toBe(false);
@@ -101,7 +101,7 @@ describe('plugin proxy-manager with a fake aquaman binary', () => {
       expect(mgr.getSocketPath()).toBeNull();
 
       const info = await mgr.start();
-      expect(info).toMatchObject({ ready: true, socketPath: fake.socketPath, backend: 'encrypted-file' });
+      expect(info).toMatchObject({ ready: true, socketPath: fake.socketPath });
       expect(onReady).toHaveBeenCalledTimes(1);
       expect(onReady).toHaveBeenCalledWith(info);
       expect(mgr.isRunning()).toBe(true);
@@ -112,20 +112,14 @@ describe('plugin proxy-manager with a fake aquaman binary', () => {
       // The proxy's stderr is passed on, labelled.
       await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('[aquaman-proxy]', 'fake proxy: a line on stderr'));
 
-      // Started as `aquaman openclaw plugin-mode`, with the plugin config as
-      // AQUAMAN_* and nothing else from this process's environment.
+      // Started as `aquaman openclaw plugin-mode`, with what the
+      // vault tools need and no key from this process's environment.
       const [call] = fake.calls();
       expect(call.args).toEqual(['openclaw', 'plugin-mode']);
-      expect(call.env).toMatchObject({
-        AQUAMAN_BACKEND: 'encrypted-file',
-        AQUAMAN_VAULT_ADDRESS: 'https://vault.test:8200',
-        AQUAMAN_VAULT_MOUNT_PATH: 'kv',
-        AQUAMAN_1PASSWORD_VAULT: 'Dev',
-        AQUAMAN_CONFIG_DIR: fake.configDir,
-      });
+      expect(call.env.AQUAMAN_CONFIG_DIR).toBe(fake.configDir);
+      expect(call.env.OP_SERVICE_ACCOUNT_TOKEN).toBe('ops_test');
       expect(call.env.OPENAI_API_KEY).toBeUndefined();
       expect(call.env.GH_TOKEN).toBeUndefined();
-      expect(call.env.AQUAMAN_VAULT_TOKEN).toBeUndefined();
 
       // A second start() hands back the running proxy; nothing new is spawned.
       expect(await mgr.start()).toBe(info);
@@ -141,9 +135,20 @@ describe('plugin proxy-manager with a fake aquaman binary', () => {
       await expect(mgr.stop()).resolves.toBeUndefined();
     }, T);
 
+    it.each(['ok', 'fail'])('a start that has ended (%s) leaves no timer that could stop the next proxy', async (mode) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      process.env.AQUAMAN_FAKE_MODE = mode;
+      const set = vi.spyOn(globalThis, 'setTimeout'), cleared = vi.spyOn(globalThis, 'clearTimeout');
+      mgr = createProxyManager({});
+      await mgr.start().catch(() => {});
+      const timers = set.mock.calls.flatMap((c, i) => (c[1] === 10_000 ? [set.mock.results[i]!.value] : []));
+      expect(timers).toHaveLength(1);
+      expect(cleared.mock.calls.map((c) => c[0])).toContain(timers[0]);
+    }, T);
+
     it('two start() calls made together share one process', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
-      mgr = createProxyManager({ config: {} as any });
+      mgr = createProxyManager({});
       const [a, b] = await Promise.all([mgr.start(), mgr.start()]);
       expect(a).toBe(b);
       expect(fake.calls()).toHaveLength(1);
@@ -152,7 +157,7 @@ describe('plugin proxy-manager with a fake aquaman binary', () => {
     it('rejects with the install hint, and tells onError, when no binary is installed', async () => {
       process.env.PATH = fake.emptyDir;
       const onError = vi.fn();
-      mgr = createProxyManager({ config: {} as any, onError });
+      mgr = createProxyManager({ onError });
       await expect(mgr.start()).rejects.toThrow('aquaman proxy binary not found. Install with: npm install -g aquaman-proxy');
       expect(onError).toHaveBeenCalledTimes(1);
       expect(onError.mock.calls[0][0].message).toContain('binary not found');
@@ -163,7 +168,7 @@ describe('plugin proxy-manager with a fake aquaman binary', () => {
     it('rejects, and tells onError, when the binary cannot be started', async () => {
       process.env.PATH = fake.brokenDir;
       const onError = vi.fn();
-      const broken = createProxyManager({ config: {} as any, onError });
+      const broken = createProxyManager({ onError });
       const err = await broken.start().catch((e) => e);
       expect(err.code).toBe('EACCES');
       expect(onError).toHaveBeenCalledWith(err);
@@ -184,7 +189,7 @@ describe('plugin proxy-manager with a fake aquaman binary', () => {
       process.env.AQUAMAN_FAKE_MODE = 'fail';
       const onExit = vi.fn();
       const onReady = vi.fn();
-      mgr = createProxyManager({ config: {} as any, onExit, onReady });
+      mgr = createProxyManager({ onExit, onReady });
       await expect(mgr.start()).rejects.toThrow(/^Proxy exited with code 3: boom: vault locked/);
       expect(onExit).toHaveBeenCalledWith(3);
       expect(onReady).not.toHaveBeenCalled();
@@ -199,7 +204,7 @@ describe('plugin proxy-manager with a fake aquaman binary', () => {
     it('gives up after 10 seconds without a ready line and stops the process it started', async () => {
       process.env.AQUAMAN_FAKE_MODE = 'silent';
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      mgr = createProxyManager({ config: {} as any });
+      mgr = createProxyManager({});
       const outcome = mgr.start().catch((e: Error) => e);
       // Real time passes until the process is up; the manager's clock does not move.
       while (fake.calls().length === 0) await sleep(25);
@@ -223,7 +228,7 @@ describe('plugin proxy-manager with a fake aquaman binary', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       process.env.AQUAMAN_FAKE_MODE = 'stubborn';
       const onExit = vi.fn();
-      const stubborn = createProxyManager({ config: {} as any, onExit });
+      const stubborn = createProxyManager({ onExit });
       await stubborn.start();
       const { pid } = fake.calls()[0];
 

@@ -37,7 +37,6 @@
  * to reach the local proxy, not a credential.
  */
 
-import { parseCalendarVersion } from './integration.js';
 import { RESOLVER_PASS_ENV, RESOLVER_RELATIVE_PATH } from './resolver-command.js';
 
 export const SECRETREF_PLUGIN_ID = 'aquaman-plugin';
@@ -46,23 +45,6 @@ export const SECRETREF_PROVIDER_ALIAS = 'aquaman';
 
 /** Providers the exec resolver serves refs for today. */
 export const SECRETREF_SUPPORTED_PROVIDERS = ['anthropic', 'openai'] as const;
-
-/**
- * SecretRef provider integrations shipped with the 2026.6.x line (merged
- * upstream 2026-05-29). 2026.6.5 is the safe floor — it is also the
- * auth-profiles→SQLite boundary (`authProfilesAreSqliteOnly`), so on every
- * version where the legacy JSON placeholder stopped being runtime-read,
- * SecretRef wiring is available as the replacement. Unknown/unparseable
- * versions return false (conservative: keep the legacy flow).
- */
-export function supportsSecretRefIntegrations(version: string | undefined | null): boolean {
-  const parts = parseCalendarVersion(version);
-  if (!parts) return false;
-  const [y, m, d] = parts;
-  if (y !== 2026) return y > 2026;
-  if (m !== 6) return m > 6;
-  return d >= 5;
-}
 
 export interface SecretRefRef {
   source: 'exec';
@@ -304,7 +286,8 @@ export function secretRefWiringStatus(
       } else {
         missingBaseUrl.push(service);
       }
-    } else {
+    } else if (config?.models?.providers?.[service]?.baseUrl === undefined || isAquamanBaseUrl(config.models.providers[service].baseUrl)) {
+      // One with an address of the person's own is left alone by setup.
       missingProviders.push(service);
     }
   }

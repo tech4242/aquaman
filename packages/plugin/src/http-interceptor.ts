@@ -1,16 +1,9 @@
 /**
- * HTTP interceptor for channel credential isolation.
- *
- * Overrides globalThis.fetch to redirect requests targeting known channel API
- * hosts through the aquaman credential proxy via Unix domain socket.
- * The proxy injects the real credentials, so the Gateway process never sees them.
- *
- * OpenClaw channels use globalThis.fetch (backed by undici) for all HTTP calls.
- * Many channel monitor functions also accept a `proxyFetch` parameter that
- * falls back to globalThis.fetch, so overriding it covers both paths.
- *
- * Uses sentinel hostname `aquaman.local` — SDK base URLs are set to
- * `http://aquaman.local/<service>` and the interceptor routes them through UDS.
+ * Redirects requests that code in the gateway sends with the global `fetch` to
+ * a known service's host, through the aquaman proxy on its Unix socket. The
+ * proxy adds the credential, so the caller needs none. A client that builds
+ * its own dispatcher, as OpenClaw's model transport and channels do, never
+ * calls the global `fetch` and is not seen here.
  */
 
 import { Agent } from 'undici';
@@ -80,6 +73,14 @@ export class HttpInterceptor {
       // Rewrite the URL to go through the proxy
       const proxyUrl = `http://${PROXY_HOST}/${service}${url.pathname}${url.search}`;
       logFn(`[aquaman] Intercepted ${url.hostname}${url.pathname} → ${service}`);
+
+      // A Request carries its method, headers and body itself.
+      if (typeof input === 'object' && !(input instanceof URL)) {
+        const request = new Request(input, init);
+        const headers = stripAuthHeaders(request.headers);
+        const body = request.body ? { body: request.body, duplex: 'half' } : {};
+        return origFetch.call(globalThis, proxyUrl, { method: request.method, headers, signal: request.signal, ...body, redirect: 'manual', dispatcher: socketAgent } as any);
+      }
 
       // Strip any existing authorization headers — the proxy will inject the real ones
       let newInit = init;

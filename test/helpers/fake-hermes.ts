@@ -23,6 +23,8 @@ import * as path from 'node:path';
 
 export interface FakeHermesOptions {
   version?: string;
+  /** What `--version` prints for the version, when Hermes does not know it. */
+  says?: string;
   /** `config set` of this key fails the way a managed key does. */
   refuseKey?: string;
   /** `config set` reports success and stores nothing. */
@@ -41,7 +43,7 @@ const argv = process.argv.slice(2);
 fs.appendFileSync(path.join(path.dirname(__filename), 'hermes-calls.jsonl'), JSON.stringify(argv) + '\n');
 
 if (argv[0] === '--version') {
-  console.log('Hermes Agent v' + opts.version + ' (2026.11.1) · stable');
+  console.log('Hermes Agent v' + (opts.says || opts.version) + ' (2026.11.1) · stable');
   process.exit(0);
 }
 

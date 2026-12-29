@@ -100,7 +100,7 @@ openclaw                                          # 3. done - proxy starts autom
 
 Troubleshooting: `openclaw aquaman doctor`.
 
-**Using npm directly?** `npm install -g aquaman-proxy && aquaman openclaw setup` does the same - installs the proxy CLI, stores your keys, installs the plugin into `~/.openclaw/extensions/aquaman-plugin/`, and wires the credentials (SecretRef refs on OpenClaw ≥ 2026.6.5, the auth-profiles.json placeholder on older versions).
+**Using npm directly?** `npm install -g aquaman-proxy && aquaman openclaw setup` does the same - installs the proxy CLI, stores your keys, installs the plugin into `~/.openclaw/extensions/aquaman-plugin/`, and wires the credentials (OpenClaw 2026.6.5 or later).
 
 `aquaman openclaw setup` points `models.providers.<svc>.baseUrl` and `channels.telegram.apiRoot` at the proxy's loopback listener (as one patch handed to `openclaw config patch`; aquaman does not write `openclaw.json` itself), because OpenClaw's model transport and its channels each build their own HTTP client and bypass the fetch interceptor. Channels other than Telegram are not routed through the proxy (OpenClaw has no per-channel endpoint setting for them in its config), so their tokens are stored and migrated but not injected at egress (see [`packages/plugin/README.md`](packages/plugin/README.md)). Add channels under the plugin config in `openclaw.json`; supported ones include Slack, Discord, Telegram, MS Teams, Matrix, LINE, Twitch, Twilio, BlueBubbles, Mattermost, Nostr, Tlon, Feishu, Google Chat, ElevenLabs, xAI, Cloudflare AI Gateway, Mistral, Hugging Face, and more (28 services in all).
 
@@ -282,20 +282,20 @@ The token is a capability to reach the local proxy, not a credential. Generated 
 
 A loopback port has no file permissions as the socket does. The token is the gate there, and the listener stays off until `aquaman hermes setup` or `aquaman openclaw setup` turns it on.
 
-### Channel credentials on current OpenClaw (2026.7.33 and later)
+### Channel credentials on OpenClaw
 
 | Channel | Egress through the proxy |
 |---|---|
 | Telegram | Yes, since v0.15.0 |
 | Everything else | No. Vault storage and migration only |
 
-Each channel builds its own HTTP client per request, so the plugin's `fetch` interceptor no longer sees channel traffic on these versions. Routing a channel needs an endpoint override from the host, and Telegram is the only one that has it: `aquaman openclaw setup` points `channels.telegram.apiRoot` at the proxy and sets the bot token to a reference that aquaman's secrets provider answers with the loopback token (on OpenClaw before 2026.6.5, the token itself).
+Each channel builds its own HTTP client per request, so the plugin's `fetch` interceptor does not see channel traffic. Routing a channel needs an endpoint override from the host, and Telegram is the only one that has it: `aquaman openclaw setup` points `channels.telegram.apiRoot` at the proxy and sets the bot token to a reference that aquaman's secrets provider answers with the loopback token.
 
 Telegram and model traffic go through the proxy, and each request is audited. For the other channels the token is stored in the vault (at rest). `aquaman openclaw doctor` lists which of your configured channels are in which group.
 
 **Scope.** aquaman protects credentials from the agent and from apps routed through it. Software running as the same user on the machine is outside what it protects against. For a harder boundary, run the agent as a different OS user or in a sandbox.
 
-Detailed model - per-integration specifics (HTTP interceptor scope, auth profiles, scanner findings, ClawScan publisher note) - lives in [`packages/plugin/README.md`](packages/plugin/README.md) and [`packages/coder/README.md`](packages/coder/README.md).
+Detailed model - per-integration specifics (HTTP interceptor scope, scanner findings, ClawScan publisher note) - lives in [`packages/plugin/README.md`](packages/plugin/README.md) and [`packages/coder/README.md`](packages/coder/README.md).
 
 ### Compliance posture
 

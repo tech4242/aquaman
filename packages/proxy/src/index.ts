@@ -74,13 +74,6 @@ export {
 } from './oauth-token-cache.js';
 
 // OpenClaw Integration
-export {
-  type EnvConfig,
-  generateOpenClawEnv,
-  writeEnvFile,
-  appendToShellRc,
-  formatEnvForDisplay
-} from './openclaw/env-writer.js';
 
 export {
   type OpenClawInfo,
@@ -88,7 +81,7 @@ export {
   OpenClawIntegration,
   createOpenClawIntegration,
   parseCalendarVersion,
-  authProfilesAreSqliteOnly,
+  openclawTooOld,
   legacyAuthProfilesBlockProviders,
   pluginInstallNeedsCapabilityConsent
 } from './openclaw/integration.js';
@@ -102,7 +95,6 @@ export {
   SECRETREF_INTEGRATION_ID,
   SECRETREF_PROVIDER_ALIAS,
   SECRETREF_SUPPORTED_PROVIDERS,
-  supportsSecretRefIntegrations,
   buildProviderRef,
   loopbackProviderBaseUrl,
   wireSecretRefProviders,

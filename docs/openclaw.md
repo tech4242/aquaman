@@ -20,7 +20,7 @@ aquaman does not write `openclaw.json`. It works out these changes and hands the
 
 ## Model providers, step by step
 
-Two model providers are routed: **Anthropic and OpenAI**. Setup asks for each key with hidden input (press Enter to skip one), stores it in your vault as `anthropic/api_key` or `openai/api_key`, and on OpenClaw 2026.6.5 or later has OpenClaw set this in `~/.openclaw/openclaw.json`, for the providers whose key you entered (for both when you entered none in this run):
+Two model providers are routed: **Anthropic and OpenAI**. Setup asks for each key with hidden input (press Enter to skip one), stores it in your vault as `anthropic/api_key` or `openai/api_key`, and has OpenClaw (2026.6.5 or later) set this in `~/.openclaw/openclaw.json`, for the providers whose key you entered (for both when you entered none in this run):
 
 ```json
 {
@@ -60,7 +60,7 @@ If OpenClaw refuses the patch, setup exits 1 with what OpenClaw said. To decide 
 
 **A provider with your own `baseUrl` is left alone.** OpenClaw sends a provider's key to whatever `baseUrl` the provider has, and aquaman's key reference is answered with the local token. So setup writes the reference only together with the proxy as `baseUrl`. Where you set another `baseUrl` (a gateway of your own, a regional endpoint), setup changes nothing for that provider, says so, and removes a reference an earlier version wrote there. The plugin's resolver holds to the same rule: it answers with the token only for a reference whose endpoint in `openclaw.json` is the proxy, and with an inert placeholder otherwise.
 
-What was run: setup against the `openclaw` program in versions 2026.6.10, 2026.10.33 and 2026.11.10 (the patch accepted, the file written by OpenClaw and owner-only, a second run changing nothing, a named profile, a read-only config left alone), and gateways 2026.6.10 and 2026.11.10 with the Telegram token as a reference against a stand-in Bot API, where the calls arrived at the configured root with the local token.
+What was run: setup against the `openclaw` program in versions 2026.6.10, 2026.10.33, 2026.11.10, 2026.11.35 and 2026.12.23 (the patch accepted, the file written by OpenClaw and owner-only, a second run changing nothing, a named profile, a read-only config left alone), and gateways 2026.6.10 and 2026.11.10 with the Telegram token as a reference against a stand-in Bot API, where the calls arrived at the configured root with the local token.
 
 **A key that is already written in `openclaw.json` stays there, and that provider is not routed.** If `models.providers.anthropic.apiKey` holds a key as plain text, setup leaves the entry as it is and prints `Left existing user-set apiKey untouched for: anthropic`. It does not copy that key into the vault and does not remove it. To route the provider:
 

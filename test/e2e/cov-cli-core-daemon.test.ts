@@ -300,24 +300,19 @@ describe('cli-core: daemon, stop and openclaw start', () => {
       return { child, output };
     }
 
-    it('--dry-run prints the plan and the variables OpenClaw would get, and starts nothing', async () => {
+    it('--dry-run prints the plan and starts nothing', async () => {
       const r = await sb.run(['openclaw', 'start', '--dry-run']);
       expect(r.code).toBe(0);
       expect(r.stdout).toContain('Dry run - would start with this configuration:');
       expect(r.stdout).toContain(`  Socket: ${sb.socket}`);
       expect(r.stdout).toContain('  Backend: encrypted-file');
       expect(r.stdout).toContain('  Services: anthropic, github');
-      expect(r.stdout).toContain('OpenClaw environment variables:');
-      expect(r.stdout).toMatch(/ {2}ANTHROPIC_BASE_URL=http:\/\/aquaman\.local\/anthropic/);
-      expect(r.stdout).not.toContain('OPENAI_BASE_URL');
       expect(fs.existsSync(sb.socket)).toBe(false);
     }, T);
 
     it('--no-launch runs the proxy alone, with the broker off, audits what passes through, and shuts down on SIGTERM', async () => {
-      const { child, output } = await startProxy(['--no-launch'], 'ANTHROPIC_BASE_URL=');
-      expect(output()).toContain('To use with OpenClaw, set these environment variables:');
+      const { child, output } = await startProxy(['--no-launch'], '`aquaman openclaw setup` makes');
       expect(output()).toContain('Daemon mode - credential proxy running.');
-      expect(output()).toMatch(/ANTHROPIC_BASE_URL=http:\/\/aquaman\.local\/anthropic/);
 
       // An OpenClaw-hosted proxy never hands a value out.
       const resolve = await udsPost(sb.socket, '/broker/resolve', { service: 'github', key: 'token' });
@@ -339,20 +334,19 @@ describe('cli-core: daemon, stop and openclaw start', () => {
       expect(output()).toContain('Shutting down...');
     }, T * 2);
 
-    it('without OpenClaw on PATH it keeps the proxy up and prints the variables to set by hand', async () => {
-      const { output } = await startProxy([], 'ANTHROPIC_BASE_URL=');
+    it('without OpenClaw on PATH it keeps the proxy up and names the next step', async () => {
+      const { output } = await startProxy([], 'then run: aquaman openclaw setup');
       expect(output()).toContain('OpenClaw not found. Credential proxy is running.');
-      expect(output()).toContain('To use with OpenClaw, set these environment variables:');
       expect(output()).not.toContain('Launching OpenClaw');
       expect((await udsGet(sb.socket, '/_health')).status).toBe(200);
     }, T);
 
-    it('launches OpenClaw with the workspace and the proxy variables, and exits with its exit code', async () => {
+    it('launches OpenClaw with the workspace, and exits with its exit code', async () => {
       const record = path.join(sb.root, 'openclaw-launch.txt');
       sb.installBin('openclaw', [
         '#!/bin/sh',
         'if [ "$1" = "--version" ]; then echo "openclaw 2026.9.37"; exit 0; fi',
-        `printf '%s\\n' "$*" "$ANTHROPIC_BASE_URL" > "${record}"`,
+        `printf '%s\\n' "$*" > "${record}"`,
         'exit 3',
         '',
       ].join('\n'));
@@ -362,9 +356,8 @@ describe('cli-core: daemon, stop and openclaw start', () => {
       expect(r.stdout).toContain(`Credential proxy started on ${sb.socket}`);
       expect(r.stdout).toContain('Launching OpenClaw 2026.9.37...');
       expect(r.stdout).toContain('OpenClaw exited with code 3');
-      const [args, baseUrl] = fs.readFileSync(record, 'utf-8').split('\n');
+      const [args] = fs.readFileSync(record, 'utf-8').split('\n');
       expect(args).toBe(`--cwd ${workspace}`);
-      expect(baseUrl).toBe('http://aquaman.local/anthropic');
     }, T);
 
     it('exits 1 with the reason when the backend cannot be opened', async () => {

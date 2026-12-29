@@ -18,11 +18,7 @@ export interface TempEnv {
 }
 
 export interface TempEnvOptions {
-  /**
-   * The version the stand-in `openclaw` reports. The default is one from
-   * before secrets provider integrations, which is also what a machine with
-   * no OpenClaw program is treated as.
-   */
+  /** The version the stand-in `openclaw` reports. */
   openclawVersion?: string;
   withOpenClaw?: boolean;
   withConfig?: boolean;
@@ -150,7 +146,7 @@ export function createTempEnv(options: TempEnvOptions = {}): TempEnv {
   // runs `openclaw` (setup and migrate hand it a config patch) never reaches a
   // real one installed on the machine, and behaves the same where none is.
   const binDir = mkdtempSync(path.join(tmpdir(), 'aquaman-test-bin-'));
-  installFakeOpenClaw(binDir, { version: options.openclawVersion ?? '2026.5.12' });
+  installFakeOpenClaw(binDir, { version: options.openclawVersion ?? '2026.9.37' });
 
   const env: Record<string, string> = {
     PATH: `${binDir}${path.delimiter}${process.env['PATH'] ?? ''}`,

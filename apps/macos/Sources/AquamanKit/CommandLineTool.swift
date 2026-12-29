@@ -8,11 +8,12 @@ public struct Reply {
 }
 
 public enum ToolError: LocalizedError {
-  case missing, old, unclear(String)
+  case missing, old, stuck, unclear(String)
   public var errorDescription: String? {
     switch self {
     case .missing: return "The aquaman command is not installed."
     case .old: return "The installed aquaman command is older than this app."
+    case .stuck: return "The aquaman command did not finish. If macOS asks whether it may read a folder, answer that first."
     case .unclear(let text): return text.isEmpty ? "The aquaman command gave no answer." : text
     }
   }
@@ -20,7 +21,7 @@ public enum ToolError: LocalizedError {
     switch self {
     case .missing: return "brew install tech4242/tap/aquaman"
     case .old: return "brew upgrade aquaman"
-    case .unclear: return nil
+    case .stuck, .unclear: return nil
     }
   }
 }
@@ -88,7 +89,13 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     return line.dropFirst(8).split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
   }
 
-  private func runNow(_ args: [String]) throws -> Reply {
+  /**
+   How long a command may take. One that asks the person something waits two
+   minutes for the answer and may then have an agent's own program save it.
+   */
+  static func limit(_ args: [String]) -> TimeInterval { args.contains("--timeout") ? 600 : 120 }
+
+  func runNow(_ args: [String], limit: TimeInterval? = nil) throws -> Reply {
     let here = try locate()
     let p = Process(), out = Pipe(), err = Pipe()
     p.executableURL = URL(fileURLWithPath: here.tool)
@@ -99,12 +106,15 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
     p.standardInput = FileHandle.nullDevice; p.standardOutput = out; p.standardError = err
     do { try p.run() } catch { throw ToolError.unclear(error.localizedDescription) }
-    var said = Data()
+    var said = Data(), data = Data()
     let both = DispatchGroup()
-    both.enter()
-    DispatchQueue.global().async { said = err.fileHandleForReading.readDataToEndOfFile(); both.leave() }
-    let data = out.fileHandleForReading.readDataToEndOfFile()
-    both.wait(); p.waitUntilExit()
+    DispatchQueue.global().async(group: both) { said = err.fileHandleForReading.readDataToEndOfFile() }
+    DispatchQueue.global().async(group: both) { data = out.fileHandleForReading.readDataToEndOfFile() }
+    guard both.wait(timeout: .now() + (limit ?? Self.limit(args))) == .success else {
+      if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+      throw ToolError.stuck
+    }
+    p.waitUntilExit()
     return Reply(code: p.terminationStatus, out: data, err: String(decoding: said, as: UTF8.self))
   }
 }

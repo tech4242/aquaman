@@ -83,21 +83,20 @@ describe('aquaman doctor E2E', () => {
       expect(stdout).toContain('Plugin not installed');
     }, TEST_TIMEOUT);
 
-    it('reports missing auth-profiles.json with fix command (pre-SQLite gateway)', () => {
+    it('fails on an OpenClaw older than aquaman works with', () => {
       tempEnv = createTempEnv({ withConfig: true, withPlugin: true });
-      // Pin the gateway version: otherwise this depends on whatever
-      // `openclaw` happens to be on PATH.
-      const { stdout } = runDoctor(tempEnv, { AQUAMAN_OPENCLAW_VERSION: '2026.5.12' });
+      const { stdout, exitCode } = runDoctor(tempEnv, { AQUAMAN_OPENCLAW_VERSION: '2026.5.12' });
 
-      expect(stdout).toContain('Auth profiles missing');
-      expect(stdout).toContain('aquaman setup');
+      expect(stdout).toContain('OpenClaw 2026.5.12 is older than aquaman works with');
+      expect(stdout).toContain('Update OpenClaw to 2026.6.5 or later');
+      expect(exitCode).toBe(1);
     }, TEST_TIMEOUT);
 
-    it('points at SecretRef setup when nothing is wired on a 2026.6.5+ gateway', () => {
+    it('fails and points at setup when nothing is wired', () => {
       tempEnv = createTempEnv({ withConfig: true, withPlugin: true });
       const { stdout } = runDoctor(tempEnv, { AQUAMAN_OPENCLAW_VERSION: '2026.7.33' });
 
-      expect(stdout).toContain('Auth profiles missing: no credential wiring for OpenClaw 2026.7.33');
+      expect(stdout).toContain('SecretRef wiring missing: anthropic, openai not routed through the proxy');
       expect(stdout).toContain('aquaman openclaw setup');
     }, TEST_TIMEOUT);
 
@@ -125,25 +124,12 @@ describe('aquaman doctor E2E', () => {
         withConfig: true,
         withPlugin: true,
       });
-      // OpenClaw >= 2026.6.5 reads provider auth profiles from
-      // openclaw-agent.sqlite, not auth-profiles.json (openclaw/openclaw#89102) —
-      // and `openclaw doctor --fix` archives the JSON after importing it. So a
-      // healthy install on those versions is SQLite-present, JSON-absent. Stage
-      // that. (On older OpenClaw the JSON would be required instead; the devDep
-      // v0.15.0: the gateway is no longer a repo dependency, so pin the
-      // version instead of depending on whatever `openclaw` is on PATH.
-      const agentDir = path.join(tempEnv.openclawDir, 'agents', 'main', 'agent');
-      mkdirSync(agentDir, { recursive: true });
-      writeFileSync(path.join(agentDir, 'openclaw-agent.sqlite'), '');
       const { stdout } = runDoctor(tempEnv, { AQUAMAN_OPENCLAW_VERSION: '2026.7.33' });
 
       expect(stdout).toContain('Config exists');
       expect(stdout).toContain('Plugin installed');
       expect(stdout).toContain('Plugin configured');
       expect(stdout).toContain('plugins.allow trust list');
-      // Pre-2026.6.5: "Auth profiles exist". 2026.6.5+: "Auth profiles (SQLite
-      // store present)". Either is a healthy state.
-      expect(stdout).toMatch(/Auth profiles.*(exist|SQLite store present)/);
     }, TEST_TIMEOUT);
   });
 
@@ -171,22 +157,12 @@ describe('aquaman doctor E2E', () => {
       },
     };
 
-    it('reports active wiring and marks auth profiles as not needed', () => {
+    it('reports active wiring', () => {
       tempEnv = createTempEnv({ withConfig: true, withPlugin: true });
       writeOpenClawJson(tempEnv, { ...PLUGIN_ENTRY, ...FULL_WIRING });
       const { stdout } = runDoctor(tempEnv, { AQUAMAN_OPENCLAW_VERSION: '2026.6.10' });
 
       expect(stdout).toContain('SecretRef wiring active (anthropic, openai)');
-      expect(stdout).toContain('Auth profiles not needed');
-    }, TEST_TIMEOUT);
-
-    it('suggests (does not fail on) the upgrade when legacy flow is in place', () => {
-      tempEnv = createTempEnv({ withConfig: true, withPlugin: true });
-      writeOpenClawJson(tempEnv, PLUGIN_ENTRY);
-      const { stdout } = runDoctor(tempEnv, { AQUAMAN_OPENCLAW_VERSION: '2026.6.10' });
-
-      expect(stdout).toContain('SecretRef wiring available');
-      expect(stdout).toContain('aquaman openclaw setup');
     }, TEST_TIMEOUT);
 
     it('fails on a half-migrated wiring (provider block without refs)', () => {
@@ -217,7 +193,7 @@ describe('aquaman doctor E2E', () => {
       const { stdout } = runDoctor(tempEnv, { AQUAMAN_OPENCLAW_VERSION: '2026.7.33' });
 
       expect(stdout).not.toContain('blocks anthropic/openai');
-      expect(stdout).toContain('Auth profiles not needed');
+      expect(stdout).toContain('does nothing and may be deleted');
     }, TEST_TIMEOUT);
 
     it('flags a plugins.allow list that blocks OpenClaw\u2019s own provider plugins (v0.14.x setup residue)', () => {
@@ -239,12 +215,12 @@ describe('aquaman doctor E2E', () => {
       expect(stdout).not.toContain('not in plugins.allow');
     }, TEST_TIMEOUT);
 
-    it('stays silent on gateways below the SecretRef floor', () => {
+    it('names an address that an earlier `openclaw configure` left in the shell', () => {
       tempEnv = createTempEnv({ withConfig: true, withPlugin: true });
-      writeOpenClawJson(tempEnv, PLUGIN_ENTRY);
-      const { stdout } = runDoctor(tempEnv, { AQUAMAN_OPENCLAW_VERSION: '2026.5.12' });
+      const { stdout, exitCode } = runDoctor(tempEnv, { AQUAMAN_OPENCLAW_VERSION: '2026.9.1', DISCORD_API_URL: 'http://aquaman.local/discord' });
 
-      expect(stdout).not.toContain('SecretRef');
+      expect(stdout).toContain('DISCORD_API_URL points at aquaman.local, an address that does not exist');
+      expect(exitCode).toBe(1);
     }, TEST_TIMEOUT);
   });
 

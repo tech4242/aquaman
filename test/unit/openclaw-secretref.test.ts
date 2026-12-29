@@ -18,7 +18,6 @@ import * as path from 'node:path';
 import * as url from 'node:url';
 import {
   loopbackProviderBaseUrl,
-  supportsSecretRefIntegrations,
   buildProviderRef,
   wireSecretRefProviders,
   secretRefWiringStatus,
@@ -26,35 +25,6 @@ import {
 
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const RESOLVER = path.resolve(__dirname, '../../packages/plugin/secrets-resolver.mjs');
-
-describe('supportsSecretRefIntegrations (version gate)', () => {
-  it.each([
-    ['2026.6.5', true],
-    ['2026.6.10', true],
-    // 2026.6.33/.34 were the June extended-stable line; 2026.7.33 is the July
-    // extended-stable CI pin and 2026.9.1 the OpenClaw 2.0 CI lane (v0.15.0).
-    // The SecretRef path must activate on all of them, not fall back to
-    // auth-profiles.
-    ['2026.6.33', true],
-    ['2026.6.34', true],
-    ['2026.7.1', true],
-    ['2026.7.33', true],
-    ['2026.9.1', true],
-    ['2027.1.1', true],
-    ['2026.6.4', false],
-    ['2026.5.12', false],
-    ['2025.12.31', false],
-  ])('%s → %s', (version, expected) => {
-    expect(supportsSecretRefIntegrations(version)).toBe(expected);
-  });
-
-  it('is conservative on unknown/unparseable versions', () => {
-    expect(supportsSecretRefIntegrations(undefined)).toBe(false);
-    expect(supportsSecretRefIntegrations(null)).toBe(false);
-    expect(supportsSecretRefIntegrations('not-a-version')).toBe(false);
-    expect(supportsSecretRefIntegrations('')).toBe(false);
-  });
-});
 
 describe('wireSecretRefProviders', () => {
   it('writes the provider integration and per-service refs into an empty config', () => {

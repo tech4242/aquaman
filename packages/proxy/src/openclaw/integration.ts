@@ -1,16 +1,11 @@
 /**
- * OpenClaw integration - manages configuration and launching
- *
- * This module provides:
- * - Detection of OpenClaw installation
- * - Configuration of environment variables for proxy integration
- * - Launching OpenClaw with the correct configuration
+ * OpenClaw on this machine: which version, what that version needs, and
+ * starting it. How its requests reach the proxy is a matter of openclaw.json
+ * (`aquaman openclaw setup`), never of environment variables.
  */
 
-import * as path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { generateOpenClawEnv, writeEnvFile, appendToShellRc, formatEnvForDisplay } from './env-writer.js';
-import type { WrapperConfig, ServiceConfig } from '../core/index.js';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import type { WrapperConfig } from '../core/index.js';
 import { helperEnv } from '../core/credentials/vault-cli.js';
 
 export interface OpenClawInfo {
@@ -38,25 +33,6 @@ export function parseCalendarVersion(
   return [Number(m[1]), Number(m[2]), Number(m[3])];
 }
 
-/**
- * OpenClaw >= 2026.6.5 stores provider auth profiles in each agent's
- * `openclaw-agent.sqlite` and removed the runtime read path for
- * `auth-profiles.json` (openclaw/openclaw#89102). A placeholder written to the
- * JSON file at plugin load is therefore no longer picked up at request time —
- * it must be imported into SQLite once via `openclaw doctor --fix`.
- *
- * Returns true when the given version is at or past that boundary. Unknown /
- * unparseable versions return false (assume the legacy JSON path still works).
- */
-export function authProfilesAreSqliteOnly(version: string | undefined | null): boolean {
-  const parts = parseCalendarVersion(version);
-  if (!parts) return false;
-  const [y, m, d] = parts;
-  if (y !== 2026) return y > 2026;
-  if (m !== 6) return m > 6;
-  return d >= 5;
-}
-
 function calendarAtLeast(version: string | undefined | null, min: [number, number, number]): boolean {
   const parts = parseCalendarVersion(version);
   if (!parts) return false;
@@ -64,6 +40,26 @@ function calendarAtLeast(version: string | undefined | null, min: [number, numbe
     if (parts[i] !== min[i]) return parts[i] > min[i];
   }
   return true;
+}
+
+/** The first OpenClaw aquaman works with, as the plugin's manifest has it. */
+export const OPENCLAW_MIN = '2026.6.5';
+
+/** True for a version known to be older than that. One that cannot be read is taken for a current one. */
+export function openclawTooOld(version: string | undefined | null): boolean {
+  return parseCalendarVersion(version) !== null && !calendarAtLeast(version, [2026, 6, 5]);
+}
+
+/**
+ * What `openclaw --version` says, or null when it does not answer.
+ * AQUAMAN_OPENCLAW_VERSION is used instead when set.
+ */
+export function openclawVersion(): string | null {
+  if (process.env['AQUAMAN_OPENCLAW_VERSION']) return process.env['AQUAMAN_OPENCLAW_VERSION'];
+  try {
+    const said = execFileSync('openclaw', ['--version'], { stdio: 'pipe', encoding: 'utf-8', timeout: 20_000, env: helperEnv(process.env, 'openclaw') });
+    return said.trim().split('\n').pop()!.trim() || null;
+  } catch { return null; }
 }
 
 /**
@@ -75,7 +71,7 @@ function calendarAtLeast(version: string | undefined | null, min: [number, numbe
  * 2026.7.33 the file is still just ignored.
  */
 export function legacyAuthProfilesBlockProviders(version: string | undefined | null): boolean {
-  return calendarAtLeast(version, [2026, 8, 1]);
+  return parseCalendarVersion(version) === null || calendarAtLeast(version, [2026, 8, 1]);
 }
 
 /**
@@ -87,7 +83,7 @@ export function legacyAuthProfilesBlockProviders(version: string | undefined | n
  * unknown flags), so this gates which command setup runs.
  */
 export function pluginInstallNeedsCapabilityConsent(version: string | undefined | null): boolean {
-  return calendarAtLeast(version, [2026, 8, 1]);
+  return parseCalendarVersion(version) === null || calendarAtLeast(version, [2026, 8, 1]);
 }
 
 /**
@@ -106,11 +102,9 @@ export function pluginProvenanceIsReported(version: string | undefined | null): 
 
 export class OpenClawIntegration {
   private config: WrapperConfig;
-  private services: ServiceConfig[];
 
-  constructor(config: WrapperConfig, services: ServiceConfig[]) {
+  constructor(config: WrapperConfig) {
     this.config = config;
-    this.services = services;
   }
 
   /**
@@ -152,38 +146,7 @@ export class OpenClawIntegration {
   }
 
   /**
-   * Configure environment variables for OpenClaw.
-   * Uses sentinel hostname (aquaman.local) — the plugin's HTTP interceptor
-   * routes these through the UDS proxy.
-   */
-  async configureOpenClaw(): Promise<Record<string, string>> {
-    return generateOpenClawEnv({ services: this.services });
-  }
-
-  /**
-   * Write configuration according to the configured method
-   */
-  async writeConfiguration(env: Record<string, string>): Promise<string> {
-    switch (this.config.openclaw.configMethod) {
-      case 'dotenv': {
-        const envPath = path.join(process.cwd(), '.env.aquaman');
-        writeEnvFile(env, envPath);
-        return envPath;
-      }
-
-      case 'shell-rc': {
-        return appendToShellRc(env);
-      }
-
-      case 'env':
-      default:
-        // Return formatted string for display/export
-        return formatEnvForDisplay(env);
-    }
-  }
-
-  /**
-   * Launch OpenClaw with the configured environment
+   * Launch OpenClaw in the person's own environment
    */
   async launchOpenClaw(options: LaunchOptions = {}): Promise<ChildProcess> {
     const info = await this.detectOpenClaw();
@@ -195,32 +158,19 @@ export class OpenClawIntegration {
       );
     }
 
-    const env = await this.configureOpenClaw();
-
     const binaryPath = this.config.openclaw.binaryPath || 'openclaw';
     const args = options.args || [];
 
     const proc = spawn(binaryPath, args, {
       cwd: options.cwd || process.cwd(),
-      env: { ...process.env, ...env },
+      env: process.env,
       stdio: options.inheritStdio ? 'inherit' : ['inherit', 'inherit', 'inherit']
     });
 
     return proc;
   }
-
-  /**
-   * Get environment variables for display (dry-run mode)
-   */
-  async getEnvForDisplay(): Promise<string> {
-    const env = await this.configureOpenClaw();
-    return formatEnvForDisplay(env);
-  }
 }
 
-export function createOpenClawIntegration(
-  config: WrapperConfig,
-  services: ServiceConfig[]
-): OpenClawIntegration {
-  return new OpenClawIntegration(config, services);
+export function createOpenClawIntegration(config: WrapperConfig): OpenClawIntegration {
+  return new OpenClawIntegration(config);
 }

@@ -21,6 +21,11 @@ aquaman now deals with the keys you already have. It finds the ones that lie in 
 - **`aquaman start`** starts aquaman in the background with everything the above needs.
 - **The Claude Code hook no longer approves commands.** Until now it answered the permission prompt for every command it wrapped. Claude Code now asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). Codex is unchanged.
 - **One proxy per machine.** An OpenClaw gateway joins the daemon when one is running, and a daemon that starts takes over from a gateway's proxy. The two no longer take the socket from each other.
+- **OpenClaw with 1Password (service account or Connect), Keeper, or a Linux keyring:** the proxy that the plugin starts did not get the variables those vaults need, so it could not read a key. It gets them now, and an HTTP proxy's and a company certificate's settings too. Other variables of the gateway are still not passed on.
+- **OpenClaw 2026.6.5 is the oldest version aquaman works with,** as the plugin's manifest already says. `aquaman openclaw setup` and `doctor` now say so instead of writing the settings of older versions. The plugin writes no file and sets no environment variable any more.
+- **`aquaman openclaw configure` is gone, and `aquaman openclaw start` sets no variables for OpenClaw.** They pointed clients at `http://aquaman.local/`, which current OpenClaw does not use for models, and which would have broken Discord there. `aquaman openclaw setup` does the routing. `doctor` tells you when such a line is still in your shell.
+- `aquaman openclaw doctor` fails when no provider is routed through the proxy. Until now it suggested setup and passed.
+- **Hermes that does not know its own version** (`vunknown`, which Hermes 1.1 prints when git is missing) is asked what it can do. Until now `aquaman hermes setup` refused it as too old.
 - Google's Gemini API is a builtin service (`gemini`), 28 in all.
 - `aquaman start` and `init --agent --loopback` with 1Password's desktop app write the local address into the config before they ask you to start the daemon in a terminal, so that the daemon you start has it.
 

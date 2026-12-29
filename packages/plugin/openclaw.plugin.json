@@ -26,7 +26,7 @@
         "type": "string",
         "enum": ["keychain", "1password", "vault", "encrypted-file", "keepassxc", "systemd-creds", "bitwarden", "keeper"],
         "default": "keychain",
-        "description": "Credential storage backend"
+        "description": "Credential storage backend, as aquaman openclaw setup recorded it. The proxy reads it from ~/.aquaman/config.yaml."
       },
       "services": {
         "type": "array",
@@ -37,7 +37,7 @@
       "autoGenerateAuthProfiles": {
         "type": "boolean",
         "default": true,
-        "description": "Auto-generate ~/.openclaw/agents/<id>/agent/auth-profiles.json with placeholder API-key profiles for anthropic and openai when the file does not exist. Set to false if you manage your own auth profiles."
+        "description": "No longer used. Accepted so that an existing config stays valid."
       }
     }
   }

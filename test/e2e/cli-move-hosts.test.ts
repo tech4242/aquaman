@@ -87,10 +87,18 @@ describe('aquaman move hermes', () => {
     expect(await run()).toMatchObject({ code: 0, out: expect.stringContaining('holds no key that can be moved') });
   }, 60_000);
 
+  it('a Hermes that does not know its own version is asked what it can do', async () => {
+    installFakeHermes(bin, { says: 'unknown' });
+    const r = await run();
+    expect([r.code, r.out]).toEqual([0, expect.stringContaining('ANTHROPIC_API_KEY is in your vault')]);
+    expect(fs.readFileSync(env, 'utf-8')).not.toContain(KEY);
+  }, 60_000);
+
   const left: Array<[string, () => void, number, RegExp]> = [
     ['the person says no', () => { outcome = 'declined'; installFakeHermes(bin); }, 2, /said no/],
     ['there is no Hermes program', () => {}, 1, /hermes program did not start/],
     ['Hermes is too old to store the settings', () => { installFakeHermes(bin, { version: '0.19.0' }); }, 1, /Update Hermes/],
+    ['Hermes is too old and does not know its version', () => { installFakeHermes(bin, { version: '0.19.0', says: 'unknown' }); }, 1, /Update Hermes/],
   ];
   it.each(left)('nothing is changed anywhere: %s', async (_what, make, code, says) => {
     const before = fs.readFileSync(env, 'utf-8');

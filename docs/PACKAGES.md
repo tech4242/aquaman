@@ -32,7 +32,7 @@ Method and path rules exist only in the first row, because only there does the r
 
 **Does not import** the plugin or the coder package. Code for one agent host belongs in that host's adapter, with the exceptions named here: the transitional OpenClaw helpers below, the Hermes setup command (the Python package cannot run it), and the OpenShell driver above.
 
-**Transitional exception (v0.12.0):** OpenClaw-aware helpers in `src/openclaw/` and the OpenClaw-aware branches in the proxy CLI (the `aquaman openclaw` namespace — `setup`, `doctor`, `status`, `start`, `configure`, `migrate`, `plugin-mode`) are inherited from the v0.11.x architecture. The `aquaman coder` namespace is a **shim** that execs the `aquaman-coder` binary, not an import — so the boundary holds. **Nothing from `plugin` or `coder` is imported into proxy under any circumstances.**
+**Transitional exception (v0.12.0):** OpenClaw-aware helpers in `src/openclaw/` and the OpenClaw-aware branches in the proxy CLI (the `aquaman openclaw` namespace — `setup`, `doctor`, `status`, `start`, `migrate`, `plugin-mode`) are inherited from the v0.11.x architecture. The `aquaman coder` namespace is a **shim** that execs the `aquaman-coder` binary, not an import — so the boundary holds. **Nothing from `plugin` or `coder` is imported into proxy under any circumstances.**
 
 ## packages/plugin — `aquaman-plugin` on npm + ClawHub
 

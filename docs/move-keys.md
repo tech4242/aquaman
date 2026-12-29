@@ -70,7 +70,7 @@ Both take `--profile <name>`. aquaman reads the agent's settings once, after you
 - An address you set yourself is left alone, and so is its key.
 - OpenClaw needs its plugin before the move, and keeps a backup of its settings that still holds the old key. The command names the file; delete it once everything works.
 - Hermes 0.21.4 or later is needed.
-- Moved OpenClaw settings were run on OpenClaw 2026.7.33, 2026.10.35 and 2026.12.10, with a model request and the Telegram calls going through aquaman. The Hermes move was run against a stand-in for the `hermes` program.
+- Moved OpenClaw settings were run on OpenClaw 2026.7.33, 2026.10.35, 2026.11.35, 2026.12.10 and 2026.12.23, with a model request and the Telegram calls going through aquaman. The Hermes move was run on Hermes 1.1.2: Hermes stored the settings, and a request sent with the address and token that Hermes then gives for the provider arrived with the key from the vault. The vendors were stand-ins in all of these runs.
 
 ## Look after them
 

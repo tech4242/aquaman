@@ -54,16 +54,24 @@ const ok = (stdout = ''): Reply => ({ status: 0, stdout });
 const fail = (stderr: string, status = 1): Reply => ({ status, stderr });
 const json = (value: unknown): Reply => ok(JSON.stringify(value));
 
+const ownConfigDir = process.env['AQUAMAN_CONFIG_DIR'];
+let configDir: string;
+
 beforeEach(() => {
   calls = [];
   cp.spawnSync.mockReset();
   cp.execFile.mockReset();
   cp.execFileSync.mockReset();
   delete process.env['BW_SESSION'];
+  // The links in the config.yaml of whoever runs the tests are not part of them.
+  configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aqm-backends-'));
+  process.env['AQUAMAN_CONFIG_DIR'] = configDir;
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  if (ownConfigDir === undefined) delete process.env['AQUAMAN_CONFIG_DIR']; else process.env['AQUAMAN_CONFIG_DIR'] = ownConfigDir;
+  fs.rmSync(configDir, { recursive: true, force: true });
   delete process.env['BW_SESSION'];
 });
 

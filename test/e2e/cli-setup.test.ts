@@ -151,18 +151,6 @@ describe('aquaman setup E2E', () => {
       expect(config.plugins.allow).toEqual(['anthropic', 'openai', 'telegram', 'aquaman-plugin']);
     }, TEST_TIMEOUT);
 
-    it('generates auth-profiles.json with placeholders', async () => {
-      const { exitCode } = await runSetup([], {}, tempEnv);
-      expect(exitCode).toBe(0);
-
-      const profilesPath = path.join(tempEnv.openclawDir, 'agents', 'main', 'agent', 'auth-profiles.json');
-      if (existsSync(profilesPath)) {
-        const profiles = JSON.parse(readFileSync(profilesPath, 'utf-8'));
-        expect(profiles.version).toBe(1);
-        expect(profiles.profiles['anthropic:default']?.key).toBe('aquaman-proxy-managed');
-      }
-    }, TEST_TIMEOUT);
-
     it('prints success message with next steps', async () => {
       const { stdout, exitCode } = await runSetup([], {}, tempEnv);
 
@@ -190,26 +178,6 @@ describe('aquaman setup E2E', () => {
       expect(config.plugins.entries['other-plugin']).toBeDefined();
       expect(config.plugins.entries['aquaman-plugin']).toBeDefined();
     }, TEST_TIMEOUT);
-
-    it('does not overwrite existing auth-profiles.json', async () => {
-      const profilesDir = path.join(tempEnv.openclawDir, 'agents', 'main', 'agent');
-      mkdirSync(profilesDir, { recursive: true });
-      const profilesPath = path.join(profilesDir, 'auth-profiles.json');
-      writeFileSync(profilesPath, JSON.stringify({
-        version: 1,
-        profiles: {
-          'custom:key': { type: 'api_key', provider: 'custom', key: 'my-custom-key' }
-        },
-        order: {}
-      }));
-
-      const { exitCode } = await runSetup([], {}, tempEnv);
-      expect(exitCode).toBe(0);
-
-      const profiles = JSON.parse(readFileSync(profilesPath, 'utf-8'));
-      expect(profiles.profiles['custom:key']).toBeDefined();
-      expect(profiles.profiles['custom:key'].key).toBe('my-custom-key');
-    }, TEST_TIMEOUT);
   });
 
   describe('--no-openclaw flag', () => {
@@ -226,13 +194,6 @@ describe('aquaman setup E2E', () => {
 
       const openclawJsonPath = path.join(tempEnv.openclawDir, 'openclaw.json');
       expect(existsSync(openclawJsonPath)).toBe(false);
-    }, TEST_TIMEOUT);
-
-    it('does not generate auth-profiles.json', async () => {
-      await runSetup(['--no-openclaw'], {}, tempEnv);
-
-      const profilesPath = path.join(tempEnv.openclawDir, 'agents', 'main', 'agent', 'auth-profiles.json');
-      expect(existsSync(profilesPath)).toBe(false);
     }, TEST_TIMEOUT);
   });
 
@@ -267,8 +228,8 @@ describe('aquaman setup E2E', () => {
 
       const config = JSON.parse(readFileSync(openclawJsonPath, 'utf-8'));
       expect(config.channels.telegram.apiRoot).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/telegram$/);
-      // The placeholder is the loopback token, never the real bot token.
-      expect(config.channels.telegram.botToken).toMatch(/^aqm_lb_/);
+      // A reference, never the loopback token or the real bot token.
+      expect(config.channels.telegram.botToken).toEqual({ source: 'exec', provider: 'aquaman', id: 'telegram/bot_token' });
       expect(JSON.stringify(config)).not.toContain('real:bot-token');
 
       // Routed but absent from proxiedServices would 404 at our own proxy.
@@ -397,11 +358,7 @@ describe('aquaman setup E2E', () => {
 });
 
 /**
- * SecretRef wiring branch (v0.14.0+): setup takes the canonical SecretRef
- * path on gateways >= 2026.6.5 and the legacy auth-profiles placeholder
- * below that. AQUAMAN_OPENCLAW_VERSION pins the detected version so both
- * branches are deterministic regardless of what's installed (npx puts
- * node_modules/.bin — with the real openclaw — first on PATH).
+ * SecretRef wiring. AQUAMAN_OPENCLAW_VERSION pins the detected version.
  */
 describe('aquaman setup SecretRef wiring E2E', () => {
   let tempEnv: TempEnv;
@@ -414,12 +371,11 @@ describe('aquaman setup SecretRef wiring E2E', () => {
     tempEnv.cleanup();
   });
 
-  it('wires SecretRef providers and skips the legacy placeholder on >= 2026.6.5', async () => {
+  it('wires SecretRef providers and writes no auth-profiles.json', async () => {
     const { stdout, exitCode } = await runSetup([], { AQUAMAN_OPENCLAW_VERSION: '2026.6.10' }, tempEnv);
 
     expect(exitCode).toBe(0);
     expect(stdout).toContain('SecretRef wiring for anthropic, openai');
-    expect(stdout).toContain('Legacy auth-profiles.json placeholder skipped');
 
     const config = JSON.parse(readFileSync(path.join(tempEnv.openclawDir, 'openclaw.json'), 'utf-8'));
     expect(config.secrets.providers.aquaman).toEqual({
@@ -437,18 +393,11 @@ describe('aquaman setup SecretRef wiring E2E', () => {
     expect(existsSync(profilesPath)).toBe(false);
   }, TEST_TIMEOUT);
 
-  it('keeps the legacy placeholder flow on < 2026.6.5', async () => {
-    const { stdout, exitCode } = await runSetup([], { AQUAMAN_OPENCLAW_VERSION: '2026.5.12' }, tempEnv);
-
-    expect(exitCode).toBe(0);
-    expect(stdout).not.toContain('SecretRef wiring for');
-
-    const config = JSON.parse(readFileSync(path.join(tempEnv.openclawDir, 'openclaw.json'), 'utf-8'));
-    expect(config.secrets).toBeUndefined();
-
-    const profilesPath = path.join(tempEnv.openclawDir, 'agents', 'main', 'agent', 'auth-profiles.json');
-    expect(existsSync(profilesPath)).toBe(true);
-    const profiles = JSON.parse(readFileSync(profilesPath, 'utf-8'));
-    expect(profiles.profiles['anthropic:default'].key).toBe('aquaman-proxy-managed');
+  it('refuses an OpenClaw older than 2026.6.5 and changes nothing in it', async () => {
+    const { stderr, exitCode } = await runSetup([], { AQUAMAN_OPENCLAW_VERSION: '2026.6.4' }, tempEnv);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain('OpenClaw 2026.6.4 is older than aquaman works with. Update it to 2026.6.5 or later, then run: aquaman openclaw setup');
+    expect(existsSync(path.join(tempEnv.openclawDir, 'openclaw.json'))).toBe(false);
+    expect(existsSync(path.join(tempEnv.openclawDir, 'extensions', 'aquaman-plugin'))).toBe(false);
   }, TEST_TIMEOUT);
 });

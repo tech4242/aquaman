@@ -53,8 +53,8 @@ import { RefApprovals } from '../core/credentials/ref-approvals.js';
 import { ServiceApprovals, serviceDestinations, serviceFingerprint } from '../core/credentials/service-approvals.js';
 import { SERVICE_APPROVE_PATH } from '../service-approval.js';
 import { createServiceRegistry, ServiceRegistry } from '../service-registry.js';
-import { createOpenClawIntegration, authProfilesAreSqliteOnly, legacyAuthProfilesBlockProviders, pluginInstallNeedsCapabilityConsent, pluginProvenanceIsReported } from '../openclaw/integration.js';
-import { supportsSecretRefIntegrations, wireSecretRefProviders, secretRefWiringStatus } from '../openclaw/secretref.js';
+import { createOpenClawIntegration, openclawTooOld, openclawVersion as askOpenclawVersion, OPENCLAW_MIN, legacyAuthProfilesBlockProviders, pluginInstallNeedsCapabilityConsent, pluginProvenanceIsReported } from '../openclaw/integration.js';
+import { wireSecretRefProviders, secretRefWiringStatus } from '../openclaw/secretref.js';
 import { decideResolverCommand, checkResolverCommand, resolverCommandDeps } from '../openclaw/resolver-command.js';
 import { openclawPaths, openclawProfileArgs, isOpenClawProfileName, configMergePatch, applyOpenClawPatch, configHasIncludes, type OpenClawWriteResult } from '../openclaw/config-file.js';
 import {
@@ -1075,17 +1075,6 @@ openclaw
       console.log(`  Socket: ${path.join(getConfigDir(), 'proxy.sock')}`);
       console.log(`  Backend: ${config.credentials.backend}`);
       console.log(`  Services: ${config.credentials.proxiedServices.join(', ')}`);
-      console.log('');
-
-      const registry = createServiceRegistry({ configPath: config.services.configPath });
-      const services = registry.getAll().filter(s =>
-        config.credentials.proxiedServices.includes(s.name)
-      );
-      const integration = createOpenClawIntegration(config, services);
-      const envDisplay = await integration.getEnvForDisplay();
-
-      console.log('OpenClaw environment variables:');
-      console.log(envDisplay);
       return;
     }
 
@@ -1164,20 +1153,13 @@ openclaw
     reportVaultState(credentialStore);
 
     if (options.launch !== false && config.openclaw.autoLaunch) {
-      // Get services for OpenClaw integration
-      const services = serviceRegistry.getAll().filter(s =>
-        config.credentials.proxiedServices.includes(s.name)
-      );
-
-      const integration = createOpenClawIntegration(config, services);
+      const integration = createOpenClawIntegration(config);
 
       // Check if OpenClaw is installed
       const info = await integration.detectOpenClaw();
       if (!info.installed) {
         console.log('\nOpenClaw not found. Credential proxy is running.');
-        console.log('To use with OpenClaw, set these environment variables:\n');
-        const envDisplay = await integration.getEnvForDisplay();
-        console.log(envDisplay);
+        console.log('Install OpenClaw, then run: aquaman openclaw setup');
       } else {
         console.log(`\nLaunching OpenClaw ${info.version}...`);
 
@@ -1202,16 +1184,7 @@ openclaw
     } else {
       console.log('\nDaemon mode - credential proxy running.');
       console.log('Press Ctrl+C to stop.\n');
-
-      // Get services for display
-      const services = serviceRegistry.getAll().filter(s =>
-        config.credentials.proxiedServices.includes(s.name)
-      );
-      const integration = createOpenClawIntegration(config, services);
-      const envDisplay = await integration.getEnvForDisplay();
-
-      console.log('To use with OpenClaw, set these environment variables:');
-      console.log(envDisplay);
+      console.log('OpenClaw reaches it through the settings that `aquaman openclaw setup` makes.');
     }
   });
 
@@ -1549,34 +1522,16 @@ openclaw
     console.log(JSON.stringify(connectionInfo));
   });
 
-// openclaw configure — write OpenClaw environment configuration
+// openclaw configure: printed or stored environment variables for OpenClaw,
+// which OpenClaw does not route its requests by. Kept so that whoever still
+// calls it is told what to run.
 openclaw
-  .command('configure')
-  .description('Generate environment configuration for OpenClaw')
-  .option('--method <method>', 'Output method: env, dotenv, shell-rc', 'env')
-  .option('--dry-run', 'Show configuration without writing')
-  .action(async (options) => {
-    const config = loadConfig();
-    config.openclaw.configMethod = options.method;
-
-    const registry = createServiceRegistry({ configPath: config.services.configPath });
-    const services = registry.getAll().filter(s =>
-      config.credentials.proxiedServices.includes(s.name)
-    );
-
-    const integration = createOpenClawIntegration(config, services);
-    const env = await integration.configureOpenClaw();
-
-    if (options.dryRun || options.method === 'env') {
-      console.log('Environment variables for OpenClaw:\n');
-      for (const [key, value] of Object.entries(env)) {
-        console.log(`export ${key}="${value}"`);
-      }
-      console.log('\nCopy and paste these into your shell, or use --method dotenv/shell-rc');
-    } else {
-      const result = await integration.writeConfiguration(env);
-      console.log(`Configuration written to: ${result}`);
-    }
+  .command('configure', { hidden: true })
+  .description('Replaced by: aquaman openclaw setup')
+  .allowUnknownOption()
+  .action(() => {
+    console.error('OpenClaw is routed by its own config, not by environment variables. Run: aquaman openclaw setup');
+    process.exit(1);
   });
 
 // ── aquaman hermes … — Hermes integration via loopback listener ──
@@ -1752,7 +1707,7 @@ hermes
     const info = await detectHermes(config.hermes?.binaryPath || 'hermes');
     console.log('');
     if (info.installed) {
-      console.log(`✓ Hermes detected (v${info.version})`);
+      console.log(`✓ ${info.label} detected`);
     } else {
       console.log('• Install Hermes: https://hermes-agent.nousresearch.com/docs/getting-started/installation');
     }
@@ -1805,7 +1760,7 @@ hermes
     }
 
     const info = await detectHermes(config.hermes?.binaryPath || 'hermes');
-    console.log(`  Hermes CLI:        ${info.installed ? aqua(`v${info.version}`) : 'not found'}`);
+    console.log(`  Hermes CLI:        ${info.installed ? aqua(info.label!) : 'not found'}`);
 
     // Live liveness probe of the loopback listener (no token needed for _health).
     if (lb?.enabled) {
@@ -1946,7 +1901,7 @@ hermes
 
     // 6. Hermes installed
     const info = await detectHermes(config.hermes?.binaryPath || 'hermes');
-    if (info.installed) pass(`Hermes CLI installed (v${info.version})`);
+    if (info.installed) pass(`${info.label} is installed`);
     else console.log('  • Hermes CLI not found on PATH (install: https://hermes-agent.nousresearch.com/docs/getting-started/installation)');
 
     console.log('');
@@ -2880,16 +2835,13 @@ openclaw
 
         if (shouldInstall) {
           // Detect the gateway version once — it gates the install command
-          // (capability consent on 2026.8.1+) and the credential surface:
-          // SecretRef wiring (canonical, >= 2026.6.5) vs the legacy
-          // auth-profiles.json placeholder. AQUAMAN_OPENCLAW_VERSION overrides
-          // detection (tests + operators pinning behavior explicitly).
-          let ocVersion: string | null = process.env.AQUAMAN_OPENCLAW_VERSION || null;
-          if (!ocVersion) {
-            try {
-              const { execFileSync } = await import('node:child_process');
-              ocVersion = execFileSync('openclaw', ['--version'], { stdio: 'pipe', encoding: 'utf-8', timeout: 5000, env: helperEnv(process.env, 'openclaw') }).trim().split('\n').pop()!.trim();
-            } catch { /* CLI not on PATH */ }
+          // (capability consent on 2026.8.1+) and
+          // the wiring itself. An OpenClaw that does not say its version is
+          // taken for a current one.
+          const ocVersion = askOpenclawVersion();
+          if (openclawTooOld(ocVersion)) {
+            console.error(`  \u2717 OpenClaw ${ocVersion} is older than aquaman works with. Update it to ${OPENCLAW_MIN} or later, then run: aquaman openclaw setup`);
+            process.exit(1);
           }
 
           // a. Copy plugin files
@@ -2989,7 +2941,6 @@ openclaw
           // Config-level refs in openclaw.json are runtime-read on every
           // version and survive OpenClaw's plaintext scrubs \u2014 no SQLite
           // import step needed, unlike the legacy placeholder.
-          const secretRefSupported = supportsSecretRefIntegrations(ocVersion);
           // Which configured channels aquaman can actually take over: the host
           // must expose an endpoint override and the vault must already hold
           // the real token. Resolved up front because the wiring is sync, and
@@ -3012,9 +2963,7 @@ openclaw
 
           // Both routes need the loopback listener: model traffic (provider
           // baseUrl) and channel egress (apiRoot). Decide once.
-          let loopbackOrigin: string | undefined;
-          let loopbackToken: string | undefined;
-          if (secretRefSupported || channelsConfigured.length > 0) {
+          const { loopbackOrigin, loopbackToken } = (() => {
             // OpenClaw's model transport builds its own undici dispatcher: it
             // ignores the aquaman.local sentinel (its own DNS fails) and never
             // calls globalThis.fetch, so the plugin's interceptor can't see
@@ -3025,12 +2974,12 @@ openclaw
             const lbToken = config.loopback?.token || generateLoopbackToken();
             config.loopback = { enabled: true, host: lbHost, port: lbPort, token: lbToken };
             saveConfig(config);
-            loopbackOrigin = `http://${lbHost}:${lbPort}`;
-            loopbackToken = lbToken;
-            console.log(`  \u2713 Loopback listener enabled on ${loopbackOrigin} (token-gated, loopback-bound)`);
-          }
+            const origin = `http://${lbHost}:${lbPort}`;
+            console.log(`  \u2713 Loopback listener enabled on ${origin} (token-gated, loopback-bound)`);
+            return { loopbackOrigin: origin, loopbackToken: lbToken };
+          })();
 
-          if (secretRefSupported && loopbackOrigin) {
+          {
             const resolver = decideResolverCommand(ocPaths.stateDir, ocVersion, resolverCommandDeps(findOnPath('node') ?? process.execPath));
             if (resolver.form === 'script') {
               planned.push('Secrets resolver started by its own path (OpenClaw does not accept a node binary that is not yours as a provider command)');
@@ -3065,11 +3014,11 @@ openclaw
           // sees them. Telegram is the one bundled channel with an endpoint
           // override, and the Bot API carries its token in the path, so the
           // placeholder written here is the loopback token itself.
-          if (loopbackOrigin && loopbackToken) {
+          {
             const routing = wireChannelRouting(openclawConfig, {
               loopbackOrigin,
               loopbackToken,
-              tokenRef: secretRefSupported,
+              tokenRef: true,
               hasVaultCredential: (svc) => channelsWithVaultCredential.has(svc)
             });
             if (routing.routedChannels.length > 0) {
@@ -3082,7 +3031,7 @@ openclaw
                 config.credentials.proxiedServices = [...proxied, ...added];
                 saveConfig(config);
               }
-              planned.push(`Channel traffic routed through the proxy for ${routing.routedChannels.join(', ')}${secretRefSupported ? ' (token by reference, not in the file)' : ''}`);
+              planned.push(`Channel traffic routed through the proxy for ${routing.routedChannels.join(', ')} (token by reference, not in the file)`);
             }
             for (const skip of routing.skipped) {
               console.log(`  \u2192 ${skip.channel} left as-is: ${describeChannelSkip(skip.reason, skip.channel)}`);
@@ -3098,37 +3047,11 @@ openclaw
           });
           if (!reportOpenClawWrite(openclawWrite, openclawJsonPath, planned)) process.exitCode = 1;
 
-          // c. Generate auth-profiles.json (only if missing). With SecretRef
-          // wiring active this is a redundant legacy surface \u2014 skip it so
-          // `openclaw secrets audit` has no plaintext placeholder to flag.
-          const profilesPath = path.join(openclawStateDir, 'agents', 'main', 'agent', 'auth-profiles.json');
-          if (secretRefSupported) {
-            console.log('  \u2192 Legacy auth-profiles.json placeholder skipped (SecretRef wiring replaces it)');
-            if (legacyAuthProfilesBlockProviders(ocVersion) && fs.existsSync(profilesPath)) {
-              // Left behind by aquaman-plugin <= 0.14.x. On 2026.8.1+ it locks
-              // anthropic/openai out until OpenClaw archives it.
-              console.log('  \u2717 A legacy auth-profiles.json from an older aquaman-plugin blocks providers on this OpenClaw');
-              console.log('      Run once: openclaw doctor --fix   (archives it; aquaman-plugin 0.15.0+ never recreates it)');
-            }
-          } else if (!fs.existsSync(profilesPath)) {
-            const profiles: Record<string, any> = {};
-            const order: Record<string, string[]> = {};
-
-            for (const svc of configuredServices) {
-              if (svc === 'anthropic' || svc === 'openai') {
-                profiles[`${svc}:default`] = {
-                  type: 'api_key',
-                  provider: svc,
-                  key: 'aquaman-proxy-managed'
-                };
-                order[svc] = [`${svc}:default`];
-              }
-            }
-
-            const profilesDir = path.dirname(profilesPath);
-            fs.mkdirSync(profilesDir, { recursive: true, mode: 0o700 });
-            fs.writeFileSync(profilesPath, JSON.stringify({ version: 1, profiles, order }, null, 2), { mode: 0o600 });
-            console.log('  \u2713 Auth profiles generated at ' + profilesPath);
+          // c. An auth-profiles.json that an old aquaman-plugin wrote locks
+          // anthropic and openai out on 2026.8.1+ until OpenClaw archives it.
+          if (legacyAuthProfilesBlockProviders(ocVersion) && fs.existsSync(path.join(openclawStateDir, 'agents', 'main', 'agent', 'auth-profiles.json'))) {
+            console.log('  \u2717 A legacy auth-profiles.json from an older aquaman-plugin blocks providers on this OpenClaw');
+            console.log('      Run once: openclaw doctor --fix   (archives it)');
           }
         }
       } else {
@@ -3392,21 +3315,14 @@ openclaw
     // detection (tests + operators pinning behavior explicitly).
     let openclawDetected = false;
     let openclawVersion: string | null = process.env.AQUAMAN_OPENCLAW_VERSION || null;
-    let cliFound = false;
-    try {
-      if (!findOnPath('openclaw')) throw new Error('openclaw is not on PATH');
-      cliFound = true;
-    } catch { /* not in PATH */ }
-
-    if (cliFound) {
-      try {
-        const { execFileSync } = await import('node:child_process');
-        const ver = openclawVersion ??
-          execFileSync('openclaw', ['--version'], { stdio: 'pipe', encoding: 'utf-8', timeout: 5000, env: helperEnv(process.env, 'openclaw') }).trim();
-        openclawVersion = ver;
-        console.log(`  \u2713 ${aqua('OpenClaw')} installed (${ver})`);
-      } catch {
-        console.log(`  \u2713 ${aqua('OpenClaw')} installed`);
+    if (findOnPath('openclaw')) {
+      openclawVersion = askOpenclawVersion();
+      if (openclawTooOld(openclawVersion)) {
+        console.log(`  \u2717 ${aqua('OpenClaw')} ${openclawVersion} is older than aquaman works with`);
+        console.log(`    \u2192 Update OpenClaw to ${OPENCLAW_MIN} or later, then run: aquaman openclaw setup`);
+        issues++;
+      } else {
+        console.log(`  \u2713 ${aqua('OpenClaw')} installed${openclawVersion ? ` (${openclawVersion})` : ''}`);
       }
       openclawDetected = true;
     } else if (fs.existsSync(openclawStateDir)) {
@@ -3477,7 +3393,7 @@ openclaw
             // them (aquaman setup <= 0.14.x wrote exactly such a list).
             const svcs: string[] = openclawConfig.plugins?.entries?.['aquaman-plugin']?.config?.services ?? ['anthropic', 'openai'];
             const blocked = ['anthropic', 'openai'].filter(p => svcs.includes(p) && !allowList.includes(p));
-            if (blocked.length > 0 && supportsSecretRefIntegrations(openclawVersion)) {
+            if (blocked.length > 0) {
               console.log(`  \u2717 ${aqua('Plugin')} plugins.allow blocks OpenClaw\u2019s own provider plugin(s): ${blocked.join(', ')} (their models report "Unknown model")`);
               console.log(`    \u2192 Add ${blocked.map(b => `"${b}"`).join(', ')} to plugins.allow in openclaw.json (aquaman setup <= 0.14.x created a list without them)`);
               issues++;
@@ -3499,7 +3415,7 @@ openclaw
       //      proxy as the endpoint. With `$include` it answers with a
       //      placeholder the proxy refuses. (A file that is not strict JSON
       //      gets the same answer and is reported above.)
-      if (supportsSecretRefIntegrations(openclawVersion) && fs.existsSync(openclawJsonPath)) {
+      if (fs.existsSync(openclawJsonPath)) {
         try {
           if (configHasIncludes(JSON.parse(fs.readFileSync(openclawJsonPath, 'utf-8')))) {
             console.log(`  ✗ ${aqua('Key references')} ${openclawJsonPath} uses $include, so where OpenClaw sends a key may be set in another file. aquaman's plugin then answers every key reference with a placeholder, and calls routed through the proxy fail with 401.`);
@@ -3515,7 +3431,7 @@ openclaw
       //      canonical credential surface that replaces the placeholder
       //      auth-profiles dance.
       let secretRefFullyWired = false;
-      if (supportsSecretRefIntegrations(openclawVersion) && fs.existsSync(openclawJsonPath)) {
+      if (fs.existsSync(openclawJsonPath)) {
         try {
           const openclawConfig = JSON.parse(fs.readFileSync(openclawJsonPath, 'utf-8'));
           const pluginServices: string[] =
@@ -3566,12 +3482,10 @@ openclaw
             console.log(`  ✗ ${aqua('SecretRef')} wiring incomplete (providers not wired: ${status.missingProviders.join(', ')})`);
             console.log('    → Run: aquaman openclaw setup   (completes the SecretRef wiring in openclaw.json)');
             issues++;
-          } else {
-            // Legacy placeholder flow still functional — upgrade suggestion,
-            // not a failure. (OpenClaw's configure-flow scrubs treat the
-            // plaintext placeholder as residue; SecretRef wiring is immune.)
-            console.log(`  → ${aqua('SecretRef')} wiring available on this OpenClaw — run: aquaman openclaw setup`);
-            console.log('    (replaces the legacy plaintext placeholder, which OpenClaw now scrubs by default)');
+          } else if (status.missingProviders.length > 0) {
+            console.log(`  ✗ ${aqua('SecretRef')} wiring missing: ${status.missingProviders.join(', ')} not routed through the proxy`);
+            console.log('    → Run: aquaman openclaw setup');
+            issues++;
           }
         } catch {
           // openclaw.json invalid — already reported above
@@ -3616,49 +3530,27 @@ openclaw
         }
       }
 
-      // 9. Auth profiles. With SecretRef wiring active this surface is
-      //    legacy/inert. Otherwise: OpenClaw >= 2026.6.5 reads provider auth
-      //    profiles from each agent's openclaw-agent.sqlite and no longer reads
-      //    auth-profiles.json at runtime (openclaw/openclaw#89102) — the
-      //    placeholder the plugin writes to the JSON file must be imported
-      //    into SQLite once via `openclaw doctor --fix`.
+      // 9. An auth-profiles.json that an old aquaman-plugin wrote: it locks the
+      //    providers out on 2026.8.1+ (#114033) and does nothing before that.
       const agentDir = path.join(openclawStateDir, 'agents', 'main', 'agent');
       const profilesPath = path.join(agentDir, 'auth-profiles.json');
-      const sqlitePath = path.join(agentDir, 'openclaw-agent.sqlite');
       if (legacyAuthProfilesBlockProviders(openclawVersion) && fs.existsSync(profilesPath)) {
-        // OpenClaw 2.0 line: the legacy JSON is not inert any more — it blocks
-        // providers with AUTH_PROFILE_MIGRATION_REQUIRED (#114033). Older
-        // aquaman-plugin versions rewrote it on every load; 0.15.0+ doesn't.
         console.log(`  \u2717 ${aqua('Auth profiles')} legacy auth-profiles.json blocks anthropic/openai on ${openclawVersion} (AUTH_PROFILE_MIGRATION_REQUIRED)`);
         if (!secretRefFullyWired) {
           console.log('    \u2192 First: aquaman openclaw setup   (wires the SecretRef provider that replaces it)');
         }
-        console.log('    \u2192 Then run once: openclaw doctor --fix   (archives the file; aquaman-plugin 0.15.0+ never recreates it)');
+        console.log('    \u2192 Then run once: openclaw doctor --fix   (archives the file)');
         issues++;
-      } else if (secretRefFullyWired) {
-        console.log(`  ✓ ${aqua('Auth profiles')} not needed (SecretRef wiring replaces the placeholder flow)`);
-        if (fs.existsSync(profilesPath)) {
-          console.log('    → Optional: the legacy auth-profiles.json placeholder is inert and may be deleted');
-          console.log('      (`openclaw secrets audit` flags its plaintext placeholder as PLAINTEXT_FOUND)');
-        }
-      } else if (authProfilesAreSqliteOnly(openclawVersion)) {
-        if (fs.existsSync(profilesPath)) {
-          console.log(`  \u2717 ${aqua('Auth profiles')} JSON present but ${openclawVersion} reads from SQLite`);
-          console.log('    \u2192 Import the placeholder once: openclaw doctor --fix  (backs up openclaw.json first)');
-          console.log('      (OpenClaw \u2265 2026.6.5 dropped the runtime auth-profiles.json read path \u2014 openclaw/openclaw#89102)');
-          issues++;
-        } else if (fs.existsSync(sqlitePath)) {
-          console.log(`  \u2713 ${aqua('Auth profiles')} (SQLite store present; OpenClaw \u2265 2026.6.5)`);
-        } else {
-          console.log(`  \u2717 ${aqua('Auth profiles')} missing: no credential wiring for OpenClaw ${openclawVersion}`);
-          console.log('    \u2192 Run: aquaman openclaw setup   (wires the SecretRef provider; the plugin no longer writes auth-profiles.json here)');
-          issues++;
-        }
       } else if (fs.existsSync(profilesPath)) {
-        console.log(`  \u2713 ${aqua('Auth profiles')} exist`);
-      } else {
-        console.log(`  \u2717 ${aqua('Auth profiles')} missing`);
-        console.log('    \u2192 Run: aquaman setup');
+        console.log(`  • ${aqua('Auth profiles')} the auth-profiles.json an older aquaman-plugin wrote does nothing and may be deleted (${profilesPath})`);
+      }
+
+      // 10. Addresses that `aquaman openclaw configure` once wrote to a shell
+      //     start-up file. Nothing answers at them, for any program.
+      const dead = Object.keys(process.env).filter((k) => process.env[k]?.startsWith('http://aquaman.local/')).sort();
+      if (dead.length > 0) {
+        console.log(`  \u2717 ${aqua('Environment')} ${dead.join(', ')} ${dead.length === 1 ? 'points' : 'point'} at aquaman.local, an address that does not exist`);
+        console.log('    \u2192 Remove the lines between "# aquaman environment" and "# end aquaman environment" from ~/.zshrc or ~/.bashrc, and open a new terminal');
         issues++;
       }
     }
@@ -5340,11 +5232,7 @@ openclaw
     }
 
     // Check for OpenClaw
-    const registry = createServiceRegistry({ configPath: config.services.configPath });
-    const registryServices = registry.getAll().filter(s =>
-      config.credentials.proxiedServices.includes(s.name)
-    );
-    const integration = createOpenClawIntegration(config, registryServices);
+    const integration = createOpenClawIntegration(config);
     const info = await integration.detectOpenClaw();
 
     console.log(`\nOpenClaw: ${info.installed ? `installed (${info.version})` : 'not found'}`);

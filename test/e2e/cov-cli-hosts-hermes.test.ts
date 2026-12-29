@@ -107,7 +107,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.code).toBe(0);
       expect(r.stdout).toContain('✓ Loopback listener enabled on http://127.0.0.1:9912');
       expect(r.stdout).toContain(`✓ Stored 6 settings with \`hermes config set\` (${envFile()})`);
-      expect(r.stdout).toContain('✓ Hermes detected (v0.23.1)');
+      expect(r.stdout).toContain('✓ Hermes 0.23.1 detected');
       expect(r.stdout).toContain('aquaman hermes doctor');
       expect(r.stdout).not.toContain('can be read by other users');
 
@@ -271,7 +271,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('Stored nothing in Hermes (--no-write). Settings:');
       expect(r.stdout).toContain(`AQUAMAN_LOOPBACK_TOKEN=${TOKEN}`);
       expect(r.stdout).toContain('  hermes -p work config set ANTHROPIC_BASE_URL http://127.0.0.1:9913/anthropic');
-      expect(r.stdout).toContain('✓ Hermes detected (v0.23.1)');
+      expect(r.stdout).toContain('✓ Hermes 0.23.1 detected');
       expect(sb.readConfig()).toContain(`token: ${TOKEN}`);
       expect(setKeys(sb)).toEqual([]);
       expect(fs.existsSync(envFile())).toBe(false);
@@ -335,7 +335,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
         expect(r.stdout).toContain('Token:             aqm_lb_…cdef');
         expect(r.stdout).toContain(`Hermes .env:       wired  (${envFile()})`);
         expect(r.stdout).toContain(`Managed scope:     ⚠ ${path.join(sb.managedDir, '.env')} pins ANTHROPIC_API_KEY — proxy bypassed for these keys`);
-        expect(r.stdout).toContain('Hermes CLI:        v0.23.1');
+        expect(r.stdout).toContain('Hermes CLI:        Hermes 0.23.1');
         expect(r.stdout).toContain('Listener:          responding');
         expect(r.stdout).not.toContain(TOKEN);
       } finally {
@@ -390,7 +390,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
         expect(r.stdout).toContain('✓ Vault credential anthropic/api_key resolves');
         expect(r.stdout).toContain('✓ Vault credential openai/api_key resolves');
         expect(r.stdout).toContain('✓ All 1 secret-source binding(s) are declared to the broker');
-        expect(r.stdout).toContain('✓ Hermes CLI installed (v0.23.1)');
+        expect(r.stdout).toContain('✓ Hermes 0.23.1 is installed');
         expect(r.stdout).toContain('All checks passed.');
         expect(r.stdout).not.toContain('✗');
         expect(r.code).toBe(0);

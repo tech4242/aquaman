@@ -151,6 +151,21 @@ final class Script: Tool, @unchecked Sendable {
     }
   }
 
+  func testACommandThatNeverEndsIsGivenUp() throws {
+    let tool = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    // What it started keeps the pipe open after it is gone.
+    try "#!/bin/sh\nif [ \"$1\" = stuck ]; then sleep 8 & sleep 8; fi\necho \"{}\"; echo note >&2\n".write(to: tool, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+    defer { try? FileManager.default.removeItem(at: tool) }
+    let command = CommandLineTool(path: tool.path)
+    let reply = try command.runNow(["fine"])
+    XCTAssertEqual([String(decoding: reply.out, as: UTF8.self), reply.err], ["{}\n", "note\n"])
+    let from = Date()
+    XCTAssertThrowsError(try command.runNow(["stuck"], limit: 1)) { XCTAssertTrue("\($0.localizedDescription)".contains("did not finish")) }
+    XCTAssertLessThan(Date().timeIntervalSince(from), 4)
+    XCTAssertGreaterThan(CommandLineTool.limit(["move", "--timeout", Store.waits]), CommandLineTool.limit(["keys"]))
+  }
+
   func testAnOlderCommandIsSaidToBeOlder() async {
     script.answers = [:]
     await store.refresh()
