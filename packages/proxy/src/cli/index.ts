@@ -71,6 +71,10 @@ import { auditVerifyCommand, auditAcceptCommand } from './audit-commands.js';
 import { routableKeys, routeKeyMismatch } from '../route-auth.js';
 import { createNativePrompter, clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
 import { registerUnlockCommands } from './unlock.js';
+import { registerKeyCommands } from './keys.js';
+import { stablePath } from '../stable-path.js';
+import { ProjectTokens } from '../core/credentials/project-tokens.js';
+import { KEYS_PATH } from '../caller.js';
 import { registerPolkitCommands, startTerminalAgent } from './polkit.js';
 import { polkitStatus } from '../polkit.js';
 import { SERVICE_CONSENT_PATH } from '../service-consent.js';
@@ -1118,6 +1122,7 @@ openclaw
     const credentialProxy = createCredentialProxy({
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
+      projectTokens: new ProjectTokens(credentialStore),
       dialogLimits: dialogLimitsFile(path.join(getConfigDir(), 'dialog-limits.json')),
       socketPath,
       store: credentialStore,
@@ -1339,9 +1344,10 @@ program
     const credentialProxy = createCredentialProxy({
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
+      projectTokens: new ProjectTokens(credentialStore),
       dialogLimits: dialogLimitsFile(path.join(getConfigDir(), 'dialog-limits.json')),
       // What a login item would run, for the dialog that approves one: this process's own program.
-      loginItem: { node: process.execPath, cli: __cliFilename, ...(process.env['AQUAMAN_CONFIG_DIR'] ? { configDir: path.resolve(getConfigDir()) } : {}) },
+      loginItem: { node: stablePath(process.execPath), cli: stablePath(__cliFilename), ...(process.env['AQUAMAN_CONFIG_DIR'] ? { configDir: path.resolve(getConfigDir()) } : {}) },
       socketPath,
       store: credentialStore,
       allowedServices: config.credentials.proxiedServices,
@@ -1455,6 +1461,7 @@ openclaw
     const credentialProxy = createCredentialProxy({
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
+      projectTokens: new ProjectTokens(credentialStore),
       dialogLimits: dialogLimitsFile(path.join(getConfigDir(), 'dialog-limits.json')),
       socketPath,
       store: credentialStore,
@@ -2069,7 +2076,7 @@ function proxyPostOnce(
   });
 }
 /** The endpoints that end in a person being asked. */
-const ASKS_A_PERSON = new Set(['/broker/request', SERVICE_APPROVE_PATH, SERVICE_CONSENT_PATH]);
+const ASKS_A_PERSON = new Set(['/broker/request', SERVICE_APPROVE_PATH, SERVICE_CONSENT_PATH, KEYS_PATH]);
 
 /**
  * POST to the proxy on its socket. For a request that ends in a person being
@@ -2140,23 +2147,12 @@ function proxyPid(socketPath: string): Promise<number | null> {
 }
 
 /**
- * `aquaman init --agent <agent>`: everything an agent can do on its own to get
- * a project using aquaman. No prompts, no secrets, safe to run twice.
+ * A config and a running daemon, with the loopback listener when it is wanted:
+ * what every setup starts with. Never prompts, never takes a secret, safe to
+ * repeat; a run that stops with an error leaves the file and the daemon as it
+ * found them. What only a person can do is added to `result.human_steps`.
  */
-async function initForAgent(agent: string, json: boolean, hooks: boolean, loopback: boolean, service: boolean): Promise<void> {
-  const say = (line: string) => { if (!json) console.log(line); };
-  const result: Record<string, any> = { ok: false, agent, version: VERSION, human_steps: [] as string[] };
-  const finish = (code: number): never => {
-    if (json) console.log(JSON.stringify(result, null, 2));
-    process.exit(code);
-  };
-  if (agent !== 'claude-code' && agent !== 'codex') {
-    result.error = `Unsupported agent "${agent}". Supported: claude-code, codex`;
-    result.fix = 'aquaman init --agent claude-code   (or: --agent codex)';
-    if (!json) { console.error(result.error); console.error(`  → ${result.fix}`); }
-    finish(1);
-  }
-
+async function bringUp(result: Record<string, any>, say: (line: string) => void, loopback: boolean, json: boolean, finish: (code: number) => never): Promise<void> {
   // 1. Config
   ensureConfigDir();
   const configPath = getConfigPath();
@@ -2278,7 +2274,7 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
     const logPath = path.join(getConfigDir(), 'daemon.log');
     const { spawn } = await import('node:child_process');
     const log = fs.openSync(logPath, 'a', 0o600);
-    spawn(process.execPath, [fileURLToPath(import.meta.url), 'daemon'], { detached: true, stdio: ['ignore', log, log] }).unref();
+    spawn(stablePath(process.execPath), [stablePath(__cliFilename), 'daemon'], { detached: true, stdio: ['ignore', log, log] }).unref();
     fs.closeSync(log);
     for (let i = 0; i < 40 && !running; i++) {
       await new Promise((r) => setTimeout(r, 250));
@@ -2316,6 +2312,28 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
     result.human_steps.push('unlock the Bitwarden vault for the daemon: run `aquaman unlock` in a terminal and enter the master password there (an agent cannot do this step)');
     say('  • Vault: locked (credentials are not available until a person runs: aquaman unlock)');
   }
+}
+
+/**
+ * `aquaman init --agent <agent>`: everything an agent can do on its own to get
+ * a project using aquaman. No prompts, no secrets, safe to run twice.
+ */
+async function initForAgent(agent: string, json: boolean, hooks: boolean, loopback: boolean, service: boolean): Promise<void> {
+  const say = (line: string) => { if (!json) console.log(line); };
+  const result: Record<string, any> = { ok: false, agent, version: VERSION, human_steps: [] as string[] };
+  const finish = (code: number): never => {
+    if (json) console.log(JSON.stringify(result, null, 2));
+    process.exit(code);
+  };
+  if (agent !== 'claude-code' && agent !== 'codex') {
+    result.error = `Unsupported agent "${agent}". Supported: claude-code, codex`;
+    result.fix = 'aquaman init --agent claude-code   (or: --agent codex)';
+    if (!json) { console.error(result.error); console.error(`  → ${result.fix}`); }
+    finish(1);
+  }
+
+  // 1. and 2. Config and daemon
+  await bringUp(result, say, loopback, json, finish);
 
   // On Linux an approval is the account password, asked by polkit, and that needs a root step once.
   if (process.platform === 'linux') {
@@ -5277,10 +5295,28 @@ if (process.argv[2] === 'coder') {
 
 // `aquaman service`: the login item that keeps the daemon running across reboots.
 const serviceCliHelpers: ServiceCliHelpers = {
-  cliPath: __cliFilename, proxyPost, proxyHealthy, proxyPid, readPidFile, removePidFile, isProcessRunning,
+  cliPath: stablePath(__cliFilename), proxyPost, proxyHealthy, proxyPid, readPidFile, removePidFile, isProcessRunning,
 };
 registerServiceCommands(program, serviceCliHelpers);
 registerUnlockCommands(program, proxyPost);
+registerKeyCommands(program, {
+  version: VERSION, proxyPost, proxyPid, loginItemPresent,
+  readLog: async () => {
+    const logger = createAuditLogger({ logDir: loadConfig().audit.logDir, enabled: true, readOnly: true });
+    await logger.initialize();
+    return logger.tail(1000);
+  },
+  bringUp: async (json) => {
+    const result: Record<string, any> = { ok: false, version: VERSION, human_steps: [] as string[] };
+    const finish = (code: number): never => {
+      if (json) console.log(JSON.stringify(result, null, 2));
+      process.exit(code);
+    };
+    await bringUp(result, (line) => { if (!json) console.log(line); }, true, json, finish);
+    result['ok'] = true;
+    return result;
+  },
+});
 registerPolkitCommands(program);
 
 // Register the `coder` namespace so it shows up in `aquaman --help`.

@@ -13,7 +13,7 @@ import { createCredentialProxy, createBrokerScope, createServiceRegistry, type C
 import { MemoryStore } from 'aquaman-core';
 import { MockUpstream, createMockUpstream } from '../helpers/mock-upstream.js';
 import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js';
-import { CACHE_DROP_PATH, CALLER_KINDS, ENDPOINTS, mayCall, callerLabel, endpointFor, type Caller, type CallerKind, type Endpoint } from '../../packages/proxy/src/caller.js';
+import { CACHE_DROP_PATH, KEYS_PATH, CALLER_KINDS, ENDPOINTS, mayCall, callerLabel, endpointFor, type Caller, type CallerKind, type Endpoint } from '../../packages/proxy/src/caller.js';
 import { OWN_LOOPBACK_REFUSAL } from '../../packages/proxy/src/daemon.js';
 import { SERVICE_CONSENT_PATH } from '../../packages/proxy/src/service-consent.js';
 import { SERVICE_APPROVE_PATH } from '../../packages/proxy/src/service-approval.js';
@@ -34,6 +34,7 @@ const REQUEST: Record<Endpoint, { method: string; path: string; body?: unknown }
   'vault.unlock': { method: 'POST', path: VAULT_UNLOCK_PATH, body: { check: true } },
   'vault.lock': { method: 'POST', path: VAULT_LOCK_PATH, body: {} },
   'cache.drop': { method: 'POST', path: CACHE_DROP_PATH, body: {} },
+  keys: { method: 'POST', path: KEYS_PATH, body: { action: 'list' } },
   forward: { method: 'GET', path: '/stripe/v1/charges' },
 };
 
@@ -107,6 +108,7 @@ describe('each endpoint as each kind of caller', () => {
     'vault.unlock': 'vault_unlock_socket_only',
     'vault.lock': 'vault_lock_socket_only',
     'cache.drop': 'cache_drop_socket_only',
+    keys: 'keys_socket_only',
   };
 
   it.each(rows.filter((r) => !r.allowed && r.kind === 'loopback'))('an agent host is refused at $endpoint with that endpoint\'s own code: no value, no dialog', async ({ kind, endpoint }) => {

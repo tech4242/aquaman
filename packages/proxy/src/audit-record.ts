@@ -10,11 +10,11 @@ import type { CredentialAccess, PrunedSummary } from './core/types.js';
 export function auditOperation(method: string): 'read' | 'rotate' | 'use' {
   if (method === 'BROKER') return 'read';
   // A broker request stores or declares a credential; the rest are a person's decisions too.
-  if (method === 'BROKER_REQUEST' || method === 'SERVICE_CONSENT' || method === 'SERVICE_APPROVAL' || method === 'VAULT_UNLOCK' || method === 'VAULT_LOCK' || method === 'CACHE_DROP') return 'rotate';
+  if (method === 'BROKER_REQUEST' || method === 'SERVICE_CONSENT' || method === 'SERVICE_APPROVAL' || method === 'VAULT_UNLOCK' || method === 'VAULT_LOCK' || method === 'CACHE_DROP' || method === 'PROJECT_KEY') return 'rotate';
   return 'use';
 }
 
-const INTERNAL_METHODS = new Set(['BROKER', 'BROKER_ROUTE', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'SERVICE_APPROVAL', 'VAULT_UNLOCK', 'VAULT_LOCK', 'CACHE_DROP', 'REFUSED', 'CALLER_BUSY']);
+const INTERNAL_METHODS = new Set(['BROKER', 'BROKER_ROUTE', 'BROKER_REQUEST', 'SERVICE_CONSENT', 'SERVICE_APPROVAL', 'VAULT_UNLOCK', 'VAULT_LOCK', 'CACHE_DROP', 'PROJECT_KEY', 'REFUSED', 'CALLER_BUSY']);
 const AUDIT_PATH_MAX = 512;
 /** An error text can repeat the path and what an upstream answered; neither may set the size of an entry. */
 const AUDIT_ERROR_MAX = 1024;
@@ -48,7 +48,7 @@ export function recordInAuditLog(
     ...(info.phase ? { phase: info.phase, request: info.id } : {}),
     // Flushed first: an entry something is about to be done on the strength of.
     // A refusal hands nothing out, so nothing waits on its entry.
-  }, { durable: info.phase === 'intent' || (info.method === 'BROKER' && !info.error) });
+  }, { durable: info.phase === 'intent' || ((info.method === 'BROKER' || info.method === 'PROJECT_KEY') && !info.error) });
 }
 
 /**

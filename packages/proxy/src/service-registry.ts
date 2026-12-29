@@ -96,6 +96,16 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
+    name: 'gemini',
+    upstream: 'https://generativelanguage.googleapis.com',
+    authHeader: 'x-goog-api-key',
+    credentialKey: 'api_key',
+    description: 'Google Gemini API',
+    authMode: 'header',
+    hostPatterns: ['generativelanguage.googleapis.com'],
+    minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
+  },
+  {
     name: 'github',
     upstream: 'https://api.github.com',
     authHeader: 'Authorization',

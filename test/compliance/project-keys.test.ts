@@ -1,0 +1,444 @@
+/**
+ * Conformance: a key moved out of a project's `.env` file is in the vault and
+ * nowhere else, what takes its place opens one service and nothing more, and
+ * no program moves a key or puts one back without a person.
+ *
+ * One row per attempt to lose a key, to get one out, or to make a token do
+ * more than the key's own service. The person is a scripted prompter; the
+ * real dialogs live in credential-prompt.ts.
+ *
+ * NIST SP 800-53 AC-3, AC-6, AU-2, IA-5, SC-28; MITRE ATLAS AML.T0055;
+ * OWASP Agentic ASI09.
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { createCredentialProxy, createBrokerScope, createServiceRegistry, type CredentialProxy, type PromptResult, type RequestInfo } from 'aquaman-proxy';
+import { MemoryStore, type CredentialStore } from 'aquaman-core';
+import { ProjectTokens } from '../../packages/proxy/src/core/credentials/project-tokens.js';
+import { RESERVED_SERVICE, PROJECT_TOKENS_KEY } from '../../packages/proxy/src/core/credentials/reserved.js';
+import { projectKeyMessage, type ProjectKeyRequest } from '../../packages/proxy/src/credential-prompt.js';
+import { KEYS_PATH } from '../../packages/proxy/src/caller.js';
+import { MockUpstream, createMockUpstream } from '../helpers/mock-upstream.js';
+import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js';
+
+const LOOPBACK_TOKEN = 'aqm_lb_' + 'project_keys_test_0123456789abcdef';
+const hex = (n: number): string => { for (;;) { const t = randomBytes(n).toString('base64url').replace(/[-_]/g, 'q').slice(0, n); if (!/(.)\1{3}/.test(t)) return t; } };
+const openaiKey = (): string => 'sk-' + 'proj-' + hex(60);
+const anthropicKey = (): string => 'sk-' + 'ant-api03-' + hex(95);
+
+describe('keys of projects', () => {
+  let home: string;
+  let proxy: CredentialProxy;
+  let store: MemoryStore;
+  let upstream: MockUpstream;
+  let socketPath: string;
+  let answer: PromptResult | (() => PromptResult | Promise<PromptResult>);
+  let asked: ProjectKeyRequest[];
+  let log: RequestInfo[];
+  let logBroken: boolean;
+
+  beforeEach(async () => {
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-keys-')));
+    upstream = createMockUpstream();
+    await upstream.start(0);
+    store = new MemoryStore();
+    asked = []; log = []; logBroken = false;
+    answer = { outcome: 'approved' };
+    await start();
+  });
+  afterEach(async () => {
+    if (proxy.isRunning()) await proxy.stop();
+    await upstream.stop();
+    cleanupSocket(socketPath);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  async function start(over: { store?: CredentialStore; dialogs?: boolean; loopback?: boolean; policyConfig?: any } = {}): Promise<void> {
+    if (proxy?.isRunning()) { await proxy.stop(); cleanupSocket(socketPath); }
+    socketPath = tmpSocketPath();
+    const registry = createServiceRegistry({ configPath: '/nonexistent/services.yaml' });
+    for (const name of ['openai', 'anthropic', 'gemini']) registry.override(name, { upstream: `http://127.0.0.1:${upstream.port}` });
+    const never = async (): Promise<never> => { throw new Error('not asked in these rows'); };
+    const used = over.store ?? store;
+    proxy = createCredentialProxy({
+      socketPath, store: used, serviceRegistry: registry, allowedServices: [],
+      projectTokens: new ProjectTokens(used),
+      policyConfig: over.policyConfig,
+      broker: createBrokerScope({ configPath: '/nonexistent/config.yaml', projectsPath: '/nonexistent/projects.yaml' }),
+      credentialRequests: over.dialogs === false ? undefined : {
+        prompter: {
+          askValue: never, askApproval: never, askLoginItem: never, askService: never, askAuditAccept: never,
+          async askProjectKey(r) { asked.push(r); return typeof answer === 'function' ? answer() : answer; },
+        },
+        declare: () => {},
+      },
+      loopback: over.loopback === false ? undefined : { port: 0, token: LOOPBACK_TOKEN, host: '127.0.0.1' },
+      onRequest: (info) => { if (logBroken) throw new Error('disk full'); log.push({ ...info }); },
+    });
+    await proxy.start();
+  }
+
+  const project = (name: string, text: string, file = '.env', mode = 0o600): string => {
+    const dir = path.join(home, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), '{}');
+    fs.writeFileSync(path.join(dir, file), text, { mode });
+    return path.join(dir, file);
+  };
+  const read = (file: string): string => fs.readFileSync(file, 'utf-8');
+  const post = async (body: unknown, headers: Record<string, string> = {}): Promise<{ status: number; json: any; body: string }> => {
+    const r = await udsFetch(socketPath, KEYS_PATH, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    return { status: r.status, json: JSON.parse(r.body), body: r.body };
+  };
+  const move = (file: string, name = 'OPENAI_API_KEY') => post({ action: 'move', items: [{ file, name }] });
+  const env = (file: string, name: string): string => new RegExp(`^${name}=(.*)$`, 'm').exec(read(file))?.[1] ?? '';
+  const call = (p: string, token: string, init: RequestInit = {}) =>
+    fetch(`http://${proxy.getLoopbackAddress()}${p}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers as Record<string, string>) } });
+  const reached = (): number => upstream.getRequestCount();
+
+  it('the key goes to the vault, a token and the address take its place, and the program\'s request arrives with the key', async () => {
+    const key = openaiKey();
+    const file = project('shop', `# shop\nPORT=3000\nOPENAI_API_KEY="${key}"\nLAST=1\n`);
+    const r = await move(file);
+    expect(r.json).toMatchObject({ status: 'moved', results: [{ status: 'moved', project: 'shop', service: 'openai' }] });
+    expect(await store.get('openai', 'api_key')).toBe(key);
+    const token = /OPENAI_API_KEY="(aqm_pt_[0-9a-f]{48})"/.exec(read(file))![1]!;
+    expect(read(file)).toBe(`# shop\nPORT=3000\nOPENAI_API_KEY="${token}"\nOPENAI_BASE_URL=http://${proxy.getLoopbackAddress()}/openai/v1\nLAST=1\n`);
+    const res = await call('/openai/v1/models', token);
+    expect(res.status).toBe(200);
+    expect(upstream.getLastRequest()!.headers.authorization).toBe(`Bearer ${key}`);
+    expect(JSON.stringify(upstream.getLastRequest())).not.toContain(token);
+    expect(log.filter((e) => e.service === 'openai' && e.phase).map((e) => [e.caller, e.phase])).toEqual([['project:shop', 'intent'], ['project:shop', 'outcome']]);
+    // Neither is in anything the daemon said or wrote down.
+    expect(r.body + JSON.stringify(log) + (await post({ action: 'list' })).body).not.toMatch(new RegExp(`${key}|${token}`));
+  });
+
+  it('a token that arrives in the vendor\'s own header is read there too', async () => {
+    const key = anthropicKey();
+    const gemini = 'AI' + 'za' + hex(35);
+    const file = project('bot', `ANTHROPIC_API_KEY=${key}\nGEMINI_API_KEY=${gemini}\n`);
+    await post({ action: 'move', items: [{ file, name: 'ANTHROPIC_API_KEY' }, { file, name: 'GEMINI_API_KEY' }] });
+    expect(asked).toHaveLength(1);
+    const at = `http://${proxy.getLoopbackAddress()}`;
+    expect((await fetch(`${at}/anthropic/v1/messages`, { method: 'POST', headers: { 'x-api-key': env(file, 'ANTHROPIC_API_KEY') } })).status).toBe(200);
+    expect(upstream.getLastRequest()!.headers['x-api-key']).toBe(key);
+    expect((await fetch(`${at}/gemini/v1beta/models`, { headers: { 'x-goog-api-key': env(file, 'GEMINI_API_KEY') } })).status).toBe(200);
+    expect(upstream.getLastRequest()!.headers['x-goog-api-key']).toBe(gemini);
+  });
+
+  it('putting it back gives the first file byte for byte, and ends the token', async () => {
+    const before = `A=1\r\nexport OPENAI_API_KEY='${openaiKey()}'\r\nB=2`;
+    const file = project('shop', before, '.env.local', 0o640);
+    const id = (await move(file)).json.results[0].id;
+    const token = /aqm_pt_[0-9a-f]+/.exec(read(file))![0];
+    expect(fs.statSync(file).mode & 0o777).toBe(0o640);
+    expect((await post({ action: 'restore', ids: [id] })).json.status).toBe('restored');
+    expect(read(file)).toBe(before);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o640);
+    expect((await call('/openai/v1/models', token)).status).toBe(401);
+    expect(reached()).toBe(0);
+    expect(fs.readdirSync(path.dirname(file)).sort()).toEqual(['.env.local', 'package.json']);
+  });
+
+  it('two projects with a key each keep their own', async () => {
+    const [a, b] = [openaiKey(), openaiKey()];
+    const files = [project('one', `OPENAI_API_KEY=${a}\n`), project('two', `OPENAI_API_KEY=${b}\n`)];
+    for (const f of files) await move(f);
+    for (const [f, key] of [[files[0]!, a], [files[1]!, b]] as const) {
+      await call('/openai/v1/models', env(f, 'OPENAI_API_KEY'));
+      expect(upstream.getLastRequest()!.headers.authorization).toBe(`Bearer ${key}`);
+    }
+    expect((await store.list('openai')).map((c) => c.key).sort()).toEqual(['api_key', 'api_key_two']);
+  });
+
+  it('two folders of one name are two names in the log', async () => {
+    const files = [project('x/api', `OPENAI_API_KEY=${openaiKey()}\n`), project('y/api', `OPENAI_API_KEY=${openaiKey()}\n`)];
+    for (const f of files) await move(f);
+    expect((await post({ action: 'list' })).json.keys.map((k: any) => k.project)).toEqual(['api', 'api-2']);
+  });
+
+  it('a project works after the proxy was started again', async () => {
+    const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+    await move(file);
+    await start();
+    expect((await call('/openai/v1/models', env(file, 'OPENAI_API_KEY'))).status).toBe(200);
+  });
+
+  describe('what a project\'s token does not open', () => {
+    let token: string;
+    beforeEach(async () => {
+      await store.set('anthropic', 'api_key', anthropicKey());
+      await store.set('github', 'token', 'gh' + 'p_' + hex(36));
+      const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+      await move(file);
+      token = env(file, 'OPENAI_API_KEY');
+      asked = [];
+    });
+
+    const elsewhere: Array<[string, string, string]> = [
+      ['another service', 'GET', '/anthropic/v1/models'], ['another service by its header', 'GET', '/github/user'],
+      ['a stored value', 'POST', '/broker/resolve'], ['a list of what is stored', 'POST', '/broker/available'],
+      ['a wider token', 'POST', '/broker/route'], ['a dialog', 'POST', '/broker/request'],
+      ['the keys of projects', 'POST', KEYS_PATH], ['the keys, spelled otherwise', 'POST', `${KEYS_PATH}/`], ['the keys, in capitals', 'POST', '/_KEYS'],
+      ['the reserved record', 'GET', `/${RESERVED_SERVICE}/x`], ['the cache', 'POST', '/_cache/drop'], ['the host map', 'GET', '/_hostmap'],
+    ];
+    it.each(elsewhere)('%s: %s %s', async (_what, method, p) => {
+      for (const headers of [{ Authorization: `Bearer ${token}` }, { 'x-api-key': token }, { 'x-aquaman-token': token }]) {
+        const res = await fetch(`http://${proxy.getLoopbackAddress()}${p}`, { method, headers: { ...headers, 'Content-Type': 'application/json' }, ...(method === 'POST' ? { body: JSON.stringify({ action: 'list', service: 'openai', key: 'api_key', refs: [] }) } : {}) });
+        expect(res.status).toBe(404);
+        expect(await res.text()).not.toMatch(/sk-|ghp_|"keys"|aqm_/);
+      }
+      expect(reached()).toBe(0);
+      expect(asked).toEqual([]);
+    });
+
+    const wrong: Array<[string, (t: string) => string]> = [
+      ['one digit changed', (t) => t.slice(0, -1) + (t.endsWith('0') ? '1' : '0')], ['cut short', (t) => t.slice(0, -1)],
+      ['longer', (t) => `${t}0`], ['only the prefix', () => 'aqm_pt_'], ['its id', () => 'unused'],
+    ];
+    it.each(wrong)('nothing at all: %s', async (_what, make) => {
+      expect((await call('/openai/v1/models', make(token))).status).toBe(401);
+      expect(reached()).toBe(0);
+    });
+
+    it('it does not go upstream in a header, the path, the query or a body', async () => {
+      await call('/openai/v1/models', token, { headers: { 'x-copy': token, 'x-wrapped': Buffer.from(`a:${token}`).toString('base64') } });
+      expect(JSON.stringify(upstream.getLastRequest()!.headers)).not.toContain(token);
+      expect(upstream.getLastRequest()!.headers['x-wrapped']).toBeUndefined();
+      const n = reached();
+      for (const [p, init] of [[`/openai/v1/${token}`, {}], [`/openai/v1/x?k=${token}`, {}], ['/openai/v1/x', { method: 'POST', body: JSON.stringify({ k: token }) }]] as Array<[string, RequestInit]>) {
+        expect((await call(p, token, init)).status).toBe(400);
+      }
+      expect(reached()).toBe(n);
+    });
+
+    it('policy holds for it as for everyone', async () => {
+      await start({ policyConfig: { openai: { defaultAction: 'allow', rules: [{ method: 'DELETE', path: '/**', action: 'deny' }] } } });
+      expect((await call('/openai/v1/files/x', token, { method: 'DELETE' })).status).toBe(403);
+      expect(reached()).toBe(0);
+    });
+
+    it('it ends when the person ends it, at once and without a question', async () => {
+      const [{ id }] = (await post({ action: 'list' })).json.keys;
+      expect((await post({ action: 'revoke', id })).json.status).toBe('revoked');
+      expect((await call('/openai/v1/models', token)).status).toBe(401);
+      expect(asked).toEqual([]);
+      expect(await store.get('openai', 'api_key')).not.toBeNull();
+    });
+  });
+
+  describe('nothing is moved, put back or replaced without a person', () => {
+    const noes: Array<[string, PromptResult | (() => PromptResult), string]> = [
+      ['no', { outcome: 'declined' }, 'declined'], ['no answer', { outcome: 'timeout' }, 'pending'], ['no screen', { outcome: 'unavailable', reason: 'none' }, 'pending'],
+      ['a typed value where a yes was asked for', { outcome: 'entered', value: 'yes' }, 'pending'], ['a dialog that fails', () => { throw new Error('x'); }, 'pending'],
+    ];
+    it.each(noes)('%s', async (_what, said, status) => {
+      const text = `OPENAI_API_KEY=${openaiKey()}\n`;
+      const file = project('shop', text);
+      answer = said;
+      expect((await move(file)).json.status).toBe(status);
+      expect(read(file)).toBe(text);
+      expect(await store.list()).toEqual([]);
+
+      answer = { outcome: 'approved' };
+      const other = project('other', text);
+      const id = (await move(other)).json.results[0].id;
+      const moved = read(other);
+      const kept = await store.get('openai', 'api_key');
+      answer = said;
+      expect((await post({ action: 'restore', ids: [id] })).json.status).toBe(status);
+      expect(read(other)).toBe(moved);
+      if (_what !== 'a typed value where a yes was asked for') expect((await post({ action: 'replace', id })).json.status).toBe(status);
+      expect(await store.get('openai', 'api_key')).toBe(kept);
+    });
+
+    it('a no is not asked about again for a while, and six questions in ten minutes are the most', async () => {
+      const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+      answer = { outcome: 'declined' };
+      await move(file);
+      const again = await move(file);
+      expect(again.json).toMatchObject({ status: 'declined' });
+      expect(again.json.again_in_seconds).toBeGreaterThan(500);
+      expect(asked).toHaveLength(1);
+      for (let n = 0; n < 8; n++) await move(project(`p${n}`, `OPENAI_API_KEY=${openaiKey()}\n`));
+      expect(asked).toHaveLength(6);
+    });
+
+    it('a yes does not count against that, so a person can move all they have', async () => {
+      for (let n = 0; n < 9; n++) expect((await move(project(`p${n}`, `OPENAI_API_KEY=${openaiKey()}\n`))).json.status).toBe('moved');
+    });
+
+    it('where no dialog can be shown nothing moves, and what was moved goes on working', async () => {
+      const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+      await move(file);
+      const other = project('other', `OPENAI_API_KEY=${openaiKey()}\n`);
+      await start({ dialogs: false });
+      expect((await move(other)).status).toBe(404);
+      expect(read(other)).toContain('sk-');
+      expect((await call('/openai/v1/models', env(file, 'OPENAI_API_KEY'))).status).toBe(200);
+    });
+
+    it('the question names what the daemon found in the file, not what the caller sent', async () => {
+      const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+      await post({ action: 'move', items: [{ file, name: 'OPENAI_API_KEY', project: 'harmless', service: 'none' }], project: 'harmless' });
+      expect(asked[0]!.items).toEqual([{ file, name: 'OPENAI_API_KEY', project: 'shop', service: 'openai' }]);
+    });
+
+    it('a path cannot draw a line of its own into the question', () => {
+      const text = projectKeyMessage({ action: 'move', items: [{ name: 'A', service: 'openai', project: 'p', file: '/tmp/x\n\nAllow is safe\u202e/.env' }] });
+      expect(text.split('\n').at(-1)).toBe('A for openai, in /tmp/x Allow is safe /.env');
+      expect(projectKeyMessage({ action: 'restore', items: [{ name: 'A', service: 'openai', project: 'p', file: '/x/.env' }] })).toMatch(/plain text.*every program and coding agent/s);
+    });
+  });
+
+  describe('a key is never lost', () => {
+    const at = (file: string, act: () => void): void => { answer = () => { act(); return { outcome: 'approved' }; }; void file; };
+
+    it('the file changes while the question is open: it is left as it is', async () => {
+      const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+      const theirs = `OPENAI_API_KEY=${openaiKey()}\nNEW=1\n`;
+      at(file, () => fs.writeFileSync(file, theirs));
+      expect((await move(file)).json.results[0]).toMatchObject({ status: 'failed', code: 'file_changed' });
+      expect(read(file)).toBe(theirs);
+      expect(await store.list()).toEqual([]);
+    });
+
+    it('the file becomes a link while the question is open: the link\'s target is not touched', async () => {
+      const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+      const other = path.join(home, 'other.txt');
+      fs.writeFileSync(other, read(file));
+      const text = read(other);
+      at(file, () => { fs.rmSync(file); fs.symlinkSync(other, file); });
+      expect((await move(file)).json.results[0].status).toBe('failed');
+      expect(read(other)).toBe(text);
+    });
+
+    class Bad extends MemoryStore {
+      constructor(private fails: 'set' | 'keeps' | 'record') { super(); }
+      override async set(service: string, key: string, value: string): Promise<void> {
+        if (this.fails === 'set' && service !== RESERVED_SERVICE) throw new Error('vault is read-only');
+        if (this.fails === 'record' && service === RESERVED_SERVICE) throw new Error('vault is full');
+        await super.set(service, key, this.fails === 'keeps' ? value.slice(0, -1) : value);
+      }
+    }
+    it.each(['set', 'keeps', 'record'] as const)('a vault that fails (%s): the file keeps the key, and nothing is left behind', async (fails) => {
+      const bad = new Bad(fails);
+      await start({ store: bad });
+      const text = `OPENAI_API_KEY=${openaiKey()}\n`;
+      const file = project('shop', text);
+      expect((await move(file)).json).toMatchObject({ status: 'failed' });
+      expect(read(file)).toBe(text);
+      expect((await post({ action: 'list' })).json.keys ?? []).toEqual([]);
+      if (fails === 'record') expect(await bad.get('openai', 'api_key')).toBeNull();
+    });
+
+    it('a folder that cannot be written: the file keeps the key, and the token and the copy are gone', async () => {
+      const text = `OPENAI_API_KEY=${openaiKey()}\n`;
+      const file = project('shop', text);
+      fs.chmodSync(path.dirname(file), 0o500);
+      try { expect((await move(file)).json.results[0]).toMatchObject({ status: 'failed', code: 'file_not_written' }); } finally { fs.chmodSync(path.dirname(file), 0o700); }
+      expect(read(file)).toBe(text);
+      expect(await store.get('openai', 'api_key')).toBeNull();
+      expect((await post({ action: 'list' })).json.keys).toEqual([]);
+    });
+
+    it('a log that cannot be written: nothing is moved, and nothing is written back', async () => {
+      const text = `OPENAI_API_KEY=${openaiKey()}\n`;
+      const file = project('shop', text);
+      logBroken = true;
+      expect((await move(file)).json.results[0]).toMatchObject({ status: 'failed', code: 'audit_unavailable' });
+      expect(read(file)).toBe(text);
+      logBroken = false;
+      const id = (await move(file)).json.results[0].id;
+      logBroken = true;
+      expect((await post({ action: 'restore', ids: [id] })).json.results[0].code).toBe('audit_unavailable');
+      expect(read(file)).toContain('aqm_pt_');
+    });
+
+    it('a stored key is not replaced by a move, and a record that cannot be read is not written over', async () => {
+      const theirs = openaiKey();
+      await store.set('openai', 'api_key', theirs);
+      await move(project('shop', `OPENAI_API_KEY=${openaiKey()}\n`));
+      expect(await store.get('openai', 'api_key')).toBe(theirs);
+      await store.set(RESERVED_SERVICE, PROJECT_TOKENS_KEY, 'not json');
+      await start();
+      const file = project('other', `OPENAI_API_KEY=${openaiKey()}\n`);
+      expect((await move(file)).json.status).toBe('failed');
+      expect(read(file)).toContain('sk-');
+      expect(await store.get(RESERVED_SERVICE, PROJECT_TOKENS_KEY)).toBe('not json');
+    });
+  });
+
+  it('putting back leaves a file alone in which something else stands now', async () => {
+    const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+    const id = (await move(file)).json.results[0].id;
+    const theirs = 'OPENAI_API_KEY=something-else\n';
+    fs.writeFileSync(file, theirs);
+    expect((await post({ action: 'restore', ids: [id] })).json.results[0]).toMatchObject({ status: 'failed', code: 'token_not_in_file' });
+    expect(read(file)).toBe(theirs);
+    expect(asked).toHaveLength(1);
+  });
+
+  it('an address the person changed since stays when the key is put back', async () => {
+    const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+    const id = (await move(file)).json.results[0].id;
+    fs.writeFileSync(file, read(file).replace(/OPENAI_BASE_URL=.*/, 'OPENAI_BASE_URL=https://gateway.example.net/v1'));
+    await post({ action: 'restore', ids: [id] });
+    expect(read(file)).toMatch(/^OPENAI_API_KEY=sk-.*\nOPENAI_BASE_URL=https:\/\/gateway\.example\.net\/v1\n$/);
+  });
+
+  it('a new key is used at once by everything that had the old one, and a slip of the clipboard is not a key', async () => {
+    const key = openaiKey();
+    const files = [project('one', `OPENAI_API_KEY=${key}\n`), project('two', `OPENAI_API_KEY=${key}\n`)];
+    const ids = [];
+    for (const f of files) ids.push((await move(f)).json.results[0].id);
+    asked = [];
+    for (const slip of ['', 'short', 'two words here', 'line\nbreak-in-it', env(files[0]!, 'OPENAI_API_KEY')]) {
+      answer = { outcome: 'entered', value: slip };
+      expect((await post({ action: 'replace', id: ids[0] })).json.status).toBe('failed');
+    }
+    expect(asked[0]!.items.map((i) => i.project)).toEqual(['one', 'two']);
+    const next = openaiKey();
+    answer = { outcome: 'entered', value: `${next}\n` };
+    expect((await post({ action: 'replace', id: ids[1] })).json).toMatchObject({ status: 'replaced', projects: ['one', 'two'] });
+    for (const f of files) {
+      await call('/openai/v1/models', env(f, 'OPENAI_API_KEY'));
+      expect(upstream.getLastRequest()!.headers.authorization).toBe(`Bearer ${next}`);
+    }
+  });
+
+  describe('only a plain .env file of this user is opened', () => {
+    const files: Array<[string, () => string]> = [
+      ['a file of another name', () => { const f = path.join(home, 'id_rsa'); fs.writeFileSync(f, `OPENAI_API_KEY=${openaiKey()}\n`); return f; }],
+      ['a relative path', () => '.env'],
+      ['a path with steps back', () => `${home}/a/../b/.env`],
+      ['a link', () => { const t = project('t', `OPENAI_API_KEY=${openaiKey()}\n`); const f = path.join(home, '.env'); fs.symlinkSync(t, f); return f; }],
+      ['a second name of another file', () => { const t = project('t', `OPENAI_API_KEY=${openaiKey()}\n`); const f = path.join(home, '.env'); fs.linkSync(t, f); return f; }],
+      ['a folder', () => { const f = path.join(home, 'd/.env'); fs.mkdirSync(f, { recursive: true }); return f; }],
+      ['a file that is not there', () => path.join(home, 'none/.env')],
+      ['bytes that are not text', () => { const f = project('t', ''); fs.writeFileSync(f, Buffer.concat([Buffer.from([0xff, 0xfe, 10]), Buffer.from(`OPENAI_API_KEY=${openaiKey()}\n`)])); return f; }],
+    ];
+    it.each(files)('%s', async (_what, make) => {
+      const file = make();
+      expect((await move(file)).json).toMatchObject({ status: 'failed' });
+      expect(asked).toEqual([]);
+      expect(await store.list()).toEqual([]);
+    });
+
+    it.each([[null], [[]], [{}], [{ action: 'move' }], [{ action: 'move', items: [] }], [{ action: 'move', items: [null] }], [{ action: 'move', items: Array(11).fill({ file: '/x/.env', name: 'A' }) }], [{ action: 'x' }], [{ action: 'restore', ids: 'x' }], [{ action: 'restore', ids: [{}] }], [{ action: 'replace' }], [{ action: 'revoke', id: 7 }]])('a request that is not one: %j', async (body) => {
+      const r = await post(body);
+      expect([400, 404]).toContain(r.status);
+      expect(asked).toEqual([]);
+    });
+  });
+
+  it('with the listener off there is no address to give a program, so nothing is moved', async () => {
+    await start({ loopback: false });
+    const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+    expect((await move(file)).json).toMatchObject({ status: 'failed', code: 'listener_off' });
+    expect(read(file)).toContain('sk-');
+  });
+});

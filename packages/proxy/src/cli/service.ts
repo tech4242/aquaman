@@ -11,6 +11,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { getConfigDir, loadConfig, loadStoredConfig } from '../core/index.js';
 import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
+import { stablePath } from '../stable-path.js';
 import { SERVICE_CONSENT_PATH } from '../service-consent.js';
 import {
   askAtTerminal, installService, uninstallService, serviceStatus, runTool, unitFilePath, loginItemStep,
@@ -75,7 +76,7 @@ export function buildDeps(helpers: ServiceCliHelpers, consent: 'terminal-or-dial
     configDir,
     // The unit gets the directory as an absolute path, whatever the caller's working directory is.
     env: { ...process.env, ...(process.env['AQUAMAN_CONFIG_DIR'] ? { AQUAMAN_CONFIG_DIR: configDir } : {}) },
-    nodePath: process.execPath,
+    nodePath: stablePath(process.execPath),
     cliPath: helpers.cliPath,
     backends: [loadStoredConfig().credentials.backend, loadConfig().credentials.backend],
     run: runTool,

@@ -83,6 +83,21 @@ export const POLKIT_ACTIONS = {
     message: 'aquaman: start at every login and keep running in the background, as the command $(run) with the config directory $(config). To remove it later: aquaman service uninstall. Cancel if you did not expect this.',
     details: ['run', 'config'],
   },
+  'key-move': {
+    description: 'Move a key from a project file into the vault',
+    message: 'aquaman: move the key $(name) out of $(file) into your vault. A local token takes its place and aquaman adds the key to requests to $(service). Cancel if you did not expect this.',
+    details: ['name', 'file', 'service'],
+  },
+  'key-restore': {
+    description: 'Write a key from the vault back into a project file',
+    message: 'aquaman: write the key $(name) back into $(file) as plain text, where every program running as you can read it. Cancel if you did not expect this.',
+    details: ['name', 'file'],
+  },
+  'key-replace': {
+    description: 'Replace a stored key with a new one',
+    message: 'aquaman: replace the stored key for $(service), used by $(project), with the one just typed. Cancel if you did not expect this.',
+    details: ['service', 'project'],
+  },
   'audit-accept': {
     description: 'Accept the audit log as it is',
     message: 'aquaman: accept the audit log as it is now, $(log) entries. Entries that are missing are then no longer reported by aquaman audit verify. Cancel if you did not expect this.',

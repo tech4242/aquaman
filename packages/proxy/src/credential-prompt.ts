@@ -80,6 +80,46 @@ export interface CredentialPrompter {
    * fixed are two sequence numbers aquaman read itself.
    */
   askAuditAccept(request: AuditAcceptRequest): Promise<PromptResult>;
+  /**
+   * Ask the human about a key of one of their projects: to move it from the
+   * project's file into the vault, to write it back there, or to type the
+   * one that replaces it. Only `replace` has anything typed.
+   */
+  askProjectKey(request: ProjectKeyRequest): Promise<PromptResult>;
+}
+
+/** A key of a project, as the daemon itself found it in the file. */
+export interface ProjectKeyItem { name: string; file: string; project: string; service: string }
+
+export interface ProjectKeyRequest {
+  action: 'move' | 'restore' | 'replace';
+  items: ProjectKeyItem[];
+  timeoutSeconds?: number;
+}
+
+/** The text of the dialog about project keys. Names and paths come from the file system, so each is one bounded line below aquaman's own wording. */
+export function projectKeyMessage(request: ProjectKeyRequest, passwordFollows = false): string {
+  const many = request.items.length > 1;
+  const said = {
+    move: [
+      many ? `Move ${request.items.length} keys into your vault?` : 'Move this key into your vault?',
+      `${many ? 'Each key is' : 'The key is'} stored in your vault, and a local token takes its place in the file. The app works as before: while aquaman runs, it adds the key to the app's requests.`,
+    ],
+    restore: [
+      many ? `Write ${request.items.length} keys back as plain text?` : 'Write this key back as plain text?',
+      `${many ? 'The keys are' : 'The key is'} written into the file again, where every program and coding agent running as you can read ${many ? 'them' : 'it'}.`,
+    ],
+    replace: [
+      'Type the new key.',
+      'It replaces the stored one, and everything that uses it goes on with the new one. The projects need no change.',
+    ],
+  }[request.action];
+  return [
+    said[0]!, '', `${said[1]!} Cancel if you did not expect this.`, '',
+    passwordFollows ? PASSWORD_FOLLOWS : 'aquaman never asks for your login, Apple ID or password-manager password.',
+    '',
+    ...request.items.map((i) => `${displayText(i.name, 64)} for ${displayText(i.service, 64)}, in ${displayText(i.file, 160)}`),
+  ].join('\n');
 }
 
 export interface AuditAcceptRequest {
@@ -315,16 +355,16 @@ function entered(stdout: string): PromptResult {
 }
 
 // The message reaches AppleScript as an argument, never as script text.
-const osaValue = (seconds: number) => [
+const osaValue = (seconds: number, store = 'Store in vault') => [
   'on run argv',
-  `set r to display dialog (item 1 of argv) default answer "" with hidden answer buttons {"Cancel", "Store in vault"} default button "Store in vault" with title "aquaman" giving up after ${seconds}`,
+  `set r to display dialog (item 1 of argv) default answer "" with hidden answer buttons {"Cancel", "${store}"} default button "${store}" with title "aquaman" giving up after ${seconds}`,
   'if gave up of r then error "aquaman-timeout" number 9001',
   'return text returned of r',
   'end run',
 ];
-const osaApproval = (seconds: number) => [
+const osaApproval = (seconds: number, no = 'Deny', yes = 'Allow') => [
   'on run argv',
-  `set r to display dialog (item 1 of argv) buttons {"Deny", "Allow"} default button "Deny" with title "aquaman" giving up after ${seconds}`,
+  `set r to display dialog (item 1 of argv) buttons {"${no}", "${yes}"} default button "${no}" with title "aquaman" giving up after ${seconds}`,
   'if gave up of r then error "aquaman-timeout" number 9001',
   'return button returned of r',
   'end run',
@@ -370,11 +410,22 @@ function macPrompter(defaultSeconds: number): CredentialPrompter {
       if (r.code !== 0) return failed(r);
       return r.stdout.trim() === 'Allow' ? { outcome: 'approved' } : { outcome: 'declined' };
     },
+    async askProjectKey(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      if (request.action === 'replace') {
+        const r = await run(OSASCRIPT, osaArgs(osaValue(seconds, 'Replace key'), projectKeyMessage(request)), seconds);
+        return r.code === 0 ? entered(r.stdout) : failed(r);
+      }
+      const yes = request.action === 'move' ? 'Move' : 'Write back';
+      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds, 'Cancel', yes), projectKeyMessage(request)), seconds);
+      if (r.code !== 0) return failed(r);
+      return r.stdout.trim() === yes ? { outcome: 'approved' } : { outcome: 'declined' };
+    },
   };
 }
 
 /** The box a new value is typed into. An approval is never taken from zenity: it is on whatever display this process was started with. */
-function zenityValueBox(zenity: string, defaultSeconds: number): Pick<CredentialPrompter, 'askValue'> {
+function zenityValueBox(zenity: string, defaultSeconds: number): Pick<CredentialPrompter, 'askValue' | 'askProjectKey'> {
   const display: Record<string, string> = {};
   for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) {
     const v = process.env[name];
@@ -394,6 +445,11 @@ function zenityValueBox(zenity: string, defaultSeconds: number): Pick<Credential
       const r = await run(zenity, ['--entry', '--hide-text', ...common(seconds), `--text=${entryText(promptMessage(request, 'value', true))}`], seconds, display);
       return r.code === 0 ? entered(r.stdout) : failed(r);
     },
+    async askProjectKey(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      const r = await run(zenity, ['--entry', '--hide-text', ...common(seconds), `--text=${entryText(projectKeyMessage(request, true))}`], seconds, display);
+      return r.code === 0 ? entered(r.stdout) : failed(r);
+    },
   };
 }
 
@@ -408,7 +464,7 @@ function zenityValueBox(zenity: string, defaultSeconds: number): Pick<Credential
  */
 export function polkitPrompter(
   defaultSeconds: number,
-  valueBox: Pick<CredentialPrompter, 'askValue'> | undefined,
+  valueBox: Pick<CredentialPrompter, 'askValue' | 'askProjectKey'> | undefined,
   approve: (options: PolkitCheckOptions) => Promise<PolkitOutcome> = polkitApprove,
 ): CredentialPrompter {
   const ask = async (action: PolkitAction, details: Record<string, string>, seconds: number | undefined, internalAgent = false): Promise<PromptResult> =>
@@ -444,12 +500,28 @@ export function polkitPrompter(
       : ask('service-oauth', { service: request.service, to: request.upstream, token: request.tokenUrl }, request.timeoutSeconds),
     // Asked by the command itself, which has the terminal when there is one.
     askAuditAccept: (request) => ask('audit-accept', { log: Number.isSafeInteger(request.entries) ? String(request.entries) : 'unknown' }, request.timeoutSeconds, process.stdin.isTTY === true),
+    async askProjectKey(request) {
+      if (request.action === 'replace') {
+        if (!valueBox) return { outcome: 'unavailable', reason: 'a new value cannot be typed into a dialog here (no desktop session with zenity)' };
+        const typed = await valueBox.askProjectKey(request);
+        if (typed.outcome !== 'entered') return typed;
+        const item = request.items[0]!;
+        const approved = await ask('key-replace', { service: item.service, project: item.project }, request.timeoutSeconds);
+        return approved.outcome === 'approved' ? typed : approved;
+      }
+      // One password per key: the prompt names one file, and an approval is for what it named.
+      for (const { name, file, service } of request.items) {
+        const one = await ask(request.action === 'move' ? 'key-move' : 'key-restore', request.action === 'move' ? { name, file, service } : { name, file }, request.timeoutSeconds);
+        if (one.outcome !== 'approved') return one;
+      }
+      return { outcome: 'approved' };
+    },
   };
 }
 
 function unavailablePrompter(reason: string): CredentialPrompter {
   const result: PromptResult = { outcome: 'unavailable', reason };
-  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result, askService: async () => result, askAuditAccept: async () => result };
+  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result, askService: async () => result, askAuditAccept: async () => result, askProjectKey: async () => result };
 }
 
 /** The dialog mechanism for this machine, or one that always answers `unavailable`. */
