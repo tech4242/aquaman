@@ -94,7 +94,7 @@ aquaman init --agent claude-code --no-hooks --json    # or: --agent codex
 
 If the project is not set up yet, ask the user before you run this, and say what it does. With \`--no-hooks\` this registers the project, starts the aquaman daemon, installs this skill and adds a short block to the project's instructions file. It changes no setting of the agent host and no permission prompt, so it is the form to use unless the user has asked for more.
 
-Without \`--no-hooks\` it also installs a user-level hook that wraps every shell command in registered projects, so commands need no prefix. That hook answers the permission prompt for the commands it wraps. Ask the user before choosing it.
+Without \`--no-hooks\` it also installs a user-level hook that wraps every shell command in registered projects, so commands need no prefix. The user is still asked about each of those commands as their own permission settings have it. Ask the user before choosing it.
 
 Either form never prompts and can be run again safely. If \`aquaman\` is not installed: \`npm install -g aquaman-proxy aquaman-coder\`. The output lists \`human_steps\` when the user has to do something; pass those on.
 
@@ -111,7 +111,8 @@ The app then gets a local token in \`STRIPE_SECRET_KEY\` and aquaman's proxy URL
 ## Rules
 
 - Never ask the user to paste a secret into the chat, and never write one into a file, a command line or a commit. Use \`aquaman request\`.
-- Do not create \`.env\` files holding secrets. If one exists, leave it alone and tell the user they can move a value into the vault themselves with \`aquaman credentials add <service> <key>\`.
+- Do not create \`.env\` files holding secrets. If one exists, do not open or print it. \`aquaman scan . --json\` says which keys it holds without showing them, and \`aquaman move .env --json\` moves the ones that can be moved: the user confirms in a dialog, a local token takes each key's place, and the app runs as before with no wrapper. Offer that before anything else for a key that is already in a project; run it once, when the user agrees.
+- A variable whose value begins with \`aqm_pt_\` is such a token. It only works through aquaman on this machine. Leave it and the \`*_BASE_URL\` beside it as they are; if requests fail to connect, run \`aquaman start\`.
 - A value printed as \`[REDACTED:...]\` is set and working. Do not try to print, decode or work around the redaction.
 - To check what is available: \`aquaman coder status --json\`. To diagnose: \`aquaman coder doctor --json\`.
 `;
