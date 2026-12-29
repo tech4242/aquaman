@@ -437,7 +437,7 @@ describe('aquaman-coder CLI', () => {
       expect(r.code).toBe(0);
       const out = JSON.parse(r.stdout).hookSpecificOutput;
       expect(out.hookEventName).toBe('PreToolUse');
-      expect(out.permissionDecision).toBe('allow');
+      expect(out.permissionDecision).toBeUndefined();
       // tool_input is spread, only `command` is replaced.
       expect(out.updatedInput.description).toBe('d');
       expect(out.updatedInput.command).toBe(`aquaman-coder exec -- sh -c 'git push '\\''origin'\\'''\nexit\ngit push 'origin'`);
