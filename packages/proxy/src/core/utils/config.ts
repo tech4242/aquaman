@@ -449,17 +449,22 @@ export function ensureConfigDir(): void {
 export function writeConfigText(file: string, text: string): void {
   let target = file;
   try { target = fs.realpathSync(file); } catch {
-    // There is none yet, or a link to a file that is not there yet: the link stays.
-    try { target = path.resolve(path.dirname(file), fs.readlinkSync(file)); } catch { /* no link */ }
+    // There is none yet, or links to a file that is not there yet: they stay.
+    for (let n = 0; n < 10; n++) {
+      try { target = path.resolve(path.dirname(target), fs.readlinkSync(target)); } catch { break; }
+    }
   }
   const temp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(temp, text, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-    // Run as root, the file stays its owner's, whose proxy has to read it.
-    if (process.getuid?.() === 0) {
-      const of = fs.statSync(fs.existsSync(target) ? target : path.dirname(target));
-      fs.chownSync(temp, of.uid, of.gid);
-    }
+    const fd = fs.openSync(temp, 'wx', 0o600);
+    try {
+      // Run as root, the file stays its owner's, whose proxy has to read it. By descriptor: the name is in a folder that owner can change.
+      if (process.getuid?.() === 0) {
+        const of = fs.statSync(fs.existsSync(target) ? target : path.dirname(target));
+        fs.fchownSync(fd, of.uid, of.gid);
+      }
+      fs.writeFileSync(fd, text, 'utf-8');
+    } finally { fs.closeSync(fd); }
     fs.renameSync(temp, target);
   } catch (err) {
     fs.rmSync(temp, { force: true });

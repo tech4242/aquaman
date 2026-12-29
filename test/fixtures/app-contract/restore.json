@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "status": "restored",
+  "results": [
+    {
+      "id": "49c92f3e",
+      "file": "/Users/ada/shop/.env",
+      "name": "OPENAI_API_KEY",
+      "status": "restored"
+    }
+  ]
+}

@@ -5,6 +5,8 @@
  * nothing it can do that they cannot.
  */
 
+import { NO_LOGIN_ITEM } from '../service-unit.js';
+import { printJson } from './json.js';
 import type { Command } from 'commander';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -168,7 +170,7 @@ function noteAgentKeys(added: AgentKey[]): void {
 
 export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): void {
   const fail = (json: boolean, result: Record<string, unknown>, code = 1): never => {
-    if (json) console.log(JSON.stringify({ ...result, status: result['status'] ?? 'error' }, null, 2));
+    if (json) printJson({ ...result, status: result['status'] ?? 'error' });
     else {
       console.error(String(result['error'] ?? result['reason'] ?? result['status']));
       if (result['fix']) console.error(`Fix: ${command(String(result['fix']))}`);
@@ -188,7 +190,7 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
   };
   /** Prints what became of a question to the person, and ends with the code every such command uses. */
   const outcome = (r: any, json: boolean, words: (one: any) => string): never => {
-    if (json) console.log(JSON.stringify(r, null, 2));
+    if (json) printJson(r);
     else {
       for (const one of r.results ?? []) {
         if (one.status === 'failed') { console.error(`  ✗ ${one.name}: ${one.error}`); if (one.fix) console.error(`    → ${command(one.fix)}`); }
@@ -209,7 +211,7 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
     const taken = await post({ action: 'take', host, file: await hostFile(host, profile), ...(profile ? { profile } : {}) }, json, waits);
     const stored: any[] = (taken.results ?? []).filter((r: any) => r.status === 'stored');
     if (taken.status === 'nothing') {
-      if (json) console.log(JSON.stringify({ status: 'nothing', host }, null, 2)); else console.log(`${called} holds no key that can be moved.`);
+      if (json) printJson({ status: 'nothing', host }); else console.log(`${called} holds no key that can be moved.`);
       process.exit(0);
     }
     if (stored.length === 0) outcome(taken, json, () => '');
@@ -239,7 +241,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
     .action(async (opts: { json?: boolean }) => {
       const json = Boolean(opts.json);
       const result = await helpers.bringUp(json);
-      if (json) console.log(JSON.stringify(result, null, 2));
+      if (json) printJson(result);
       else if (!helpers.loginItemPresent()) console.log('  • It stops when you log out. To start it at every login: aquaman service install');
       process.exit(0);
     });
@@ -261,7 +263,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         else fail(Boolean(opts.json), { error: `${short(real)} is not a .env file`, fix: 'Name a folder or a .env file' });
       }
       const result = scanForKeys({ chats: Boolean(opts.chats), ...(roots.length ? { roots } : {}), ...(envs.length ? { envs } : {}) });
-      if (opts.json) console.log(JSON.stringify({ ...result, keys: result.keys.map((k) => ({ ...k, ...(k.target ? { change: change(k.target.name, k.tail, k.target.service, originOf()) } : {}), ...(k.action === 'code' ? { request: handOver(k) } : {}) })) }, null, 2));
+      if (opts.json) printJson({ ...result, keys: result.keys.map((k) => ({ ...k, ...(k.target ? { change: change(k.target.name, k.tail, k.target.service, originOf()) } : {}), ...(k.action === 'code' ? { request: handOver(k) } : {}) })) });
       else for (const line of renderScan(result, Boolean(opts.chats))) console.log(line);
     });
 
@@ -284,7 +286,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
       if (items.length === 0) fail(json, { error: problems.join('\n') });
       if (opts.preview) {
         const changes = preview(items);
-        if (json) console.log(JSON.stringify({ status: 'preview', results: changes, ...(problems.length ? { problems } : {}) }, null, 2));
+        if (json) printJson({ status: 'preview', results: changes, ...(problems.length ? { problems } : {}) });
         else {
           for (const c of changes) {
             console.log(`\n${short(String(c['file']))}`);
@@ -314,7 +316,8 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
     .action(async (opts: { json?: boolean }) => {
       const json = Boolean(opts.json);
       const pid = await helpers.proxyPid(socketPath());
-      const daemon = { running: pid !== null, ...(pid === null ? {} : { pid }), starts_at_login: helpers.loginItemPresent() };
+      const backend = loadConfig().credentials.backend;
+      const daemon = { running: pid !== null, starts_at_login: helpers.loginItemPresent(), can_start_at_login: !NO_LOGIN_ITEM.has(backend) };
       const listed = pid === null ? null : await helpers.proxyPost(socketPath(), KEYS_PATH, { action: 'list' }, 60_000);
       const answer: any = listed && !('error' in listed) ? listed.json : null;
       const activity = await helpers.readLog().then(activityIn, () => []);
@@ -328,7 +331,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         : answer?.keys === undefined ? { error: answer?.error ?? 'The daemon did not answer', code: answer?.code, fix: answer?.fix }
         : answer.origin === null ? { error: 'The address apps send their requests to is not switched on', fix: 'aquaman start' } : null;
       if (json) {
-        console.log(JSON.stringify({ v: 1, version: helpers.version, daemon, backend: loadConfig().credentials.backend, ...(problem ?? {}), origin: answer?.origin ?? null, dialogs: answer?.dialogs ?? false, keys: list, agents }, null, 2));
+        printJson({ version: helpers.version, daemon, backend, ...(problem ?? {}), keys: list, agents });
         process.exit(0);
       }
       if (problem) { console.error(problem.error); if (problem.fix) console.error(`Fix: ${command(problem.fix)}`); if (list.length === 0) process.exit(4); }

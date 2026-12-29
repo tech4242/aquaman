@@ -29,7 +29,7 @@ struct FoundDetail: View {
       }
     case "host":
       if let w = key.why { Text(w).fixedSize(horizontal: false, vertical: true) }
-      if Store.hostArguments(key.command) != nil { FromTo(store: store, key: key); Main("Move to your vault", store) { await store.moveHost(key) } }
+      if Store.hostArguments(key) != nil { FromTo(store: store, key: key); Main("Move to your vault", store) { await store.moveHost(key) } }
       else if let c = key.command { CopyButton("Copy the command", c, main: true) }
     default:
       if let w = key.why { Text(w).fixedSize(horizontal: false, vertical: true) }

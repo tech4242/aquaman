@@ -12,6 +12,8 @@ export interface Activity {
   kind: 'request' | 'read' | 'change'; what: string; status?: number;
   /** `blocked`: aquaman refused it. `failed`: it was sent, or tried, and did not work. */
   result: 'ok' | 'blocked' | 'failed' | 'unknown'; error?: string;
+  /** For a request: whether it left this machine, and for a builtin service the host it went to. */
+  sent?: boolean; to?: string;
 }
 
 /** The log as a list a person can read, newest first: one line for a request, whatever number of entries it has. */
@@ -21,14 +23,17 @@ export function activityIn(entries: LogEntry[]): Activity[] {
   for (const e of entries) {
     const d = e.data as CredentialAccess;
     if (e.type !== 'credential_access' || d.pruned || (d.phase === 'intent' && !unanswered.has(e.id))) continue;
-    const kind = d.method ? 'request' : d.operation === 'read' ? 'read' : d.operation === 'rotate' ? 'change' : 'request';
+    const kind = d.path?.startsWith('/broker/route') ? 'change' : d.method ? 'request' : d.operation === 'read' ? 'read' : d.operation === 'rotate' ? 'change' : 'request';
     const result = d.phase === 'intent' ? 'unknown'
       : d.success ? ((d.status ?? 200) < 400 ? 'ok' : 'failed')
       : d.phase === 'outcome' || (d.status ?? 0) >= 500 ? 'failed' : 'blocked';
+    // An entry of a version that wrote one line per request has no phase; one that succeeded was sent.
+    const sent = kind === 'request' && (d.phase ? !d.error?.startsWith('not_sent') : d.success);
     out.push({
       id: e.id, at: new Date(e.timestamp).toISOString(), caller: d.caller ?? '', service: d.service, kind,
       what: d.method ? `${d.method} ${withoutService(d.path ?? '', d.service)}` : kind === 'read' ? 'key given to a command' : changeSaid(d.path ?? ''),
       ...(d.status === undefined ? {} : { status: d.status }), result, ...(d.error ? { error: d.error } : {}),
+      ...(kind === 'request' ? { sent, ...(sent ? sentTo(d.service) : {}) } : {}),
     });
   }
   return out.reverse();
@@ -47,16 +52,17 @@ function changeSaid(where: string): string {
   return { '/broker/resolve': 'key given to a command', '/broker/route': 'app routed', '/broker/request': 'key asked for', '/_vault/unlock': 'vault unlocked', '/_vault/lock': 'vault locked', '/_cache/drop': 'stored copies dropped', '/_service/consent': 'start at login', '/_services/approve': 'service approved' }[where] ?? where;
 }
 
-/** What a caller used a service's key for: when last, and how often since midnight. A refused request used none. */
+/** What a caller used a service's key for: when last, and how often since midnight. One that was not sent used none. */
 export function usage(activity: Activity[], used: (a: Activity) => boolean): { last_used?: string; uses_today: number } {
   const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
-  const mine = activity.filter((a) => a.kind === 'request' && a.result !== 'blocked' && used(a));
+  const mine = activity.filter((a) => a.sent && used(a));
   return { ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((a) => new Date(a.at) >= midnight).length };
 }
 
-const registry = createServiceRegistry({ configPath: '/nonexistent/services.yaml' });
-/** The host a request went to. Only of a builtin service, whose address cannot have been another one then; nothing for a request that was not sent. */
-export function sentTo(a: Activity): { to?: string } {
-  if (a.kind !== 'request' || a.result === 'blocked' || a.error?.startsWith('not_sent') || !ServiceRegistry.isBuiltinService(a.service)) return {};
-  return { to: new URL(registry.get(a.service)!.upstream).hostname };
+/** The host of a builtin service, whose address cannot have been another one then. */
+function sentTo(service: string): { to?: string } {
+  if (!ServiceRegistry.isBuiltinService(service)) return {};
+  registry ??= createServiceRegistry({ configPath: '/nonexistent/services.yaml' });
+  return { to: new URL(registry.get(service)!.upstream).hostname };
 }
+let registry: ServiceRegistry | undefined;

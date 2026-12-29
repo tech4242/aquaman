@@ -8,11 +8,12 @@ public struct Reply {
 }
 
 public enum ToolError: LocalizedError {
-  case missing, old, stuck, unclear(String)
+  case missing, old, newer, stuck, unclear(String)
   public var errorDescription: String? {
     switch self {
     case .missing: return "The aquaman command is not installed."
     case .old: return "The installed aquaman command is older than this app."
+    case .newer: return "This app is older than the installed aquaman command."
     case .stuck: return "The aquaman command did not finish. If macOS asks whether it may read a folder, answer that first."
     case .unclear(let text): return text.isEmpty ? "The aquaman command gave no answer." : text
     }
@@ -21,6 +22,7 @@ public enum ToolError: LocalizedError {
     switch self {
     case .missing: return "brew install tech4242/tap/aquaman"
     case .old: return "brew upgrade aquaman"
+    case .newer: return "brew upgrade --cask aquaman-app"
     case .stuck, .unclear: return nil
     }
   }
@@ -126,10 +128,19 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
 
 extension Tool {
   /** Runs a command and reads the one JSON object it prints, whatever its exit code. */
-  func ask<T: Decodable>(_ type: T.Type, _ args: [String]) async throws -> T {
+  func ask<T: Decodable>(_ type: T.Type, _ args: [String]) async throws -> T { try await answer(type, args).value }
+
+  func answer<T: Decodable>(_ type: T.Type, _ args: [String]) async throws -> (value: T, code: Int32) {
     let r = try await run(args)
-    if let value = try? JSONDecoder().decode(T.self, from: r.out) { return value }
+    if let form = try? JSONDecoder().decode(Form.self, from: r.out) {
+      guard let v = form.v else { throw ToolError.old }
+      if v > Form.known { throw ToolError.newer }
+      if let value = try? JSONDecoder().decode(T.self, from: r.out) { return (value, r.code) }
+    }
     if r.err.contains("unknown command") || r.err.contains("unknown option") { throw ToolError.old }
     throw ToolError.unclear(r.err.trimmingCharacters(in: .whitespacesAndNewlines))
   }
 }
+
+/** The version every answer carries. The app and the command are updated one without the other. */
+private struct Form: Decodable { static let known = 1; var v: Int? }

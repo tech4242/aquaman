@@ -89,6 +89,9 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/app-clients/bin/python" anthropic slack_sdk requests httpx
           echo "$RUNNER_TEMP/app-clients/bin" >> "$GITHUB_PATH"
       - run: npm test
+      - name: Mac app
+        if: runner.os == 'macOS'
+        run: swift test --package-path apps/macos
 
   coverage:
     name: Coverage

@@ -19,11 +19,11 @@ describe('a Hermes config that does not parse', () => {
 });
 
 describe('a doctor taken apart', () => {
-  it('keeps the marks, the headings and what to do', () => {
+  it('keeps the marks and what to do', () => {
     expect(checksIn('  Vault\n  ✓ opens\n  ✗ No key — run: aquaman credentials add x y\n  ✗ Off\n    → Run: aquaman start\n')).toEqual([
-      { section: 'Vault', result: 'ok', text: 'opens', fix: [] },
-      { section: 'Vault', result: 'problem', text: 'No key', fix: ['aquaman credentials add x y'] },
-      { section: 'Vault', result: 'problem', text: 'Off', fix: ['aquaman start'] },
+      { result: 'ok', text: 'opens', fix: [] },
+      { result: 'problem', text: 'No key', fix: ['aquaman credentials add x y'] },
+      { result: 'problem', text: 'Off', fix: ['aquaman start'] },
     ]);
   });
 });

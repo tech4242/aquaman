@@ -5,14 +5,14 @@
  */
 
 import * as fs from 'node:fs';
+import { JSON_FORM } from './json.js';
 
-export interface Check { section?: string; result: 'ok' | 'problem' | 'note'; text: string; fix: string[] }
+export interface Check { result: 'ok' | 'problem' | 'note'; text: string; fix: string[] }
 
 const MARK = { '✓': 'ok', '✗': 'problem', '⚠': 'problem', '•': 'note' } as const;
 
 export function checksIn(text: string): Check[] {
   const out: Check[] = [];
-  let section: string | undefined;
   // eslint-disable-next-line no-control-regex
   for (const raw of text.replace(/\x1b\[[0-9;]*m/g, '').split('\n')) {
     const line = raw.trim();
@@ -20,11 +20,10 @@ export function checksIn(text: string): Check[] {
     const said = /^([✓✗⚠•→])\s*(.*)$/u.exec(line);
     const last = out[out.length - 1];
     if (!said) {
-      // A heading stands alone; anything else goes on with the finding above it.
-      if (/^ {2}\S/.test(raw) && /^[A-Z][A-Za-z ]+$/.test(line)) section = line;
-      else if (last && /^ {4}/.test(raw)) last.text += ` ${line}`;
+      // A heading is left out; anything else goes on with the finding above it.
+      if (last && /^ {4}/.test(raw)) last.text += ` ${line}`;
     } else if (said[1] === '→') last?.fix.push(said[2]!.replace(/^Run: /, ''));
-    else out.push({ ...(section ? { section } : {}), result: MARK[said[1] as keyof typeof MARK], text: said[2]!, fix: [] });
+    else out.push({ result: MARK[said[1] as keyof typeof MARK], text: said[2]!, fix: [] });
   }
   for (const c of out) {
     // Some findings carry their fix in the same line.
@@ -41,6 +40,6 @@ export function printChecksAsJson(version: string): void {
   console.log = take;
   console.error = take;
   process.on('exit', (code) => {
-    fs.writeSync(1, `${JSON.stringify({ v: 1, version, ok: code === 0, checks: checksIn(said) }, null, 2)}\n`);
+    fs.writeSync(1, `${JSON.stringify({ v: JSON_FORM, version, ok: code === 0, checks: checksIn(said) }, null, 2)}\n`);
   });
 }

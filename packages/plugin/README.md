@@ -73,7 +73,7 @@ Aquaman keeps API credentials out of the agent process by running them in a sepa
 
 - `aquaman openclaw setup` enables aquaman's loopback listener and points `models.providers.<svc>.baseUrl` at it (`http://127.0.0.1:<port>/anthropic`, `…/openai/v1`). That is OpenClaw's documented local-provider pattern, and it trusts that exact origin for model requests.
 - The SecretRef resolver hands the gateway the **loopback token** as the provider api key. The listener is token-gated, the token only grants access to 127.0.0.1, and the proxy strips it before injecting your real key from the vault.
-- Why not the Unix socket: OpenClaw's model transport builds its own HTTP client. It never calls `globalThis.fetch` and resolves hostnames itself, `aquaman openclaw doctor` fails if a provider is credential-wired but not routed.
+- Why not the Unix socket: OpenClaw's model transport builds its own HTTP client. It never calls `globalThis.fetch`, so it cannot be sent to a socket. `aquaman openclaw doctor` fails if a provider is credential-wired but not routed.
 
 **Channel credentials: Telegram routed, the rest at rest only**
 

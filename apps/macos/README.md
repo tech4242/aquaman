@@ -2,7 +2,7 @@
 
 A window and a menu over the `aquaman` command. It runs the command with `--json` and shows the answer. It never opens a file with a key in it and never receives a key; every question about a key is asked by the aquaman daemon in a window of its own. It has no code that opens a network connection (`test/compliance/local-only.test.ts`).
 
-- **The window:** Overview (what needs you, what works, where requests went), Keys, Activity, one page per agent on this Mac, Settings.
+- **The window:** Overview (what needs you, your agents, what works), Keys, Activity (every request and where it went), one page per agent on this Mac, Settings.
 - **The menu bar:** the state, up to three things that need you, and "Open Aquaman". The icon carries a mark while something urgent waits. No list of keys.
 
 It looks for keys only after you asked it to once. The command it runs is the one inside the app (`Contents/Resources/engine/bin/aquaman`), if there is one, or the installed one; it says so when the two versions differ.

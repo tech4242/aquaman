@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createCredentialProxy, createBrokerScope, createServiceRegistry, type CredentialProxy } from 'aquaman-proxy';
 import { MemoryStore } from 'aquaman-core';
+import { expectAppContract } from '../helpers/app-contract.js';
 import { ProjectTokens } from '../../packages/proxy/src/core/credentials/project-tokens.js';
 
 const CLI = path.resolve(__dirname, '../../packages/proxy/dist/cli/index.js');
@@ -74,6 +75,17 @@ describe('aquaman scan, move and keys', () => {
     answer = { outcome: 'approved' };
     expect((await run('keys', 'restore', id)).code).toBe(0);
     expect(fs.readFileSync(env, 'utf-8')).toBe(ENV.replace(KEY, NEW_KEY));
+  }, 60_000);
+
+  it('prints what the Mac app reads', async () => {
+    fs.mkdirSync(path.join(home, '.hermes'));
+    fs.writeFileSync(path.join(home, '.hermes/.env'), `ANTHROPIC_API_KEY=${'sk-' + 'ant-api03-' + 'Hy6Pn3Ks8T'.repeat(9)}-Zq7Lx2AA\n`, { mode: 0o600 });
+    const json = async (...args: string[]): Promise<any> => JSON.parse((await run(...args, '--json')).out);
+    expectAppContract('scan', await json('scan'), home);
+    expectAppContract('move', await json('move'), home);
+    const keys = await json('keys');
+    expectAppContract('keys', keys, home);
+    expectAppContract('restore', await json('keys', 'restore', keys.keys[0].id), home);
   }, 60_000);
 
   it('the preview is what a move then does, and changes nothing', async () => {

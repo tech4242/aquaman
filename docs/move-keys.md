@@ -101,13 +101,13 @@ A [request policy](app-through-proxy.md) for the service applies to moved keys a
 
 aquaman runs on your machine: no account, no server of ours, no usage statistics, no update check. It listens on a socket file that only your user can open and, if turned on, on `127.0.0.1`. Connections to the outside are:
 
-- **Your apps' own requests**, sent on to the service each one is for, with that service's key. `aquaman audit tail` lists them, and the Mac app shows the host of each under Activity.
+- **Your apps' own requests**, sent on to the service each one is for, with that service's key. For a service that signs in first (Microsoft Teams, Feishu, Google Chat), that includes its sign-in address. `aquaman audit tail` lists them, and the Mac app shows the host of each under Activity.
 - **Your vault, if it is a remote one.** HashiCorp Vault is asked over the network. 1Password, Bitwarden and Keeper are asked through their own command line tools, which sync with your account there. The Keychain, KeePassXC and the encrypted file need no connection.
 - **Installing and updating**, which `npm`, Homebrew or your agent host's plugin command does when you run it.
 
 You can check it: turn off your Wi-Fi and run `aquaman scan`. It finds the same keys.
 
-A test in the repository ([`local-only.test.ts`](https://github.com/tech4242/aquaman/blob/main/test/compliance/local-only.test.ts)) lists every file that can open a connection and fails when one is added.
+A test in the repository ([`local-only.test.ts`](https://github.com/tech4242/aquaman/blob/main/test/compliance/local-only.test.ts)) keeps a list of the files with network code and who each one talks to, and fails when a file is added.
 
 ## Good to know
 

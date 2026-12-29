@@ -28,7 +28,9 @@ const TALKS_TO: Record<string, string> = {
   'packages/plugin/src/proxy-health.ts': 'the daemon on its socket',
   'packages/plugin/src/http-interceptor.ts': 'the daemon on its socket, for a request of the gateway',
 };
-const OPENS = /\b(?:https?|http2|transport)\.(?:request|get|connect)\(|(?<![.\w])fetch\(|\borigFetch\b|\b(?:net|tls)\.(?:connect|createConnection)\(|\bdgram\b|\bnew WebSocket\b|\bundici\b.*\brequest\b/;
+/** Any way to get at a network module (its types aside), and any use of `fetch`, called or handed on. */
+const NET = String.raw`['"](?:node:)?(?:https?|http2|net|tls|dns|dgram|undici)(?:/\w+)?['"]`;
+const OPENS = new RegExp(String.raw`^\s*(?:import|export) (?!type\b).*${NET}|\b(?:import|require|getBuiltinModule)\(\s*${NET}|\bfetch\b\s*(?:[(;,)=\]}]|$)|\bnew (?:WebSocket|EventSource)\b`);
 
 describe('nothing is sent but the requests of the person\'s own apps', () => {
   it('only the listed files can open a connection', () => {
@@ -36,6 +38,15 @@ describe('nothing is sent but the requests of the person\'s own apps', () => {
       .concat('packages/plugin/secrets-resolver.mjs')
       .filter((f) => fs.readFileSync(path.join(ROOT, f), 'utf-8').split('\n').some((l) => !/^\s*(?:\*|\/\/|\/\*)/.test(l) && OPENS.test(l)));
     expect(found.sort()).toEqual(Object.keys(TALKS_TO).sort());
+  });
+
+  it.each(["globalThis.fetch('x')", 'const f = fetch;', "import { request } from 'node:https';", "import * as a from 'http';", "const m = await import('node:tls');", "require('net')", "import { Agent } from 'undici';", "import dns from 'node:dns/promises';"])('the search sees %s', (line) => {
+    expect(line).toMatch(OPENS);
+  });
+
+  it('the Hermes plugin opens connections in one file, and to this machine only', () => {
+    // Which addresses it takes is tested in packages/hermes/tests/test_loopback_only.py.
+    expect(files('packages/hermes/aquaman_hermes', /\.py$/).filter((f) => /^\s*(?:import|from)\s+(?:urllib\.request|http|socket|ssl|requests|httpx|aiohttp|asyncio)\b/m.test(fs.readFileSync(path.join(ROOT, f), 'utf-8')))).toEqual(['packages/hermes/aquaman_hermes/plugin.py']);
   });
 
   it('the Mac app has no code that can open one', () => {

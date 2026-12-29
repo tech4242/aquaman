@@ -4,6 +4,7 @@
  * service-unit.ts; this file connects it to the real machine and prints.
  */
 
+import { printJson } from './json.js';
 import type { Command } from 'commander';
 import { configFileProblem } from '../core/utils/config.js';
 import * as fs from 'node:fs';
@@ -143,7 +144,7 @@ export function renderStatus(r: any): string[] {
 
 function print(outcome: ServiceOutcome, json: boolean, render: (result: any) => string[] = renderResult): never {
   if (json) {
-    console.log(JSON.stringify(outcome.result, null, 2));
+    printJson(outcome.result);
   } else {
     const stream = outcome.exitCode === 0 ? console.log : console.error;
     for (const line of render(outcome.result)) stream(line);

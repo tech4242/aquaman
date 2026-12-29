@@ -486,6 +486,9 @@ const FOREIGN_PROXY = {
   fix: 'Stop it (aquaman stop, or stop the OpenClaw gateway that started it), then run this command again',
 };
 
+/** Vaults a login item cannot open; `installService` says why for each. */
+export const NO_LOGIN_ITEM: ReadonlySet<string> = new Set(['encrypted-file', '1password']);
+
 /**
  * `aquaman service install`. Every reason to refuse is checked before the
  * question is asked, and nothing is stopped or written before the answer is

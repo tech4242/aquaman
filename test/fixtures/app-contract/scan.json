@@ -1,0 +1,86 @@
+{
+  "v": 1,
+  "keys": [
+    {
+      "id": "6e8e157be0b687a0",
+      "kind": "openai",
+      "label": "OpenAI",
+      "tail": "Vb9N",
+      "replace": false,
+      "places": [
+        {
+          "where": "env",
+          "file": "/Users/ada/shop/.env",
+          "project": "shop",
+          "days": 0,
+          "name": "OPENAI_API_KEY",
+          "line": 3
+        }
+      ],
+      "action": "move",
+      "target": {
+        "file": "/Users/ada/shop/.env",
+        "name": "OPENAI_API_KEY",
+        "service": "openai",
+        "address": "OPENAI_BASE_URL"
+      },
+      "change": {
+        "before": [
+          "OPENAI_API_KEY=…Vb9N"
+        ],
+        "after": [
+          "OPENAI_API_KEY=aqm_pt_…",
+          "OPENAI_BASE_URL=http://127.0.0.1:8585/openai/v1"
+        ]
+      }
+    },
+    {
+      "id": "dc3337e838c51217",
+      "kind": "anthropic",
+      "label": "Anthropic",
+      "tail": "x2AA",
+      "replace": false,
+      "places": [
+        {
+          "where": "agent",
+          "file": "/Users/ada/.hermes/.env",
+          "project": "Hermes",
+          "days": 0,
+          "name": "ANTHROPIC_API_KEY",
+          "line": 1
+        }
+      ],
+      "action": "host",
+      "command": "aquaman move hermes",
+      "why": "Hermes gets a local token in its place, and aquaman adds the key to its requests.",
+      "host": "hermes"
+    },
+    {
+      "id": "f29cb812fdc1c72d",
+      "kind": "database",
+      "label": "Database password",
+      "replace": false,
+      "places": [
+        {
+          "where": "env",
+          "file": "/Users/ada/shop/.env",
+          "project": "shop",
+          "days": 0,
+          "name": "DATABASE_URL",
+          "line": 4
+        }
+      ],
+      "action": "stays",
+      "why": "The program needs the value itself, so a local token cannot take its place."
+    }
+  ],
+  "moved": [],
+  "files": 2,
+  "projects": 1,
+  "chats": 0,
+  "unread": {
+    "denied": [],
+    "size": 0,
+    "time": false
+  }
+}

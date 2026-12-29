@@ -84,7 +84,7 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
   const tokens = ctx.tokens;
   try {
     switch (body['action']) {
-      case 'list': return reply(200, { v: 1, origin: ctx.origin(), dialogs: ctx.prompter !== undefined, keys: (await tokens.list()).map(shown), agents_off: (await ctx.access?.list()) ?? [] });
+      case 'list': return reply(200, { v: 1, origin: ctx.origin(), keys: (await tokens.list()).map(shown), agents_off: (await ctx.access?.list()) ?? [] });
       case 'move': return reply(...await move(body, ctx, tokens));
       case 'take': return reply(...await take(body, ctx));
       case 'restore': return reply(...await restore(body, ctx, tokens));

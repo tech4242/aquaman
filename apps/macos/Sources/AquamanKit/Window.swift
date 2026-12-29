@@ -274,7 +274,7 @@ struct ActivityPage: View {
 }
 
 /** The host a request was sent to. What was blocked went nowhere. */
-func wentTo(_ a: Activity) -> String { a.to ?? (a.kind != "request" ? "" : a.result == "blocked" || a.error?.hasPrefix("not_sent") == true ? "Not sent" : "Your own service") }
+func wentTo(_ a: Activity) -> String { a.to ?? (a.kind != "request" ? "" : a.sent == true ? "Your own service" : "Not sent") }
 
 struct ActivityTable: View {
   let entries: [Activity]

@@ -279,7 +279,7 @@ export interface CredentialProxyOptions {
 }
 
 /** Headers about one connection and not about the request, in either direction. */
-const OWN_CONNECTION = ['connection', 'keep-alive', 'proxy-connection', 'upgrade'];
+const OWN_CONNECTION = ['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'trailer'];
 
 const ACCESS_ENDED = { error: 'The person using this machine ended this agent\'s access to their keys. Only they can turn it on again', code: 'agent_access_ended' };
 
@@ -1581,6 +1581,11 @@ export class CredentialProxy {
     // crash or a full disk interrupted.
     if (requestInfo.phase !== 'outcome' && !(await this.recordIntent(requestInfo, clientReq, clientRes))) return;
     if (this.endedMeanwhile(requestInfo, clientReq, clientRes)) return;
+    // Whoever asked has gone, and with them their place among the requests under way.
+    if (clientRes.closed) {
+      this.emitRequest({ ...requestInfo, statusCode: 499, error: 'not_sent: the app ended the request' });
+      return;
+    }
     return new Promise((resolve) => {
       // One request has one outcome: a timeout also ends the request with an
       // error, and an error can follow an answer.
@@ -1595,6 +1600,15 @@ export class CredentialProxy {
       };
       const proxyReq = transport.request(options, (proxyRes) => {
         if (ended) { proxyRes.resume(); return; }
+        // Not a status an answer can have, so there is none to hand on.
+        if (!((proxyRes.statusCode ?? 0) >= 200 && proxyRes.statusCode! <= 999)) {
+          failed(502, `The upstream answered with status ${proxyRes.statusCode}`);
+          proxyReq.destroy();
+          clientRes.statusCode = 502;
+          clientRes.end('Upstream error');
+          resolve();
+          return;
+        }
         ended = true;
         requestInfo.statusCode = proxyRes.statusCode;
         // The upstream has answered, so the credential was used. The client
@@ -1628,7 +1642,19 @@ export class CredentialProxy {
           proxyRes.on('error', over);
           proxyRes.on('close', over);
           proxyRes.pipe(clientRes);
+        }).catch(() => {
+          // An answer that cannot be handed on ends this request, not the daemon.
+          proxyReq.destroy();
+          clientRes.destroy();
+          resolve();
         });
+      });
+      // An app that leaves gives its place back, so what it asked for ends with it.
+      clientRes.once('close', () => {
+        if (clientRes.writableFinished) return;
+        failed(499, 'The app ended the request before the answer');
+        proxyReq.destroy();
+        resolve();
       });
 
       proxyReq.on('upgrade', (_res, socket) => {

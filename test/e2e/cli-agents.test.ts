@@ -15,6 +15,7 @@ import { recordInAuditLog } from '../../packages/proxy/src/audit-record.js';
 import { AgentAccess } from '../../packages/proxy/src/core/credentials/agent-access.js';
 import { ProjectTokens } from '../../packages/proxy/src/core/credentials/project-tokens.js';
 import { agentTokensIn, generateLoopbackToken } from '../../packages/proxy/src/core/utils/config.js';
+import { expectAppContract } from '../helpers/app-contract.js';
 import { MockUpstream, createMockUpstream } from '../helpers/mock-upstream.js';
 import { installFakeHermes } from '../helpers/fake-hermes.js';
 
@@ -97,12 +98,14 @@ describe('aquaman agents', () => {
       { name: 'claude-code', title: 'Claude Code', version: '2.1.358', connected: true, projects: [{ project: 'shop', name: 'GITHUB_TOKEN', service: 'github', key: 'token', routed: false }] },
     ]);
     expect(r.out).not.toContain(SHARED);
+    expectAppContract('agents', r.json, home);
   }, 60_000);
 
   it('cutting one off that shared its token gives the other one its own, and only that one goes on', async () => {
     expect(await call(SHARED)).toBe(200);
     const r = await run('agents', 'off', 'openclaw', '--json');
-    expect([r.code, r.json]).toEqual([0, { status: 'off', agent: 'openclaw', note: expect.stringContaining('Restart Hermes') }]);
+    expect([r.code, r.json]).toEqual([0, { v: 1, status: 'off', agent: 'openclaw', note: expect.stringContaining('Restart Hermes') }]);
+    expectAppContract('agents-off', r.json, home);
     const hermes = own('hermes')!;
     expect(fs.readFileSync(path.join(home, '.hermes/.env'), 'utf-8')).toBe(`ANTHROPIC_BASE_URL=http://${proxy.getLoopbackAddress()}/anthropic\nANTHROPIC_API_KEY=${hermes}\nAQUAMAN_LOOPBACK_TOKEN=${hermes}\nWEATHER_TOKEN=mine\n`);
     expect([await call(SHARED), await call(hermes)]).toEqual([403, 200]);
@@ -149,6 +152,9 @@ describe('aquaman agents', () => {
       ['operator', 'aquaman-proxy', "OpenClaw's access ended", 'ok'],
       ['loopback', 'anthropic', 'POST /v1/messages', 'ok'],
     ]);
+    expect(r.json.entries.map((e: any) => [e.sent, e.to])).toEqual([[false, undefined], [undefined, undefined], [true, 'api.anthropic.com']]);
+    expectAppContract('activity', r.json, home);
+    expectAppContract('verify', (await run('audit', 'verify', '--chain-only', '--json')).json, home);
     expect(r.out).not.toContain(SHARED);
   }, 60_000);
 
@@ -159,5 +165,6 @@ describe('aquaman agents', () => {
     expect(r.json.checks.length).toBeGreaterThan(3);
     expect(r.json.checks.filter((c: any) => c.result === 'problem').length).toBe((plain.out.match(/✗/gu) ?? []).length);
     expect(r.out).not.toMatch(/aqm_lb_|\x1b/);
+    if (args[0] === 'hermes') expectAppContract('doctor', r.json, home);
   }, 60_000);
 });

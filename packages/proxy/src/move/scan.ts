@@ -8,6 +8,7 @@
  * characters of a key, never the key.
  */
 
+import type { AgentHost } from '../core/credentials/agent-access.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -54,6 +55,9 @@ export interface FoundKey {
   why?: string;
   /** For `move` and `code`: what `aquaman move` is given. */
   target?: { file: string; name: string; service: string; address: string };
+  /** The agent whose settings hold it, and the profile. */
+  host?: AgentHost;
+  profile?: string;
   /** For `host`: the command that moves it. */
   command?: string;
   /** It was written into a chat, so moving it is not enough: it has to be replaced at the vendor. */
@@ -68,7 +72,6 @@ export interface ScanResult {
   files: number;
   projects: number;
   chats: number;
-  ms: number;
   /** Folders and files that were not read: `denied` by the system, or left out for `size` or `time`. */
   unread: { denied: string[]; size: number; time: boolean };
 }
@@ -154,7 +157,7 @@ export function isEnvFile(name: string): boolean {
 
 /** What one scan has seen so far. */
 class Scan {
-  readonly started = Date.now();
+  private readonly started = Date.now();
   readonly seen: Sighting[] = [];
   readonly moved: ScanResult['moved'] = [];
   readonly denied: string[] = [];
@@ -482,8 +485,12 @@ function keysOfHost(text: string, form: HostFile['form'], place: Omit<KeyPlace, 
  * What can be done about a key in a host's settings. `host` is only said of
  * the settings the host's own setup really moves.
  */
-function judgeHost(place: KeyPlace): { action: Action; why: string; command?: string } {
+function judgeHost(place: KeyPlace): Pick<FoundKey, 'action' | 'why' | 'command' | 'host' | 'profile'> {
   const [, host, profile] = /^(OpenClaw|Hermes)(?: \((.+)\))?$/.exec(place.project ?? '') ?? [];
+  return { ...judgeHostKey(place, host, profile), ...(host ? { host: host === 'Hermes' ? 'hermes' : 'openclaw' } : {}), ...(profile ? { profile } : {}) };
+}
+
+function judgeHostKey(place: KeyPlace, host?: string, profile?: string): Pick<FoundKey, 'action' | 'why' | 'command'> {
   const name = place.name ?? '';
   const flag = profile ? ` --profile ${profile}` : '';
   if (host === 'Hermes') {
@@ -658,7 +665,7 @@ function result(scan: Scan): ScanResult {
   const order: Record<string, number> = { move: 0, code: 1, host: 2, stays: 3 };
   keys.sort((a, b) => (order[a.action ?? ''] ?? 4) - (order[b.action ?? ''] ?? 4) || a.label.localeCompare(b.label) || a.places[0]!.file.localeCompare(b.places[0]!.file));
   return {
-    v: 1, keys, moved: scan.moved, files: scan.files, projects: scan.projects, chats: scan.chats, ms: Date.now() - scan.started,
+    v: 1, keys, moved: scan.moved, files: scan.files, projects: scan.projects, chats: scan.chats,
     unread: { denied: scan.denied, size: scan.tooLarge, time: scan.late },
   };
 }

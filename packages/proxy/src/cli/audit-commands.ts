@@ -9,6 +9,7 @@
  * begins a chain of its own for it.
  */
 
+import { printJson } from './json.js';
 import * as readline from 'node:readline';
 import { createAuditLogger } from '../core/audit/logger.js';
 import type { CredentialStore } from '../core/credentials/store.js';
@@ -64,7 +65,7 @@ export async function auditVerifyCommand(options: { chainOnly?: boolean; json?: 
   const report = await verification(deps, options.chainOnly === true);
   if (options.json) {
     const { chain, anchor } = report;
-    console.log(JSON.stringify({
+    printJson({
       valid: report.valid,
       chain: {
         valid: chain.valid,
@@ -75,7 +76,7 @@ export async function auditVerifyCommand(options: { chainOnly?: boolean; json?: 
       },
       anchor,
       ...(report.fix ? { fix: report.fix } : {}),
-    }, null, 2));
+    });
   } else {
     printReport(report);
   }

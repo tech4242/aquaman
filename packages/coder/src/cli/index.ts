@@ -769,7 +769,7 @@ program
 
     if (doctorOpts.json) {
       const failed = checks.filter((c) => !c.ok).length;
-      console.log(JSON.stringify({ ok: failed === 0, version: VERSION, issues: failed, checks }, null, 2));
+      console.log(JSON.stringify({ v: 1, ok: failed === 0, version: VERSION, issues: failed, checks }, null, 2));
       process.exit(failed > 0 ? 1 : 0);
     }
 

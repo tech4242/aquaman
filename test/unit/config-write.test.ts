@@ -19,4 +19,12 @@ describe('writeConfigText', () => {
     expect(fs.statSync(real).mode & 0o777).toBe(0o600);
     expect(fs.readdirSync(dir).sort()).toEqual(['config.yaml', 'dotfiles.yaml']);
   });
+
+  it('of two links in a row both stay', () => {
+    const between = path.join(dir, 'between.yaml');
+    fs.symlinkSync(real, between);
+    fs.symlinkSync(between, file);
+    writeConfigText(file, 'new');
+    expect([fs.readlinkSync(file), fs.readlinkSync(between), fs.readFileSync(real, 'utf-8')]).toEqual([between, real, 'new']);
+  });
 });

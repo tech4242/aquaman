@@ -115,8 +115,8 @@ public struct Notice: Equatable {
 
   func setAccess(_ agent: Agent, _ on: Bool) async {
     await working(on ? "Answer the question that just appeared…" : "Ending \(agent.title)'s access…") {
-      let r = try await tool.ask(Outcome.self, ["agents", on ? "on" : "off", agent.name] + (on ? ["--timeout", Self.waits] : []) + ["--json"])
-      notice = Self.refusal(r) ?? Notice(.done, (on ? "\(agent.title) can use your keys again. It may take a minute until it tries." : "\(agent.title) can no longer use any of your keys. They are still in your vault.") + (r.note.map { " \($0)." } ?? ""))
+      let (r, not) = try await act(["agents", on ? "on" : "off", agent.name] + (on ? ["--timeout", Self.waits] : []), done: on ? "on" : "off")
+      notice = not ?? Notice(.done, (on ? "\(agent.title) can use your keys again. It may take a minute until it tries." : "\(agent.title) can no longer use any of your keys. They are still in your vault.") + (r.note.map { " \($0)." } ?? ""))
     }
     await readAgents()
     if on { attention() }
@@ -169,9 +169,18 @@ public struct Notice: Equatable {
     await refresh()
   }
 
+  /** Runs what changes something. Only the word given here, from a command that ended well, counts as done. */
+  private func act(_ args: [String], done: String...) async throws -> (Outcome, Notice?) {
+    let (r, code) = try await tool.answer(Outcome.self, args + ["--json"])
+    return (r, Self.refusal(r) ?? (code == 0 && done.contains(r.status ?? "") ? nil : Notice(.problem, Self.notUnderstood)))
+  }
+  nonisolated static let notUnderstood = "aquaman gave an answer that this app does not understand, so it is not certain what was done. Look at the file and at Activity."
+
   private func started() async throws -> Bool {
     let r = try await tool.ask(Outcome.self, ["start", "--json"])
-    if let e = r.error { notice = Notice(.problem, e, fix: r.fix ?? r.human_steps?.first); return false }
+    if r.ok != true {
+      let e = r.error ?? Self.notUnderstood
+      notice = Notice(.problem, e, fix: r.fix ?? r.human_steps?.first); return false }
     memory.set(true, forKey: "used")
     if let step = r.human_steps?.first { notice = Notice(.info, step) }
     // Only a running aquaman says who may use keys. A failure here is not the answer to what was asked for.
@@ -189,10 +198,10 @@ public struct Notice: Equatable {
       var moved = 0
       var still: [String] = []
       for part in Self.questions(targets) {
-        let r = try await tool.ask(Outcome.self, ["move"] + part + ["--timeout", Self.waits, "--json"])
+        let (r, not) = try await act(["move"] + part + ["--timeout", Self.waits], done: "moved")
         moved += r.results?.filter { $0.status == "moved" }.count ?? 0
         for one in r.results ?? [] { if let lines = one.still, let file = one.file { still.append("\(tilde(file)), line \(lines.map(String.init).joined(separator: ", "))") } }
-        if let n = Self.refusal(r) { notice = n; break }
+        if let not { notice = not; break }
       }
       changed = moved > 0
       if moved > 0 {
@@ -223,12 +232,12 @@ public struct Notice: Equatable {
   }
 
   func moveHost(_ key: FoundKey) async {
-    guard let args = Self.hostArguments(key.command) else { return }
+    guard let args = Self.hostArguments(key) else { return }
     var changed = false
     await working("Answer the question that just appeared…") {
       guard try await started() else { return }
-      let r = try await tool.ask(Outcome.self, args + ["--timeout", Self.waits, "--json"])
-      if let n = Self.refusal(r) { notice = n; changed = r.status == "partly"; return }
+      let (r, not) = try await act(args + ["--timeout", Self.waits], done: "moved")
+      if let not { notice = not; changed = r.status == "partly"; return }
       changed = true
       let name = hostTitle(args[1])
       var text = "\(name)'s keys are in your vault. \(r.note ?? "Restart \(name) so that it reads its new settings")."
@@ -241,32 +250,30 @@ public struct Notice: Equatable {
     if changed { await look(); await readAgents() }
   }
 
-  /** The words after `aquaman` of the command a scan names, if it is a move of an agent's settings. */
-  nonisolated static func hostArguments(_ command: String?) -> [String]? {
-    guard let words = command?.split(separator: " ").map(String.init), words.count == 3 || words.count == 5,
-          words[0] == "aquaman", words[1] == "move", ["hermes", "openclaw"].contains(words[2]) else { return nil }
-    if words.count == 5, words[3] != "--profile" || words[4].hasPrefix("-") { return nil }
-    return Array(words.dropFirst())
+  /** What `aquaman` is given to move an agent's key; nil for a key that it does not move. */
+  nonisolated static func hostArguments(_ key: FoundKey) -> [String]? {
+    guard key.action == "host", let host = key.host, ["hermes", "openclaw"].contains(host), key.profile?.hasPrefix("-") != true else { return nil }
+    return ["move", host] + (key.profile.map { ["--profile", $0] } ?? [])
   }
 
   public func restore(_ key: VaultKey) async {
-    await question(["keys", "restore", key.id], done: "\(key.name) is back in \(tilde(key.file)) as plain text. Your vault keeps a copy.", rescan: true)
+    await question(["keys", "restore", key.id], word: "restored", done: "\(key.name) is back in \(tilde(key.file)) as plain text. Your vault keeps a copy.", rescan: true)
   }
   public func replace(_ key: VaultKey) async {
-    await question(["keys", "replace", key.id], done: "The new key is in use. You can delete the old one where you got it.")
+    await question(["keys", "replace", key.id], word: "replaced", done: "The new key is in use. You can delete the old one where you got it.")
   }
   func revoke(_ key: VaultKey) async {
     await working("Ending access…") {
-      let r = try await tool.ask(Outcome.self, ["keys", "revoke", key.id, "--json"])
-      notice = Self.refusal(r) ?? Notice(.done, key.state == "ended" ? "\(key.name) of \(key.project) is off the list. The key is still in your vault." : "\(key.project) can no longer use this key. It is still in your vault, and you can put it back into its file.")
+      let (_, not) = try await act(["keys", "revoke", key.id], done: "revoked", "removed")
+      notice = not ?? Notice(.done, key.state == "ended" ? "\(key.name) of \(key.project) is off the list. The key is still in your vault." : "\(key.project) can no longer use this key. It is still in your vault, and you can put it back into its file.")
     }
   }
 
-  private func question(_ args: [String], done: String, rescan: Bool = false) async {
+  private func question(_ args: [String], word: String, done: String, rescan: Bool = false) async {
     var ok = false
     await working("Answer the question that just appeared…") {
-      let r = try await tool.ask(Outcome.self, args + ["--timeout", Self.waits, "--json"])
-      notice = Self.refusal(r) ?? Notice(.done, done)
+      let (_, not) = try await act(args + ["--timeout", Self.waits], done: word)
+      notice = not ?? Notice(.done, done)
       ok = notice?.kind == .done
     }
     attention()
@@ -277,8 +284,8 @@ public struct Notice: Equatable {
     var ok = false
     await working(on ? "Answer the question that just appeared…" : "Changing…") {
       if on { guard try await started() else { return } }
-      let r = try await tool.ask(Outcome.self, ["service", on ? "install" : "uninstall", "--json"])
-      if let n = Self.refusal(r) { notice = n; return }
+      let (_, not) = try await (on ? act(["service", "install"], done: "installed", "already_installed") : act(["service", "uninstall"], done: "uninstalled", "not_installed"))
+      if let not { notice = not; return }
       ok = true
       // Taking it out of the login items also ends the one that runs, and the apps still need it.
       if !on, running { _ = try await started() }
@@ -289,7 +296,7 @@ public struct Notice: Equatable {
 
   // MARK: words
 
-  /** What to say when not everything that was asked for happened; nil when it did. */
+  /** What the command says did not happen; nil when it says nothing of the kind. */
   nonisolated static func refusal(_ r: Outcome) -> Notice? {
     switch r.status {
     case "declined": return Notice(.info, "Nothing was changed. \(r.reason.map { "\($0)." } ?? "")".trimmingCharacters(in: .whitespaces))

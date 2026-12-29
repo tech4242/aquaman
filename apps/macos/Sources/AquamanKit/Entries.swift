@@ -48,7 +48,7 @@ extension Store {
     let plain = (scan?.keys ?? []).map { k -> Entry in
       let p = k.places.first
       let state = ["move": "Plain text", "code": "Code needs a change", "host": "Plain text", "stays": "Stays for now"][k.action ?? ""] ?? "In an AI chat"
-      return Entry(id: "f:\(k.ref)", of: .found(k), group: k.action == nil ? "AI chats" : p?.project ?? hostName(p?.file) ?? "Elsewhere", file: p?.file ?? "",
+      return Entry(id: "f:\(k.ref)", of: .found(k), group: k.action == nil ? "AI chats" : p?.project ?? k.host.map(hostTitle) ?? "Elsewhere", file: p?.file ?? "",
                    name: p?.name.map(lastPart) ?? k.label, service: k.label, state: state, detail: k.tail.map { "ends in \($0)" } ?? "",
                    dot: k.replace ? .red : k.action == "stays" ? .secondary : .orange, inVault: false)
     }
@@ -89,8 +89,8 @@ extension Store {
       } else { out.append(Todo(title: problem, detail: "Starting it again usually helps.", button: "Start again", urgent: true) { s in Task { await s.start() } }) }
     }
     for k in keys("host") {
-      let who = hostName(k.files.first?.file) ?? "An agent"
-      let movable = Self.hostArguments(k.command) != nil
+      let who = k.host.map(hostTitle) ?? "An agent"
+      let movable = Self.hostArguments(k) != nil
       out.append(Todo(title: "\(who) can read your \(k.label) key", detail: "It is in plain text in \(tilde(k.files.first?.file ?? "")).", button: movable ? "Move it" : "Review", urgent: true, shows: !movable) { s in
         if movable { Task { await s.moveHost(k) } } else { s.show(key: "f:\(k.ref)") }
       })
@@ -126,15 +126,14 @@ extension Store {
     if let denied = scan?.unread.denied, !denied.isEmpty {
       out.append(Todo(title: "macOS did not let aquaman look everywhere", detail: "Not opened: \(denied.prefix(3).map(tilde).joined(separator: ", ")).", button: "Open Settings", urgent: false) { _ in openAddress("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") })
     }
-    // A vault that asks at every start cannot be opened by a login item.
-    if let v = vault, used, !v.daemon.starts_at_login, !["1password", "encrypted-file"].contains(v.backend) {
+    if let v = vault, used, !v.daemon.starts_at_login, v.daemon.can_start_at_login {
       out.append(Todo(title: "aquaman does not start when you log in", detail: "After a restart, your apps cannot reach their services until you open it.", button: "Turn on", urgent: false) { s in Task { await s.setLogin(true) } })
     }
     return out
   }
 
   /** The plain keys in this agent's own settings. */
-  func held(by a: Agent) -> [FoundKey] { keys("host").filter { hostName($0.files.first?.file) == a.title } }
+  func held(by a: Agent) -> [FoundKey] { keys("host").filter { $0.host == a.name } }
   func trouble(_ a: Agent) -> Bool { a.access != "off" && (a.problem != nil || checks[a.name]?.ok == false || !held(by: a).isEmpty) }
   func state(_ a: Agent) -> (text: String, dot: Color) {
     if a.access == "off" { return ("Access ended", .secondary) }
@@ -191,12 +190,4 @@ func clock(_ at: String) -> String {
   let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
   guard let d = f.date(from: at) else { return at }
   return Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened) : d.formatted(.dateTime.day().month(.abbreviated).hour().minute())
-}
-
-/** The agent a settings file belongs to. */
-func hostName(_ file: String?) -> String? {
-  guard let file else { return nil }
-  if file.contains("/.openclaw") { return "OpenClaw" }
-  if file.contains("/.hermes") { return "Hermes" }
-  return nil
 }

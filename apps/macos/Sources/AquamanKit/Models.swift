@@ -30,6 +30,9 @@ public struct FoundKey: Codable, Hashable, Identifiable {
   public var action: String?
   public var why: String?
   public var target: MoveTarget?
+  /** The agent whose settings hold it, as `aquaman move` is given it. */
+  public var host: String?
+  public var profile: String?
   public var command: String?
   public var request: String?
   public var change: Change?
@@ -44,7 +47,6 @@ public struct FoundKey: Codable, Hashable, Identifiable {
 public struct ScanReply: Codable {
   public struct Unread: Codable { public var denied: [String]; public var size: Int; public var time: Bool }
   public struct Moved: Codable { public var file: String; public var name: String }
-  public var v: Int
   public var keys: [FoundKey]
   public var moved: [Moved]
   public var files: Int
@@ -77,8 +79,7 @@ public struct AgentKey: Codable, Hashable, Identifiable {
 }
 
 public struct KeysReply: Codable, Equatable {
-  public struct Daemon: Codable, Equatable { public var running: Bool; public var starts_at_login: Bool }
-  public var v: Int
+  public struct Daemon: Codable, Equatable { public var running: Bool; public var starts_at_login: Bool; public var can_start_at_login: Bool }
   public var version: String
   public var daemon: Daemon
   public var backend: String
@@ -90,6 +91,7 @@ public struct KeysReply: Codable, Equatable {
 
 /** What `start`, `move`, `keys restore|replace|revoke` and `service` answer. */
 public struct Outcome: Codable {
+  public var ok: Bool?
   public struct One: Codable { public var name: String?; public var file: String?; public var status: String; public var error: String?; public var fix: String?; public var still: [Int]? }
   public var status: String?
   public var error: String?
@@ -120,7 +122,7 @@ public struct Agent: Codable, Hashable, Identifiable {
   public var id: String { name }
   var hasSwitch: Bool { name == "openclaw" || name == "hermes" }
 }
-public struct AgentsReply: Codable { public var v: Int; public var agents: [Agent] }
+public struct AgentsReply: Codable { public var agents: [Agent] }
 
 /** One line of `aquaman audit tail --json`. */
 public struct Activity: Codable, Hashable, Identifiable {
@@ -133,10 +135,12 @@ public struct Activity: Codable, Hashable, Identifiable {
   public var status: Int?
   public var result: String
   public var error: String?
-  /** The host the request went to; nil when nothing was sent. */
+  /** For a request: whether it left this Mac. */
+  public var sent: Bool?
+  /** The host it went to, where that is known. */
   public var to: String?
 }
-public struct ActivityReply: Codable { public var v: Int; public var entries: [Activity] }
+public struct ActivityReply: Codable { public var entries: [Activity] }
 
 /** What a doctor found. The one for coding agents names its checks and says ok or not; the others say it in words. */
 public struct CheckReply: Codable {

@@ -4,6 +4,7 @@
  * asked for at any time.
  */
 
+import { printJson } from './json.js';
 import type { Command } from 'commander';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -165,7 +166,7 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
       const off = listed['agents_off'];
       const list = found.filter((a): a is Agent => a !== null)
         .map((a) => (isAgentHost(a.name) && Array.isArray(off) ? { ...a, access: off.includes(a.name) ? 'off' as const : 'on' as const } : a));
-      if (opts.json) { console.log(JSON.stringify({ v: 1, agents: list }, null, 2)); process.exit(0); }
+      if (opts.json) { printJson({ agents: list }); process.exit(0); }
       if (list.length === 0) console.log('No agent that aquaman knows was found: OpenClaw, Hermes, Claude Code, Codex.');
       for (const a of list) {
         const state = a.access === 'off' ? 'cut off' : a.connected === null ? 'did not say' : a.connected ? 'connected' : 'not connected';
@@ -179,7 +180,7 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
     const json = Boolean(opts.json ?? agents.opts()['json']);
     if (!isAgentHost(name)) {
       const error = `aquaman ends the access of openclaw and hermes. A coding agent's commands run as you; to end what they get: aquaman broker revoke <reference>`;
-      if (json) console.log(JSON.stringify({ status: 'error', error }, null, 2)); else console.error(error);
+      if (json) printJson({ status: 'error', error }); else console.error(error);
       process.exit(1);
     }
     const waits = Math.min(600, Math.max(10, Number(opts.timeout) || 90));
@@ -188,7 +189,7 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
     // The cut comes first; what the other agent needs so that it goes on follows.
     const other = !on && r['status'] === 'off' ? await separate(name === 'hermes' ? 'openclaw' : 'hermes') : null;
     const note = [r['note'], other].filter(Boolean).join('. ');
-    if (json) console.log(JSON.stringify({ ...r, status: r['status'] ?? 'error', ...(note ? { note } : {}) }, null, 2));
+    if (json) printJson({ ...r, status: r['status'] ?? 'error', ...(note ? { note } : {}) });
     else if (r['error'] || r['status'] === 'declined' || r['status'] === 'pending') {
       console.error(r['error'] ?? r['reason']);
       if (r['fix']) console.error(`Fix: ${String(r['fix']).replace(/^Run: /, '')}`);

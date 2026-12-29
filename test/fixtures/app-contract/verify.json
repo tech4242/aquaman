@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "valid": true,
+  "chain": {
+    "valid": true,
+    "errors": [],
+    "entries": 4,
+    "chains": [
+      {
+        "id": "2026-12-29T17-24-52-589Z-1eb69d05",
+        "entries": 4,
+        "first_seq": 1,
+        "last_seq": 4,
+        "last_hash": "b40d00e58da1409ab535cfa72517cf7bee33f81218d24abc07e8fb295ef86dfb",
+        "cut": false
+      }
+    ],
+    "missing": []
+  },
+  "anchor": {
+    "status": "not_checked",
+    "message": "the anchor was not checked (--chain-only), so a truncated, emptied, deleted or rebuilt log is not detected by this run"
+  }
+}

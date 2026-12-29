@@ -79,7 +79,8 @@ import { registerKeyCommands } from './keys.js';
 import { stablePath } from '../stable-path.js';
 import { ProjectTokens } from '../core/credentials/project-tokens.js';
 import { AgentAccess } from '../core/credentials/agent-access.js';
-import { activityIn, sentTo } from './activity.js';
+import { activityIn } from './activity.js';
+import { printJson } from './json.js';
 import { registerAgentCommands } from './agents.js';
 import { printChecksAsJson } from './checks.js';
 import type { KeyCliHelpers } from './keys.js';
@@ -3685,7 +3686,7 @@ audit
 
     const entries = await auditLogger.tail(parseInt(options.lines, 10));
     if (options.json) {
-      console.log(JSON.stringify({ v: 1, entries: activityIn(entries).map((a) => ({ ...a, ...sentTo(a) })) }, null, 2));
+      printJson({ entries: activityIn(entries) });
       return;
     }
 
@@ -5339,7 +5340,7 @@ const keyCliHelpers: KeyCliHelpers = {
   bringUp: async (json) => {
     const result: Record<string, any> = { ok: false, version: VERSION, human_steps: [] as string[] };
     const finish = (code: number): never => {
-      if (json) console.log(JSON.stringify(result, null, 2));
+      if (json) printJson(result);
       process.exit(code);
     };
     await bringUp(result, (line) => { if (!json) console.log(line); }, true, json, finish, true);

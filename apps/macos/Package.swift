@@ -7,7 +7,7 @@ let package = Package(
   targets: [
     .target(name: "AquamanKit"),
     .executableTarget(name: "Aquaman", dependencies: ["AquamanKit"]),
-    // Draws the panel into image files; never part of the app.
+    // Draws the window and the menu into image files; never part of the app.
     .executableTarget(name: "Snapshots", dependencies: ["AquamanKit"]),
     .testTarget(name: "AquamanKitTests", dependencies: ["AquamanKit"]),
   ]
