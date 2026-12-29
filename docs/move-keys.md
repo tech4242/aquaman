@@ -45,7 +45,7 @@ Restart the app if it is running, so that it reads the file again. `aquaman move
 
 The token works only on this machine, only while aquaman runs, and only for the one service it was made for. It is not a secret of the vendor's: in a chat, a screenshot or a commit it opens nothing elsewhere. Do not deploy the file; on a server the variable holds that platform's own secret, as before.
 
-These clients were run this way, against stand-ins for the vendors: the OpenAI, Anthropic and Google Gen AI libraries, the Vercel AI SDK and LangChain for Node, the OpenAI, Anthropic, Google Gen AI and LangChain libraries for Python, and a Next.js 16 route that uses two of them. Stripe and GitHub clients work after the one-line change.
+These clients were run this way, against stand-ins for the vendors: the OpenAI, Anthropic and Google Gen AI libraries, the Vercel AI SDK and LangChain for Node, the OpenAI, Anthropic, Google Gen AI and LangChain libraries for Python, a Next.js 16 route that uses two of them, and a Vite 8 dev server with an API route of its own. Stripe and GitHub clients work after the one-line change.
 
 ## Hermes and OpenClaw
 
@@ -76,6 +76,7 @@ A [request policy](app-through-proxy.md) for the service applies to moved keys a
 
 ## Good to know
 
+- **After an update** run `aquaman start` once: it replaces a daemon of the earlier version that is still running.
 - **aquaman has to run.** While it does not, the app's requests fail to connect. `aquaman start` starts it, `aquaman service install` starts it at every login ([details](autostart.md)).
 - **1Password through its desktop app** asks for Touch ID per terminal, so `aquaman start` does not start a background daemon on it. It prepares everything and tells you to run `aquaman daemon` in a terminal of your own.
 - **macOS may ask** whether Node may open your Desktop, Documents or Downloads folder when a project there is moved. aquaman needs that to change the file.

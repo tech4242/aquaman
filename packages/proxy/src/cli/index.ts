@@ -2200,6 +2200,23 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
   let running = await proxyHealthy(socketPath);
   let started = false;
   let restartFor: number | null = null;
+  if (running) {
+    const now = await proxyState(socketPath);
+    if (now?.role === 'openclaw') {
+      // A gateway's own proxy answers no question of a person; the daemon started below takes its place.
+      running = false;
+    } else if (now?.role !== 'daemon' || now.version !== VERSION) {
+      // Still running from before an update. The same rule for ending it as below.
+      if (now && now.pid === readPidFile() && isProcessRunning(now.pid)) {
+        restartFor = now.pid;
+      } else {
+        result.error = 'Another version of aquaman is running and this command cannot restart it';
+        result.fix = 'Stop it (aquaman stop, or stop the OpenClaw gateway that started it), then run this command again';
+        if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
+        finish(1);
+      }
+    }
+  }
   let enableLoopback: (() => void) | null = null;
   if (loopback) {
     // The listener is a TCP port any local process can reach, so it is only
@@ -2224,7 +2241,7 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
       };
     }
     result.loopback = { enabled: !changed, url: `http://${next.host}:${next.port}`, changed: false };
-    if (running && !(await probeLoopbackHealth(next.host, next.port))) {
+    if (running && restartFor === null && !(await probeLoopbackHealth(next.host, next.port))) {
       // A daemon started before the listener was enabled does not have it.
       // Only a process that says, over the socket, that it is the one in the
       // pid file gets signalled; an OpenClaw-hosted proxy or a recycled pid does not.
@@ -2284,7 +2301,7 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
     process.kill(restartFor, 'SIGTERM');
     for (let i = 0; i < 50 && isProcessRunning(restartFor); i++) await new Promise((r) => setTimeout(r, 100));
     if (isProcessRunning(restartFor)) {
-      result.error = 'The running daemon did not stop, so the loopback listener is not on yet';
+      result.error = 'The running daemon did not stop, so it could not be started again';
       result.fix = 'Run: aquaman stop, then this command again';
       if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
       finish(1);
@@ -2292,7 +2309,7 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
     removePidFile();
     try { fs.unlinkSync(socketPath); } catch { /* already gone */ }
     running = false;
-    result.loopback.daemon_restarted = true;
+    if (result.loopback) result.loopback.daemon_restarted = true;
   }
   if (!running) {
     const logPath = path.join(getConfigDir(), 'daemon.log');
@@ -2302,7 +2319,7 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
     fs.closeSync(log);
     for (let i = 0; i < 40 && !running; i++) {
       await new Promise((r) => setTimeout(r, 250));
-      running = await proxyHealthy(socketPath);
+      running = (await proxyState(socketPath))?.role === 'daemon';
     }
     started = running;
     result.daemon = { running, started, socket: socketPath, log: logPath };
@@ -4396,15 +4413,15 @@ function auditMaxArchives(config: WrapperConfig): number | undefined {
 }
 
 /** The proxy that answers on the socket: its process, and whether it is the daemon or one a gateway started. */
-async function proxyState(socketPath: string): Promise<{ pid: number; role?: string } | null> {
+async function proxyState(socketPath: string): Promise<{ pid: number; role?: string; version?: string } | null> {
   return new Promise((resolve) => {
     const req = http.request({ socketPath, path: '/_health', timeout: 2000 }, (res) => {
       let text = '';
       res.on('data', (d) => { text += d; });
       res.on('end', () => {
         try {
-          const { pid, role } = JSON.parse(text);
-          resolve(Number.isSafeInteger(pid) && pid > 1 ? { pid, ...(typeof role === 'string' ? { role } : {}) } : null);
+          const { pid, role, version } = JSON.parse(text);
+          resolve(Number.isSafeInteger(pid) && pid > 1 ? { pid, ...(typeof role === 'string' ? { role } : {}), ...(typeof version === 'string' ? { version } : {}) } : null);
         } catch { resolve(null); }
       });
       res.on('error', () => resolve(null));

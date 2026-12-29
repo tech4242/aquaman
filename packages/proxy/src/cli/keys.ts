@@ -275,7 +275,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         return { ...a, ...(mine[0] ? { last_used: mine[0].at } : {}), uses_today: mine.filter((u) => new Date(u.at) >= midnight).length };
       });
       const problem = pid === null ? { error: 'aquaman is not running, so apps whose keys were moved cannot reach their services', fix: 'aquaman start' }
-        : listed && 'error' in listed ? { error: listed.error }
+        : listed && 'error' in listed ? (listed.code === 'bad_response' ? { error: 'An older version of aquaman is still running', fix: 'aquaman start' } : { error: listed.error })
         : answer?.keys === undefined ? { error: answer?.error ?? 'The daemon did not answer', code: answer?.code, fix: answer?.fix }
         : answer.origin === null ? { error: 'The address apps send their requests to is not switched on', fix: 'aquaman start' } : null;
       if (json) {
