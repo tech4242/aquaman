@@ -13,6 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomBytes, createHmac } from 'node:crypto';
 import { assignment, envLines } from './env-file.js';
+import { openclawRoutable } from './openclaw-routes.js';
 import { KEY_KINDS, looksMadeUp, entropy, type KeyKind } from './kinds.js';
 
 export type PlaceKind = 'env' | 'shell' | 'agent' | 'chat';
@@ -370,6 +371,9 @@ function judgeHost(place: KeyPlace): { action: Action; why: string; command?: st
   }
   if (host === 'OpenClaw') {
     if (path.basename(place.file) === 'openclaw.json' && /^(?:models\.providers\.(?:anthropic|openai)\.apiKey|channels\.telegram\.botToken)$/.test(name)) {
+      let config: unknown;
+      try { config = JSON.parse(readOr(place.file)); } catch { return { action: 'stays', why: 'openclaw.json holds comments or is not complete, so aquaman cannot read it with certainty.' }; }
+      if (!openclawRoutable(config, name.startsWith('channels.') ? 'telegram' : name.split('.')[2]!)) return { action: 'stays', why: 'OpenClaw sends these requests to an address or in a way you set up yourself.' };
       return { action: 'host', command: `aquaman move openclaw${flag}`, why: 'OpenClaw gets a reference in its place, and aquaman adds the key to its requests.' };
     }
     return { action: 'stays', why: 'OpenClaw has no setting that sends these requests through aquaman, so it needs the value itself.' };

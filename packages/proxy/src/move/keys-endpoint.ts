@@ -4,7 +4,7 @@
  *
  *   { action: "list" }                         what was moved, where it was, and whether it can work
  *   { action: "move", items: [{file, name}] }  .env → vault, after a yes in the daemon's dialog
- *   { action: "take", host, profile }          an agent host's keys → vault, after a yes; its settings are not changed
+ *   { action: "take", host, profile, file }         an agent host's keys → vault, after a yes; its settings are not changed
  *   { action: "restore", ids: [id] }           vault → .env, after a yes in the daemon's dialog
  *   { action: "replace", id }                  a new key, typed into the daemon's dialog
  *   { action: "revoke", id }                   ends one token at once; nobody is asked, nothing is handed out
@@ -191,9 +191,9 @@ async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: Pro
 }
 
 async function take(body: Record<string, unknown>, ctx: KeysContext): Promise<Reply> {
-  const { host, profile } = body;
-  if (!isHostName(host) || (profile !== undefined && typeof profile !== 'string')) return [400, { error: 'Give a host: hermes or openclaw', code: 'host_invalid' }];
-  const read = (): ReturnType<typeof hostKeys> => hostKeys(host, profile);
+  const { host, profile, file } = body;
+  if (!isHostName(host) || (profile !== undefined && typeof profile !== 'string') || typeof file !== 'string') return [400, { error: 'Give a host, hermes or openclaw, and the file its settings are in', code: 'host_invalid' }];
+  const read = (): ReturnType<typeof hostKeys> => hostKeys(host, profile, file);
   const found = await read();
   if (found.length === 0) return [200, { status: 'nothing', results: [] }];
   const answer = await ask(ctx, { action: 'move', items: found.map(({ name, file, project, service }) => ({ name, file, project, service })) }, body['timeout_seconds']);

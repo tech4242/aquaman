@@ -13,8 +13,8 @@ import { getConfigDir, loadConfig } from '../core/index.js';
 import { KEYS_PATH } from '../caller.js';
 import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
 import { assignment } from '../move/env-file.js';
-import { hostReady, pluginInstall, pluginPresent, wireHost } from './hosts.js';
-import { isHostName, type HostName } from '../move/hosts.js';
+import { hostFile, hostReady, pluginInstall, pluginPresent, wireHost } from './hosts.js';
+import { backupsWithKeys, isHostName, type HostName } from '../move/hosts.js';
 import { KEYS_PER_DIALOG } from '../move/keys-endpoint.js';
 import { codeRequest, scanForKeys, LOCAL_TOKEN, type FoundKey, type ScanResult } from '../move/scan.js';
 
@@ -163,8 +163,8 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
     const called = host === 'hermes' ? 'Hermes' : 'OpenClaw';
     const ready = await hostReady(host, profile);
     if (!ready.ok) fail(json, { ...ready, status: 'failed', code: 'host_not_ready' });
-    if (!json) console.log('A window is asking you to confirm.');
-    const taken = await post({ action: 'take', host, ...(profile ? { profile } : {}) }, json, waits);
+    if (!json) console.log(`Reading ${called}'s settings. If they hold a key that can be moved, a window asks you to confirm.`);
+    const taken = await post({ action: 'take', host, file: await hostFile(host, profile), ...(profile ? { profile } : {}) }, json, waits);
     const stored: any[] = (taken.results ?? []).filter((r: any) => r.status === 'stored');
     if (taken.status === 'nothing') {
       if (json) console.log(JSON.stringify({ status: 'nothing', host }, null, 2)); else console.log(`${called} holds no key that can be moved.`);
@@ -176,9 +176,11 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
       fail(json, { status: 'failed', host, code: 'host_not_changed', error: `The keys are in your vault, but ${called} still uses its own copy: ${wired.error}`, ...(wired.fix ? { fix: wired.fix } : {}), results: taken.results });
     }
     const plugin = pluginPresent(host, profile) ? null : pluginInstall(host, profile).join(' ');
-    const result = { ...taken, status: stored.length === taken.results.length ? 'moved' : 'partly', host, ...(wired.ok && wired.note ? { note: wired.note } : {}), ...(plugin ? { plugin_install: plugin } : {}), results: taken.results.map((r: any) => (r.status === 'stored' ? { ...r, status: 'moved' } : r)) };
+    const copies = host === 'openclaw' ? backupsWithKeys(await hostFile(host, profile)) : [];
+    const result = { ...taken, ...(copies.length ? { copies } : {}), status: stored.length === taken.results.length ? 'moved' : 'partly', host, ...(wired.ok && wired.note ? { note: wired.note } : {}), ...(plugin ? { plugin_install: plugin } : {}), results: taken.results.map((r: any) => (r.status === 'stored' ? { ...r, status: 'moved' } : r)) };
     if (!json) {
       if (wired.ok && wired.note) console.log(`  • ${wired.note}.`);
+      for (const c of copies) console.log(`  • OpenClaw keeps a backup that still holds the old key. Once everything works, delete it: ${short(c)}`);
       if (plugin) console.log(`  • To see aquaman's state inside ${called}, add its plugin from ${called}'s own catalog: ${plugin}`);
     }
     outcome(result, json, (one) => `${one.name} is in your vault. ${called} holds a local token now`);

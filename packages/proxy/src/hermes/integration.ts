@@ -257,6 +257,11 @@ export class HermesIntegration {
     return { status: 'applied', envPath, set };
   }
 
+  /** Stores one setting; false when Hermes did not take it. */
+  async setOne(key: string, value: string, profile?: string): Promise<boolean> {
+    return (await runHermes(this.binary(), hermesConfigSetArgs({ [key]: value }, profile)[0]!)).code === 0;
+  }
+
   getEnvForDisplay(): string {
     return formatHermesEnvForDisplay(this.configureHermes());
   }

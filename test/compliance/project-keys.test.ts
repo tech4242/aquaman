@@ -492,7 +492,7 @@ describe('keys of projects', () => {
       fs.writeFileSync(path.join(home, '.openclaw/openclaw.json'), typeof config === 'string' ? config : JSON.stringify(config), { mode: 0o600 });
       return path.join(home, '.openclaw/openclaw.json');
     };
-    const take = (body: Record<string, unknown>) => post({ action: 'take', ...body });
+    const take = (body: Record<string, unknown>) => post({ action: 'take', file: path.join(home, body['host'] === 'openclaw' ? '.openclaw/openclaw.json' : '.hermes/.env'), ...body });
 
     it('Hermes: the keys are stored after a yes, the file is only read, and nothing else in it is named', async () => {
       const [a, b] = [anthropicKey(), openaiKey()];
@@ -543,9 +543,12 @@ describe('keys of projects', () => {
       ['a placeholder and a reference to a variable', () => hermes('OPENAI_API_KEY=aqm_lb_0123456789abcdef\nANTHROPIC_API_KEY=${KEY_FROM_ELSEWHERE}\n'), { host: 'hermes' }],
       ['a link in place of the file', () => { const t = project('x', `OPENAI_API_KEY=${openaiKey()}\n`); fs.mkdirSync(path.join(home, '.hermes')); fs.symlinkSync(t, path.join(home, '.hermes/.env')); }, { host: 'hermes' }],
       ['a config with comments', () => openclaw(`{ // mine\n "models": { "providers": { "openai": { "apiKey": "${openaiKey()}" } } } }`), { host: 'openclaw' }],
+      ['a provider with an address of the person\'s own', () => openclaw({ models: { providers: { openai: { apiKey: openaiKey(), baseUrl: 'https://api.openai.com.example.net/v1' } } } }), { host: 'openclaw' }],
+      ['a Telegram channel with several accounts', () => openclaw({ channels: { telegram: { botToken: `${'123456789'}:AA${hex(33)}`, accounts: { a: {} } } } }), { host: 'openclaw' }],
       ['a profile that is a path', () => hermes(`OPENAI_API_KEY=${openaiKey()}\n`, 'profiles/x'), { host: 'hermes', profile: '../profiles/x' }],
       ['a host that is none', () => {}, { host: 'constructor' }],
-      ['a file named by the caller', () => project('x', `OPENAI_API_KEY=${openaiKey()}\n`), { host: 'hermes', file: '/x/.env' }],
+      ['a Hermes provider with an address of the person\'s own', () => hermes(`OPENAI_API_KEY=${openaiKey()}\nOPENAI_BASE_URL=https://llm.example.net/v1\n`), { host: 'hermes' }],
+      ['settings that are elsewhere for the caller', () => hermes(`OPENAI_API_KEY=${openaiKey()}\n`), { host: 'hermes', file: '/x/.env' }],
     ];
     it.each(nothing)('nobody is asked and nothing is stored: %s', async (_what, make, body) => {
       make();

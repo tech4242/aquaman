@@ -19,6 +19,7 @@ import { pluginInstallNeedsCapabilityConsent } from '../openclaw/integration.js'
 import { supportsSecretRefIntegrations, wireSecretRefProviders } from '../openclaw/secretref.js';
 import { wireChannelRouting } from '../openclaw/channel-routing.js';
 import { decideResolverCommand, resolverCommandDeps } from '../openclaw/resolver-command.js';
+import { isVendorAddress, VENDOR_ADDRESS } from '../move/openclaw-routes.js';
 import type { HostName } from '../move/hosts.js';
 
 export type HostStep = { ok: true; note?: string } | { ok: false; error: string; fix?: string };
@@ -38,6 +39,12 @@ function openclawVersion(): string | null {
 }
 
 const pluginDir = (profile?: string): string => path.join(openclawPaths(profile).stateDir, 'extensions', 'aquaman-plugin');
+
+/** The file the host keeps its settings in, as the host has it in this terminal. */
+export async function hostFile(host: HostName, profile?: string): Promise<string> {
+  if (host === 'openclaw') return openclawPaths(profile).configPath;
+  return createHermesIntegration({ port: 0, token: '', services: [], config: loadConfig().hermes }).resolveEnvPath(profile);
+}
 
 /** Whether the host can be pointed at the proxy at all. Asked before a person is, so that no yes is for a move that cannot finish. */
 export async function hostReady(host: HostName, profile?: string): Promise<HostStep> {
@@ -70,6 +77,13 @@ export async function wireHost(host: HostName, services: string[], profile?: str
     // The keys it holds were stored in the vault and read back a moment ago, so they may be replaced.
     const r = await hermes.applyConfiguration(hermes.configureHermes(), { profile, replaceKeys: true });
     if (r.status === 'applied') return { ok: true };
+    // The address is stored before the key, so a move that stopped in between left the real key pointed at the proxy.
+    const back: boolean[] = [];
+    if (r.status === 'failed') for (const s of services) {
+      const [address, key] = [`${s.toUpperCase()}_BASE_URL`, `${s.toUpperCase()}_API_KEY`];
+      if (r.set.includes(address) && !r.set.includes(key)) back.push(await hermes.setOne(address, VENDOR_ADDRESS[s]!, profile));
+    }
+    if (back.includes(false)) return { ok: false, error: `${r.status === 'failed' ? r.detail : ''} Its address points at aquaman already and could not be put back`, fix: 'aquaman hermes setup --replace-keys' };
     return { ok: false, error: r.status === 'failed' ? r.detail : 'Hermes did not store the settings', fix: 'aquaman hermes setup --replace-keys' };
   }
   const paths = openclawPaths(profile);
@@ -78,7 +92,13 @@ export async function wireHost(host: HostName, services: string[], profile?: str
   const next = structuredClone(before);
   const origin = `http://${at}:${loopback.port}`;
   const providers = services.filter((s) => s !== 'telegram');
-  for (const s of providers) if (typeof next['models']?.providers?.[s]?.apiKey === 'string') delete next['models'].providers[s].apiKey;
+  // What stands there is the key that was moved and the vendor's own address: both are the proxy's to replace now.
+  for (const s of providers) {
+    const provider = next['models']?.providers?.[s];
+    if (typeof provider?.apiKey === 'string') delete provider.apiKey;
+    if (isVendorAddress(s, provider?.baseUrl)) delete provider.baseUrl;
+  }
+  if (isVendorAddress('telegram', next['channels']?.telegram?.apiRoot)) delete next['channels'].telegram.apiRoot;
   next['plugins'] ??= {};
   next['plugins'].entries ??= {};
   if (Array.isArray(next['plugins'].allow) && !next['plugins'].allow.includes('aquaman-plugin')) next['plugins'].allow.push('aquaman-plugin');
