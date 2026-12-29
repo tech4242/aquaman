@@ -52,7 +52,7 @@ aquaman keeps the key out of the conversation. It is not a sandbox and does not 
 
 ## Two things the agent may ask for later
 
-- **A hook, so commands need no prefix.** `aquaman init` without `--no-hooks` installs a user-level hook in your agent's settings that wraps every shell command in registered projects and answers the permission prompt for the commands it wraps. It is more convenient and changes more; say yes only if you want that.
+- **A hook, so commands need no prefix.** `aquaman init` without `--no-hooks` installs a user-level hook in your agent's settings that wraps every shell command in registered projects. Claude Code goes on asking you about those commands as your own permission rules have it; Codex needs the hook to approve what it wraps, so there it answers the prompt. It is more convenient and changes more; say yes only if you want that.
 - **Keeping the key out of your app as well.** With `--loopback` and `--via-proxy` the app talks to a local proxy and holds a local token instead of the key. This opens a listener on `127.0.0.1` that only answers requests carrying aquaman's own tokens. See [Keep an API key out of the app a coding agent builds](app-through-proxy.md).
 
 ## Undo

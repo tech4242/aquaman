@@ -39,7 +39,7 @@ There are two forms, and which one you run decides how commands get their creden
 | Form | What it installs in the agent host | How a command gets the variables | `mode` in the output |
 |---|---|---|---|
 | `--no-hooks` | Nothing. No setting of Claude Code or Codex is changed, and aquaman answers no permission prompt | You run it as `aquaman-coder exec -- <command>` | `exec` |
-| without it | A user-level hook that wraps every shell command in registered projects, and answers the permission prompt for the commands it wraps | Automatically, after the session is restarted | `hook` |
+| without it | A user-level hook that wraps every shell command in registered projects, and approves none of them (Codex: it answers the prompt for what it wraps) | Automatically, after the session is restarted | `hook` |
 
 Use `--no-hooks` unless the user has asked for the hook: it is the form that changes nothing outside aquaman's own files, the skill and the project. Propose the hook when they want commands to work without a prefix. If hooks are already installed from an earlier run, `--no-hooks` leaves them in place and reports `mode: hook`.
 
@@ -297,7 +297,7 @@ Do not run `aquaman daemon` yourself: it stays in the foreground and your comman
 
 What the user should know before agreeing:
 
-- **Permission prompts change in the project (Claude Code, hook mode only).** Once the project has a binding with a credential behind it, the hook answers the permission prompt for each shell command it wraps. A project whose bindings all point at nothing is left alone: commands run unwrapped, with the usual prompts. The user's `deny` and `ask` rules apply to the original command. A user who wants to be asked about a command adds an `ask` rule for it.
+- **Permission prompts (Claude Code, hook mode only).** The hook approves nothing. Once the project has a binding with a credential behind it, Claude Code asks about each wrapped command, and an `allow` rule for the command alone no longer covers it: [the three rules that let one run](claude-code.md#what-happens-under-the-hood). A project whose bindings all point at nothing is left alone: commands run unwrapped, with the usual prompts. The user's `deny` and `ask` rules apply to the original command.
 - **Without the hook, output of other tools is not scrubbed.** `aquaman-coder exec` redacts the output of the command it runs. The hook additionally redacts secret-shaped strings in every tool's output on Claude Code; `--no-hooks` gives that up.
 - **A sandboxed command must be able to reach the daemon's socket.** On macOS the hook setup allowlists it for Claude Code's sandbox; with `--no-hooks` the user does that themselves (`aquaman coder doctor` says how) or runs without the sandbox.
 - **Codex needs its sandbox opened to reach the daemon.** `init` does not do this; it returns it in `human_steps`.

@@ -40,9 +40,9 @@ OPENAI_API_KEY=aqm_lb_...
 - Which provider and model Hermes uses is still set in Hermes' own configuration. aquaman sets the base URL and the key variable and nothing else.
 - A key that is already an item in your password manager can be linked instead of typed: `aquaman credentials link openai/api_key '<locator>'`, approved by you in a dialog ([locator forms](agent-setup.md#an-item-that-is-already-in-the-vault)).
 
-If the file already holds a real key in `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, setup stops before it changes anything in Hermes, because `hermes config set` would replace that line. Put the key in the vault (`aquaman credentials add openai api_key`), then run `aquaman hermes setup --replace-keys`.
+If the file already holds a real key in `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, setup stops before it changes anything in Hermes, because `hermes config set` would replace that line. `aquaman move hermes` moves it into your vault and changes the settings in one go. By hand: put the key in the vault (`aquaman credentials add openai api_key`), then run `aquaman hermes setup --replace-keys`.
 
-aquaman does not read the `.env` either, since the file holds your other keys too. To see what is stored it asks Hermes, one name at a time and only for the six settings above: `hermes config get <NAME> --raw`. That is how setup finds a real key before replacing it, how it checks afterwards that each setting arrived, and how `aquaman hermes status` and `aquaman hermes doctor` decide whether Hermes points at the proxy. The one thing looked at in the file itself is its permissions.
+Setup and the plugin do not read the `.env` either, since the file holds your other keys too. (Only `aquaman scan` and [`aquaman move hermes`](move-keys.md#hermes-and-openclaw), which you run to find and move keys, open it.) To see what is stored it asks Hermes, one name at a time and only for the six settings above: `hermes config get <NAME> --raw`. That is how setup finds a real key before replacing it, how it checks afterwards that each setting arrived, and how `aquaman hermes status` and `aquaman hermes doctor` decide whether Hermes points at the proxy. The one thing looked at in the file itself is its permissions.
 
 ## Profiles and Hermes versions
 

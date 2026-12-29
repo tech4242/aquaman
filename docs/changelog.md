@@ -10,6 +10,22 @@ openclaw plugins install clawhub:aquaman-plugin   # OpenClaw users
 pip install -U aquaman-hermes                     # Hermes users
 ```
 
+## 2.0.0
+
+aquaman now deals with the keys you already have. It finds the ones that lie in plain text and moves them into your vault, and your projects keep working.
+
+- **`aquaman scan` finds keys in plain text:** in the `.env` files of your projects, shell start-up files and the settings of coding agents, Hermes and OpenClaw, and with `--chats` in what you typed to Claude Code and Codex. It reads only, needs no daemon and prints no key.
+- **`aquaman move .env` moves them into your vault.** The file gets a local token and aquaman's address in their place, so the app needs no change. You approve it in a window that names every key and project.
+- **`aquaman move hermes` and `aquaman move openclaw`** do the same for an agent's keys, through the agent's own program.
+- **`aquaman keys`** lists what was moved and when it was used, and replaces, restores or ends one.
+- **`aquaman start`** starts aquaman in the background with everything the above needs.
+- **The Claude Code hook no longer approves commands.** Until now it answered the permission prompt for every command it wrapped. Claude Code now asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). Codex is unchanged.
+- **One proxy per machine.** An OpenClaw gateway joins the daemon when one is running, and a daemon that starts takes over from a gateway's proxy. The two no longer take the socket from each other.
+- Google's Gemini API is a builtin service (`gemini`), 28 in all.
+- `aquaman start` and `init --agent --loopback` with 1Password's desktop app write the local address into the config before they ask you to start the daemon in a terminal, so that the daemon you start has it.
+
+Guide: [Move the keys out of your .env files](move-keys.md).
+
 ## 1.1.3
 
 For 1Password through its desktop app: Touch ID asked again on almost every read. Update, then start the daemon in a terminal of your own.

@@ -1,0 +1,83 @@
+# Move the keys out of your .env files
+
+aquaman finds the API keys that lie around in plain text on your machine and moves them into your vault. Your projects keep working without a change: the `.env` file gets a local token where the key was, and aquaman puts the real key into each request.
+
+```bash
+npm install -g aquaman-proxy aquaman-coder
+aquaman scan          # find them; reads only
+aquaman start         # start aquaman in the background
+aquaman move .env     # in a project: move the keys that can be moved
+```
+
+## Find them
+
+`aquaman scan` looks through the `.env` files of your projects, your shell's start-up files and the settings of Claude Code, Codex, Cursor, Claude Desktop, Hermes and OpenClaw. It needs no daemon, changes nothing, sends nothing anywhere and never prints a key, only its last four characters.
+
+- `aquaman scan ~/code/shop` looks only there.
+- `aquaman scan --chats` also looks at the messages you typed to Claude Code and Codex. It is off unless you ask for it.
+- `--json` prints one JSON object.
+
+Each key is listed with what can be done about it:
+
+| Group | What it means |
+|---|---|
+| Ready to move | `aquaman move` can take it now, and the project needs no change |
+| After a one-line change | The project's client library takes its address only in code. The scan prints a request to paste to your coding agent |
+| In an agent's own settings | A key of Hermes or OpenClaw, with the command that moves it |
+| Written in an AI chat | It is in that chat's history, so moving it is not enough. Make a new key at the vendor and delete the old one |
+| Stays where it is | With the reason: a database password, a key a container uses, a key that is built into a web page |
+
+## Move them
+
+`aquaman move .env` opens a window that names each key and its project. Say yes, and for each one:
+
+1. The key goes into your vault and is read back.
+2. The line in the file gets a local token, and the address of aquaman is added beside it:
+
+   ```bash
+   OPENAI_API_KEY=aqm_pt_…
+   OPENAI_BASE_URL=http://127.0.0.1:8585/openai/v1
+   ```
+
+3. Everything else in the file stays as it was, comments and order included.
+
+Restart the app if it is running, so that it reads the file again. `aquaman move .env:OPENAI_API_KEY` moves one key only.
+
+The token works only on this machine, only while aquaman runs, and only for the one service it was made for. It is not a secret of the vendor's: in a chat, a screenshot or a commit it opens nothing elsewhere. Do not deploy the file; on a server the variable holds that platform's own secret, as before.
+
+These clients were run this way, against stand-ins for the vendors: the OpenAI, Anthropic and Google Gen AI libraries, the Vercel AI SDK and LangChain for Node, the OpenAI, Anthropic, Google Gen AI and LangChain libraries for Python, and a Next.js 16 route that uses two of them. Stripe and GitHub clients work after the one-line change.
+
+## Hermes and OpenClaw
+
+```bash
+aquaman move hermes           # its Anthropic and OpenAI keys
+aquaman move openclaw         # its Anthropic and OpenAI keys and the Telegram bot token
+```
+
+Both take `--profile <name>`. aquaman reads the agent's settings once, after you started the move, and asks you in a window. The settings are then changed by the agent's own program (`hermes config set`, `openclaw config patch`), not by aquaman. At the end the command names the plugin to install from the agent's own catalog. The plugin and `aquaman hermes setup` never read Hermes's `.env`.
+
+- An address you set yourself is left alone, and so is its key.
+- OpenClaw needs its plugin before the move, and keeps a backup of its settings that still holds the old key. The command names the file; delete it once everything works.
+- Hermes 0.21.4 or later is needed.
+- Moved OpenClaw settings were run on OpenClaw 2026.7.33, 2026.10.35 and 2026.12.10, with a model request and the Telegram calls going through aquaman. The Hermes move was run against a stand-in for the `hermes` program.
+
+## Look after them
+
+```bash
+aquaman keys                  # what is in the vault for which project, and when it was last used
+aquaman keys replace <id>     # type a new key from the vendor into a window; projects need no change
+aquaman keys restore <id>     # write the key back into the file, as plain text
+aquaman keys revoke <id>      # end a project's token at once; the key stays in the vault
+```
+
+`replace`, `restore` and `move` ask you in a window. All of them take `--json`; exit codes are 0 done, 1 not possible, 2 you said no, 3 nobody answered, 4 aquaman is not running.
+
+A [request policy](app-through-proxy.md) for the service applies to moved keys as well, and every request is in `aquaman audit tail` under the project's name.
+
+## Good to know
+
+- **aquaman has to run.** While it does not, the app's requests fail to connect. `aquaman start` starts it, `aquaman service install` starts it at every login ([details](autostart.md)).
+- **1Password through its desktop app** asks for Touch ID per terminal, so `aquaman start` does not start a background daemon on it. It prepares everything and tells you to run `aquaman daemon` in a terminal of your own.
+- **macOS may ask** whether Node may open your Desktop, Documents or Downloads folder when a project there is moved. aquaman needs that to change the file.
+- **Node from Homebrew and the Keychain:** Homebrew's Node is not signed by a fixed publisher, so after Homebrew upgrades it macOS asks again before it hands each stored key to it. "Always Allow" settles it until the next upgrade. Node from nodejs.org or nvm keeps its signature.
+- **Keys in several files** are moved file by file. The scan lists every place it found one in.

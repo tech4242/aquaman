@@ -76,8 +76,9 @@ export const NAV: { heading: string; slugs: string[]; labels?: Record<string, st
   { heading: 'For agents', slugs: ['agent-setup', 'approve'], labels: { 'agent-setup': 'The agent contract', approve: 'If your agent asked to install it' } },
   {
     heading: 'Hosts',
-    slugs: ['claude-code', 'codex', 'mcp', 'app-through-proxy', 'aws', 'openclaw', 'hermes', 'docker-sandboxes', 'openshell', 'helper-commands'],
+    slugs: ['move-keys', 'claude-code', 'codex', 'mcp', 'app-through-proxy', 'aws', 'openclaw', 'hermes', 'docker-sandboxes', 'openshell', 'helper-commands'],
     labels: {
+      'move-keys': 'Move keys out of .env files',
       'claude-code': 'Claude Code',
       codex: 'Codex',
       mcp: 'MCP servers',
@@ -118,6 +119,7 @@ export const NAV: { heading: string; slugs: string[]; labels?: Record<string, st
  * A page not listed here falls back to its heading and its first sentences.
  */
 const META: Record<string, { title?: string; description: string }> = {
+  'move-keys': { title: 'Move the keys out of your .env files', description: 'Find the API keys that lie in plain text on your machine and move them into your vault. Projects keep working with a local token.' },
   'agent-setup': { description: 'The contract for AI agents using aquaman: the commands, JSON output, statuses and exit codes for setting it up and requesting a credential.' },
   'approve': { description: 'What you agree to when your coding agent proposes aquaman: what it installs, what it changes on your machine, and how to undo it.' },
   'claude-code': { description: 'Use aquaman so Claude Code runs commands with your API keys without reading them: keys stay in your vault and output is redacted.' },
