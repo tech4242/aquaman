@@ -235,7 +235,7 @@ struct Connections: View {
         }
         wire(store.running && store.vault?.error == nil, from: 0.5, to: 0.5).frame(width: 40)
         tile(
-          "On this Mac", "aquaman", "water.waves", store.running ? "Running" : "Not running",
+          "On this Mac", "aquaman", "", store.running ? "Running" : "Not running",
           store.running ? .green : store.isOff ? .red : .secondary, main: true
         ) { store.page = .activity }
         ZStack {
@@ -315,12 +315,15 @@ struct Connections: View {
   ) -> some View {
     Button(action: open) {
       VStack(alignment: .leading, spacing: 3) {
-        Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(main ? Color.white : .teal).frame(width: 28, height: 28)
-          .background(
-            main ? AnyShapeStyle(Color.teal.gradient) : AnyShapeStyle(Color.teal.opacity(0.15)),
-            in: RoundedRectangle(cornerRadius: 7)
-          ).padding(.bottom, 5).accessibilityHidden(true)
+        Group {
+          if main {
+            AppMark()
+          } else {
+            Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(.teal).frame(width: 32, height: 32)
+              .background(Color.teal.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
+          }
+        }.padding(.bottom, 5).accessibilityHidden(true)
         Small(over)
         Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -402,24 +405,27 @@ struct TodoRow: View {
   }
 }
 
-/// The octopus in its sea, drawn in squares like the website. When the page
-/// opens the water rises and the octopus comes up; then the waves move on a
-/// square at a time, as long as someone works in the window.
+/// The octopus in its sea. When the page opens the water rises and the octopus
+/// comes up; then two swells pass and it rides them, as long as someone works
+/// in the window.
 struct Sea: View {
   let title: String, detail: String
   @Environment(\.accessibilityReduceMotion) private var still
   @Environment(\.colorScheme) private var scheme
   @Environment(\.controlActiveState) private var active
   @State private var here = false
+  @State private var tide = Tide()
+  private static let awake = Mascot.image(pixel: 5)
+  private static let asleep = Mascot.image(pixel: 5, asleep: true)
   private var moves: Bool { Motion.on && !still }
   var body: some View {
     let shown = here || !moves
-    TimelineView(.animation(minimumInterval: 0.4, paused: !moves || active == .inactive)) { t in
-      let beat = moves ? Int(t.date.timeIntervalSinceReferenceDate / 0.4) : 0
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: !moves || active == .inactive)) { t in
+      let now = moves ? tide.time(at: t.date) : 1
       HStack(spacing: 16) {
-        Image(nsImage: Mascot.image(pixel: 5, asleep: moves && beat % 13 == 0))
+        Image(nsImage: now.truncatingRemainder(dividingBy: 5.2) > 5.04 ? Self.asleep : Self.awake)
           .interpolation(.none).accessibilityHidden(true)
-          .offset(y: moves && beat / 3 % 2 == 0 ? -4 : 0).offset(y: shown ? 0 : 90)
+          .offset(y: 3 * sin(now * 1.3)).offset(y: shown ? 0 : 90)
           .animation(.spring(duration: 0.8, bounce: 0.45).delay(0.25), value: shown)
         VStack(alignment: .leading, spacing: 2) {
           Text(title).font(.system(size: 18, weight: .bold)).fixedSize(
@@ -433,25 +439,15 @@ struct Sea: View {
       .background {
         ZStack {
           sky
-          water(sea, top: 42, shift: beat / 2)
+          Swell(top: 46, height: 4, length: 210, shift: now * 16).fill(sea)
             .offset(y: shown ? 0 : 90).animation(.easeOut(duration: 0.7), value: shown)
-          water(deep, top: 92, shift: 3 - beat / 4)
+          Swell(top: 97, height: 5, length: 290, shift: -now * 10).fill(deep)
             .offset(y: shown ? 0 : 40).animation(.easeOut(duration: 0.9), value: shown)
         }
       }
     }
     .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine)
     .onAppear { here = true }
-  }
-  private func water(_ color: Color, top: Double, shift: Int) -> some View {
-    Canvas { g, size in
-      for i in 0...Int(size.width / 8) {
-        let y = top + [0, 0, 4, 8, 8, 4][((i + shift) % 6 + 6) % 6]
-        g.fill(
-          Path(CGRect(x: Double(i) * 8, y: y, width: 8.5, height: size.height - y)),
-          with: .color(color))
-      }
-    }
   }
   private var dark: Bool { scheme == .dark }
   private var sky: Color {
@@ -462,6 +458,33 @@ struct Sea: View {
   }
   private var deep: Color {
     dark ? Color(red: 0.03, green: 0.25, blue: 0.31) : Color(red: 0.02, green: 0.35, blue: 0.43)
+  }
+}
+
+/// The time that passed while the water moved, so that it goes on where it stopped.
+@MainActor private final class Tide {
+  private var passed = 0.0
+  private var last: Date?
+  func time(at date: Date) -> Double {
+    passed += min(0.1, max(0, date.timeIntervalSince(last ?? date)))
+    last = date
+    return passed
+  }
+}
+
+/// Water below a gentle wave that has moved on by `shift`.
+private struct Swell: Shape {
+  let top: Double, height: Double, length: Double, shift: Double
+  func path(in r: CGRect) -> Path {
+    Path { p in
+      p.move(to: CGPoint(x: r.minX, y: r.maxY))
+      for x in stride(from: r.minX, through: r.maxX + 4, by: 4) {
+        let at = (x + shift) / length * 2 * .pi
+        p.addLine(to: CGPoint(x: x, y: r.minY + top + height * (sin(at) + 0.35 * sin(2 * at + 1))))
+      }
+      p.addLine(to: CGPoint(x: r.maxX + 4, y: r.maxY))
+      p.closeSubpath()
+    }
   }
 }
 

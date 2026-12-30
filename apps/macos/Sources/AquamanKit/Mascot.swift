@@ -111,3 +111,12 @@ public enum Mascot {
     return image
   }
 }
+
+/// The app's icon, small: the octopus on its tile, in whole pixels.
+struct AppMark: View {
+  var body: some View {
+    Image(nsImage: Mascot.image(pixel: 2)).interpolation(.none).frame(width: 32, height: 32)
+      .background(
+        Color(red: 0.25, green: 0.76, blue: 0.75), in: RoundedRectangle(cornerRadius: 7))
+  }
+}
