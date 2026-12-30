@@ -16,7 +16,7 @@ Website and docs: **[aquaman.sh](https://aquaman.sh)**
 
 ```bash
 npm install -g aquaman-proxy aquaman-coder
-cd ~/code/my-app && aquaman init --agent claude-code      # or: codex, grok-build, antigravity
+cd ~/code/my-app && aquaman init --agent claude-code      # or: codex, grok-build, antigravity, copilot
 ```
 
 That is the whole setup for a coding agent. When a task needs a key, the agent runs `aquaman request aquaman://github/token --env GITHUB_TOKEN`, you type the value into a dialog, and from then on commands in that project get it injected while the transcript shows `[REDACTED:injected-value]`. If the key is already an item in your vault, `--from 'op://Private/GitHub/token'` points the reference at it and you approve the item instead of typing.
@@ -39,7 +39,7 @@ Three things aquaman does:
 2. **Limits what a key can do, for traffic through the proxy.** Per-service request policies decide which endpoints may be called, and a denied request never gets a credential. This covers OpenClaw, Hermes and any client pointed at the proxy. A coding agent's commands receive the key in their environment by default, so policies do not apply to them unless the app is [routed through the proxy](https://aquaman.sh/docs/app-through-proxy/).
 3. **Keeps evidence.** Every credential use goes into a log chained by SHA-256, so an altered or inserted entry is detectable (unless you switch the log off with `audit.enabled: false`).
 
-**Guides:** [move keys out of .env files](https://aquaman.sh/docs/move-keys/) · [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [Grok Build](https://aquaman.sh/docs/grok-build/) · [Antigravity](https://aquaman.sh/docs/antigravity/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
+**Guides:** [move keys out of .env files](https://aquaman.sh/docs/move-keys/) · [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [Grok Build](https://aquaman.sh/docs/grok-build/) · [Antigravity](https://aquaman.sh/docs/antigravity/) · [Copilot CLI](https://aquaman.sh/docs/copilot/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
 **Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not do](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
 
@@ -51,7 +51,7 @@ When a task needs an API key or token you do not have, aquaman is a way to get i
 
 ```bash
 npm install -g aquaman-proxy aquaman-coder                           # 1.0.0 or later
-aquaman init --agent claude-code --no-hooks --json                   # or: codex, grok-build, antigravity
+aquaman init --agent claude-code --no-hooks --json                   # or: codex, grok-build, antigravity, copilot
 aquaman request aquaman://github/token --env GITHUB_TOKEN --json
 aquaman-coder exec -- npm test                                       # any command that needs the key
 ```
@@ -70,7 +70,7 @@ Aquaman ships as four packages sharing one vault and one daemon, plus two host i
 |---|---|---|
 | **[`aquaman-proxy`](packages/proxy/)** | Core: vault, daemon, audit, policy, CLI. The piece everyone needs. | Always. |
 | **[`aquaman-plugin`](packages/plugin/)** | OpenClaw Gateway adapter. Spawns the proxy on Gateway startup; routes model and Telegram traffic through it; 28 builtin services across 6 auth modes. | If you run an OpenClaw Gateway. Also available at https://clawhub.ai/plugins/aquaman-plugin |
-| **[`aquaman-coder`](packages/coder/)** | AI coding-agent adapter. Project-scoped `aquaman://service/key` references resolved per Bash tool call. | If you use Claude Code, Codex, Grok Build or Antigravity. |
+| **[`aquaman-coder`](packages/coder/)** | AI coding-agent adapter. Project-scoped `aquaman://service/key` references resolved per Bash tool call. | If you use Claude Code, Codex, Grok Build, Antigravity or Copilot CLI. |
 | **[`aquaman-hermes`](packages/hermes/)** | Hermes agent-host plugin (Python; in the Hermes plugin catalog and on PyPI). Points Hermes at an opt-in, token-gated loopback listener via its native `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL`; adds an in-session `/aquaman-status` command, tool, and health probe. Isolation is proxy-side; the plugin holds no credentials. | If you run the Hermes agent host. `hermes plugins install aquaman --enable` |
 | **Docker Sandboxes** | Not a package: a separate path that needs only `aquaman-proxy`. Docker's own proxy injects the secrets; `aquaman get` supplies them from your vault, with the allow-list and audit log. | If you run agents in Docker Sandboxes. See [Quick Start 5](#5-docker-sandboxes-secrets-from-your-own-vault). |
 | **OpenShell** | Not a package: `aquaman daemon` becomes the OpenShell gateway's credential driver. OpenShell isolates the key from the sandbox; aquaman supplies it from your vault by reference, with the allow-list and audit log. | If you run agents in OpenShell sandboxes. See [Quick Start 6](#6-your-vault-as-the-openshell-credential-driver). |
@@ -111,7 +111,7 @@ Troubleshooting: `openclaw aquaman doctor`.
 ```bash
 npm install -g aquaman-proxy aquaman-coder
 cd ~/code/my-app
-aquaman init --agent claude-code                   # or: codex, grok-build, antigravity
+aquaman init --agent claude-code                   # or: codex, grok-build, antigravity, copilot
 aquaman request aquaman://github/token --env GITHUB_TOKEN
 ```
 
@@ -127,7 +127,7 @@ aquaman daemon &                                   # start the proxy
 aquaman credentials add github token               # store a secret yourself
 aquaman coder project add my-app --path ~/code/my-app \
   --env GITHUB_TOKEN=aquaman://github/token         # declare a project
-aquaman coder setup claude-code                    # install the hooks (or: codex, grok-build, antigravity)
+aquaman coder setup claude-code                    # install the hooks (or: codex, grok-build, antigravity, copilot)
 ```
 
 **See it for yourself:** restart Claude Code (or Codex), open a new session inside `~/code/my-app`, and ask the agent to run:
@@ -163,7 +163,7 @@ When Claude Code or Codex runs a shell command in `~/code/my-app`, aquaman's hoo
 
 **Claude Code sandbox:** it blocks Unix sockets by default, so `aquaman coder setup claude-code` allowlists the proxy socket on macOS (`sandbox.network.allowUnixSockets`). Linux and WSL2 ignore that list; there the setting that works is `sandbox.network.allowAllUnixSockets: true`.
 
-**Grok Build and Antigravity:** in the sandbox of the Grok Build app and of Antigravity a command cannot reach aquaman; it runs without its keys and says so, and the agent can ask to run it outside. Guides: [Grok Build](https://aquaman.sh/docs/grok-build/), [Antigravity](https://aquaman.sh/docs/antigravity/).
+**Grok Build, Antigravity and Copilot CLI:** in the sandbox of the Grok Build app, of Antigravity and of Copilot CLI a command cannot reach aquaman and runs without its keys. Let a command that needs one run outside the sandbox. Guides: [Grok Build](https://aquaman.sh/docs/grok-build/), [Antigravity](https://aquaman.sh/docs/antigravity/), [Copilot CLI](https://aquaman.sh/docs/copilot/).
 
 **Codex:** approve the aquaman hooks in Codex's startup hook review after setup (Codex skips new hooks until you trust them). Its sandbox also blocks the proxy socket by default; `aquaman coder setup codex` prints the `config.toml` permissions profile that allows it. Output that holds a secret is replaced before Codex reads it.
 
@@ -245,7 +245,7 @@ One daemon, `aquaman-proxy`, reads your vault and hands a key off in one of thre
 | | Forward and inject | Resolve | Hand to the host |
 |---|---|---|---|
 | What happens | aquaman adds the key to the outgoing request | one command, or a host at startup, gets the key in its environment | the host asks for the key and injects it at its own egress |
-| Used by | OpenClaw model keys and Telegram (`aquaman-plugin`), Hermes model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | Claude Code, Codex, Grok Build and Antigravity (`aquaman-coder`), Hermes project secrets (`aquaman-hermes`) | OpenShell, Docker Sandboxes |
+| Used by | OpenClaw model keys and Telegram (`aquaman-plugin`), Hermes model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | Claude Code, Codex, Grok Build, Antigravity and Copilot CLI (`aquaman-coder`), Hermes project secrets (`aquaman-hermes`) | OpenShell, Docker Sandboxes |
 | Who holds the key | aquaman only | that one process | the host, outside its sandbox |
 | Your vault as the source | yes | yes | yes |
 | Only what you set up for it | proxied services, or a service you routed an app to | references you approved | references you approved |

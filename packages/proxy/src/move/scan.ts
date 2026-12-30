@@ -476,6 +476,7 @@ function hostFiles(scan: Scan): HostFile[] {
     { file: path.join(process.env['CLAUDE_CONFIG_DIR'] || scan.home, '.claude.json'), host: 'Claude Code', form: 'text' },
     { file: at('.cursor', 'mcp.json'), host: 'Grok Build', form: 'json' },
     { file: at('.gemini', 'config', 'mcp_config.json'), host: 'Antigravity', form: 'json' },
+    { file: path.join(moved('COPILOT_HOME', '.copilot'), 'mcp-config.json'), host: 'Copilot CLI', form: 'json' },
     { file: path.join(moved('GROK_HOME', '.grok'), 'config.toml'), host: 'Grok Build', form: 'text' },
     { file: at('Library', 'Application Support', 'Claude', 'claude_desktop_config.json'), host: 'Claude Desktop', form: 'json' },
   ];
@@ -583,6 +584,8 @@ export function typedText(line: string): string | null {
   if (entry.type === 'USER_INPUT' && entry.source === 'USER_EXPLICIT' && typeof entry.content === 'string') {
     return /^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>/.exec(entry.content)?.[1] ?? entry.content;
   }
+  // Copilot CLI keeps what it added to the request beside it.
+  if (entry.type === 'user.message') return typeof entry.data?.content === 'string' ? entry.data.content : null;
   if (entry.type === 'event_msg' && entry.payload?.type === 'user_message') return typeof entry.payload.message === 'string' ? entry.payload.message : null;
   return null;
 }
@@ -614,6 +617,11 @@ function chatFiles(scan: Scan): string[] {
   const brain = path.join(scan.home, '.gemini', 'antigravity-cli', 'brain');
   for (const e of list(brain)) {
     const file = path.join(brain, e.name, '.system_generated', 'logs', 'transcript.jsonl');
+    if (e.isDirectory() && fs.existsSync(file)) out.push(file);
+  }
+  const copilot = path.join(process.env['COPILOT_HOME'] || path.join(scan.home, '.copilot'), 'session-state');
+  for (const e of list(copilot)) {
+    const file = path.join(copilot, e.name, 'events.jsonl');
     if (e.isDirectory() && fs.existsSync(file)) out.push(file);
   }
   return out;

@@ -269,6 +269,27 @@ enum Mark {
         "..kkkkkkkkkkkk..",
       ]
     ),
+    "copilot": (
+      ["k": 0x1F2328, "w": 0xFFFFFF, "v": 0xA371F7],
+      [
+        "..kkkkkkkkkkkk..",
+        ".kkkkkkkkkkkkkk.",
+        "kkkwwwwwwwwwwkkk",
+        "kkwwkkkwwkkkwwkk",
+        "kkwkkkkwwkkkkwkk",
+        "kkwkkkkwwkkkkwkk",
+        "kkwwkkkwwkkkwwkk",
+        "kkwwwwwkkwwwwwkk",
+        "kwwwwwwwwwwwwwwk",
+        "kwwkkkkkkkkkkwwk",
+        "kwwkkvkkkkvkkwwk",
+        "kwwkkvkkkkvkkwwk",
+        "kkwwkkkkkkkkwwkk",
+        "kkkwwwwwwwwwwkkk",
+        ".kkkkkkkkkkkkkk.",
+        "..kkkkkkkkkkkk..",
+      ]
+    ),
     "antigravity": (
       [
         "r": 0xF0503C, "o": 0xF98B2B, "y": 0xF9C22E, "g": 0x3BB35A, "t": 0x2FA6C9, "b": 0x3E82F7,

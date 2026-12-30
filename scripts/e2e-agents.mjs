@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Live check of the hooks with the real terminal programs of all four coding
- * agents: Claude Code, Codex, Grok Build and Antigravity.
+ * Live check of the hooks with the real terminal programs of the coding
+ * agents: Claude Code, Codex, Grok Build, Antigravity and Copilot CLI.
  *
- *   npm run build && node scripts/e2e-agents.mjs [claude|codex|grok|agy ...]
+ *   npm run build && node scripts/e2e-agents.mjs [claude|codex|grok|agy|copilot ...]
  *
  * They run headless against a stand-in model of this script, which asks for
  * one tool call and records what it is told of the result. No sign-in, no
@@ -31,13 +31,18 @@ for (const [name, pkg] of [['aquaman', 'proxy'], ['aquaman-coder', 'coder']]) {
   fs.writeFileSync(path.join(BIN, name), `#!/bin/sh\nexec "${process.execPath}" "${ROOT}/packages/${pkg}/dist/cli/index.js" "$@"\n`, { mode: 0o755 });
 }
 const which = (name) => { try { return execFileSync('/usr/bin/which', [name], { encoding: 'utf-8' }).trim(); } catch { return null; } };
-const PATH = [BIN, ...['claude', 'codex', 'grok', 'agy', 'node'].map(which).filter(Boolean).map((p) => path.dirname(p)), '/usr/bin', '/bin'].join(':');
+const PATH = [BIN, ...['claude', 'codex', 'grok', 'agy', 'copilot', 'node'].map(which).filter(Boolean).map((p) => path.dirname(p)), '/usr/bin', '/bin'].join(':');
 const env = (home, more = {}) => ({ HOME: home, PATH, TERM: 'dumb', AQUAMAN_CONFIG_DIR: CONFIG, ...more });
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 
 // ---- what each program is and how its API speaks ----
 
 const sse = (events) => events.map((e) => `${e.type ? `event: ${e.type}\n` : ''}data: ${JSON.stringify(e)}\n\n`).join('');
+/** One answer in the form of a chat completion. */
+const chat = (delta, call) => {
+  const chunk = (x) => ({ id: 'c', object: 'chat.completion.chunk', created: 1, model: 'm', ...x });
+  return sse([chunk({ choices: [{ index: 0, delta, finish_reason: null }] }), chunk({ choices: [{ index: 0, delta: {}, finish_reason: call ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })]) + 'data: [DONE]\n\n';
+};
 
 /**
  * `turn(body, ask)`: null for a request that is not the conversation, else
@@ -99,8 +104,7 @@ const PROGRAMS = {
       const delta = call
         ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'Shell', arguments: JSON.stringify({ command: cmd, description: 'x' }) } }] }
         : { role: 'assistant', content: 'finished' };
-      const chunk = (x) => ({ id: 'c', object: 'chat.completion.chunk', created: 1, model: 'm', ...x });
-      return { results, text: sse([chunk({ choices: [{ index: 0, delta, finish_reason: null }] }), chunk({ choices: [{ index: 0, delta: {}, finish_reason: call ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })]) + 'data: [DONE]\n\n' };
+      return { results, text: chat(delta, call) };
     },
     prepare: ({ home, url, deny }) => {
       write(path.join(home, '.grok/config.toml'), `[models]\ndefault = "standin"\n[model.standin]\nmodel = "m"\nbase_url = "${url}/v1"\nname = "Standin"\napi_key = "none"\ncontext_window = 128000\n${deny ? '[permission]\ndeny = ["Bash(touch *)"]\n' : ''}`);
@@ -121,6 +125,23 @@ const PROGRAMS = {
       write(path.join(home, '.gemini/antigravity-cli/settings.json'), JSON.stringify({ modelProvider: 'gemini', trustedWorkspaces: [proj], ...(deny ? { permissions: { deny: ['command(touch)'] } } : {}) }));
       return { args: ['--no-server', '--dangerously-skip-permissions', ...(sandbox ? ['--sandbox'] : []), '-p', 'go'], env: { GEMINI_API_KEY: 'made-up', GOOGLE_GEMINI_BASE_URL: url } };
     },
+  },
+  copilot: {
+    agent: 'copilot',
+    other: '{"data":[]}',
+    turn: (body, cmd) => {
+      if (!body.messages) return null;
+      const results = body.messages.filter((m) => m.role === 'tool').map((m) => m.content);
+      const call = results.length === 0 && (body.tools ?? []).some((t) => t.function?.name === 'bash');
+      const delta = call
+        ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: cmd, description: 'x' }) } }] }
+        : { role: 'assistant', content: 'finished' };
+      return { results, text: chat(delta, call) };
+    },
+    prepare: ({ url, deny, sandbox }) => ({
+      args: ['-p', 'go', '--allow-all-tools', ...(deny ? ['--deny-tool', 'shell(touch)'] : []), ...(sandbox ? ['--sandbox'] : [])],
+      env: { COPILOT_PROVIDER_BASE_URL: `${url}/v1`, COPILOT_PROVIDER_API_KEY: 'made-up', COPILOT_MODEL: 'm', COPILOT_OFFLINE: 'true' },
+    }),
   },
 };
 
@@ -188,7 +209,7 @@ async function agent(name) {
     run(name, 'aquaman-coder exec -- touch made.txt', { deny: true }),
     run(name, 'aquaman-coder exec -- touch made.txt'),
     run(name, './probe.sh', { files: probe, project: 'waits' }),
-    name === 'agy' || name === 'codex' ? run(name, './probe.sh', { files: probe, sandbox: true }) : null,
+    ['agy', 'codex', 'copilot'].includes(name) ? run(name, './probe.sh', { files: probe, sandbox: true }) : null,
     claude ? run(name, { tool: 'Monitor', input: { command: './probe.sh > seen.txt', description: 'x', timeout_ms: 5000, persistent: false } }, { files: probe }) : null,
     claude ? run(name, null, { files: { 'AGENTS.md': '# Rules\nTHE-PERSONS-OWN-RULES\n' }, init: true, project: 'own' }) : null,
     claude ? run(name, (proj) => ({ tool: 'Read', input: { file_path: path.join(proj, 'a.pdf') } }), { files: { 'a.pdf': bigPdf() } }) : null,
@@ -202,8 +223,9 @@ async function agent(name) {
   check('a deny rule also stops it behind a wrapper the agent wrote itself', !own.made('made.txt') && own.result !== 'null', own);
   check('without a rule that form runs', ownControl.made('made.txt'), ownControl);
   check('a key that is not approved is not there, and the command runs', none.result.includes('len=0'), none);
-  if (name !== 'agy') check('and the agent is told how to ask for it', none.all.includes('aquaman request aquaman://e2e/waits'), none);
-  if (boxed) check('in its sandbox the command runs without the key and says why', boxed.result.includes('the sandbox keeps this command from aquaman') && boxed.result.includes('len=0'), boxed);
+  if (!['agy', 'copilot'].includes(name)) check('and the agent is told how to ask for it', none.all.includes('aquaman request aquaman://e2e/waits'), none);
+  if (boxed && name === 'copilot') check('in its sandbox the command runs without the key', boxed.result.includes('len=0'), boxed);
+  else if (boxed) check('in its sandbox the command runs without the key and says why', boxed.result.includes('the sandbox keeps this command from aquaman') && boxed.result.includes('len=0'), boxed);
   if (monitor) check('a command under Monitor gets the value too', monitor.made('seen.txt') && fs.readFileSync(path.join(monitor.proj, 'seen.txt'), 'utf-8').includes(CANARY.length), monitor);
   if (notes) check('the instructions aquaman adds do not hide the project\'s AGENTS.md', notes.all.includes('THE-PERSONS-OWN-RULES') && notes.all.includes('aquaman request'), notes);
   if (pdf) check('a large PDF reaches the model as it is', pdf.all.includes('application/pdf') && !pdf.all.includes('[REDACTED:'), pdf);

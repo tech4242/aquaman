@@ -246,6 +246,7 @@ public struct Agent: Codable, Hashable, Identifiable {
       "claude-code": "https://claude.com/product/claude-code",
       "codex": "https://openai.com/codex/", "grok-build": "https://grok.com/product/build",
       "antigravity": "https://antigravity.google",
+      "copilot": "https://github.com/features/copilot/cli",
     ][name].flatMap(URL.init(string:))
   }
 }

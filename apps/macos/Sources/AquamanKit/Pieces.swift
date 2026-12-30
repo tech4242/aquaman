@@ -266,7 +266,7 @@ struct ChatSwitch: View {
   var body: some View {
     Switch(
       "Look in AI chats too", "For keys you typed to an agent on this Mac.", isOn: $store.chats
-    ).help("Claude Code, Codex, OpenClaw and Antigravity").onChange(of: store.chats) {
+    ).help("Claude Code, Codex, OpenClaw, Antigravity and Copilot CLI").onChange(of: store.chats) {
       if store.scan != nil { Task { await store.look() } }
     }
   }

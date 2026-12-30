@@ -1,7 +1,7 @@
 /**
  * aquaman-coder
  *
- * Vault adapter for AI coding agents (Claude Code, Codex, Grok Build, Antigravity).
+ * Vault adapter for AI coding agents (Claude Code, Codex, Grok Build, Antigravity, Copilot CLI).
  *
  * This package is the user-facing layer for the v0.12.0 coding-agent pivot.
  * It depends on `aquaman-proxy` (the canonical core daemon) for vault access
@@ -89,6 +89,7 @@ export {
   antigravityHookInstalled,
   antigravitySandboxOn,
 } from './adapters/antigravity/setup.js';
+export { COPILOT_HOOK_COMMAND, copilotHookInstalled, copilotHooksPath, installCopilotHooks, uninstallCopilotHooks } from './adapters/copilot/setup.js';
 
 export {
   type AgentsFileResult,

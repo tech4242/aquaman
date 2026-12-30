@@ -2,13 +2,13 @@
  * The form each agent gives its events and takes its answers in: one column
  * per program, one row per thing aquaman can say. The events are what the
  * programs sent when they were run (Claude Code 2.1.358, Codex 0.180.0, `grok`
- * 2.0.31, `agy` 1.6.5), and for the Grok Build app what its code sends.
+ * 2.0.31, `agy` 1.6.5, Copilot CLI 1.0.129), and for the Grok Build app what its code sends.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { HOSTS as ALL, type HookContext } from 'aquaman-coder';
+import { BrokerError, HOSTS as ALL, type HookContext } from 'aquaman-coder';
 
 const claudeCode = ALL['claude-code'].answer, codex = ALL.codex.answer, grokBuild = ALL['grok-build'].answer, antigravity = ALL.antigravity.answer;
 
@@ -108,6 +108,16 @@ const HOSTS: Record<string, Host> = {
     printed: (text) => ({ hookEventName: 'PostToolUse', toolCall: { name: 'read_file' }, result: text }),
     cleaned: { overwriteResult: 't [REDACTED:github-token]' },
   },
+  'Copilot CLI': {
+    answer: ALL.copilot.answer,
+    shell: (cwd) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: CMD, description: 'x' }, cwd }),
+    other: [{ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { command: CMD } }, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: CMD }, { hook_event_name: 'Stop' }],
+    run: { modifiedArgs: { command: RUN, description: 'x' } },
+    tell: null,
+    deny: { permissionDecision: 'deny', permissionDecisionReason: said },
+    printed: (text) => ({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_result: { result_type: 'success', text_result_for_llm: text } }),
+    cleaned: { modifiedResult: { resultType: 'success', textResultForLlm: 't [REDACTED:github-token]' } },
+  },
 };
 
 describe.each(Object.entries(HOSTS))('%s', (_name, h) => {
@@ -136,6 +146,11 @@ it.each([
   ['the workspace', () => ({ tool_input: { command: CMD }, workspace_roots: [proj] })],
 ])('the Grok Build app: the project is found by %s', async (_n, over) => {
   expect(await grokBuild({ hook_event_name: 'preToolUse', tool_name: 'Shell', ...over() }, ctx(KEY))).toHaveProperty('updated_input');
+});
+
+it('a hook that runs inside the sandbox wraps the command, which then says itself that it has no keys', async () => {
+  const boxed = { health: async () => { throw new BrokerError('blocked', { code: 'socket_blocked' }); } };
+  expect(await ALL.copilot.answer(HOSTS['Copilot CLI']!.shell(proj), ctx(boxed))).toEqual(HOSTS['Copilot CLI']!.run);
 });
 
 it('Antigravity: the project is found by the workspace when no directory is named', async () => {

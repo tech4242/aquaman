@@ -14,7 +14,7 @@
         {
           "file": "/Users/ada/.openclaw/openclaw.json",
           "lines": [
-            "models › providers › anthropic › baseUrl: http://127.0.0.1:59514/anthropic"
+            "models › providers › anthropic › baseUrl: http://127.0.0.1:61082/anthropic"
           ]
         }
       ],
@@ -34,7 +34,7 @@
           "file": "/Users/ada/.hermes/.env",
           "lines": [
             "AQUAMAN_LOOPBACK_TOKEN: a local token, not the key",
-            "ANTHROPIC_BASE_URL: http://127.0.0.1:59514/anthropic",
+            "ANTHROPIC_BASE_URL: http://127.0.0.1:61082/anthropic",
             "ANTHROPIC_API_KEY: a local token, not the key"
           ]
         }
@@ -101,6 +101,13 @@
     {
       "name": "antigravity",
       "title": "Antigravity",
+      "program": "missing",
+      "version": null,
+      "connected": false
+    },
+    {
+      "name": "copilot",
+      "title": "Copilot CLI",
       "program": "missing",
       "version": null,
       "connected": false

@@ -4,7 +4,7 @@
  *
  * Subcommands:
  *   setup <agent>      Install hook configuration for a coding agent
- *                      (claude-code, codex, grok-build, antigravity)
+ *                      (claude-code, codex, grok-build, antigravity, copilot)
  *   project list       List configured projects
  *   project add        Add a project (interactive or flags)
  *   project remove     Remove a project

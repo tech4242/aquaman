@@ -20,7 +20,7 @@ Which mechanism applies, and where the key ends up:
 - **Any other command run by a coding agent:** the key is set in that one command's environment and its output is redacted. That is the same kind of protection as `op run`.
 - **Docker Sandboxes and OpenShell:** they do the isolating. aquaman supplies the value from the vault by reference, with an allow-list and an audit entry.
 
-This page covers Claude Code, Codex, Grok Build and Antigravity. For the other hosts the setup is the person's: see the "If you are an agent" section of the [OpenClaw](openclaw.md), [Hermes](hermes.md), [Docker Sandboxes](docker-sandboxes.md) and [OpenShell](openshell.md) guides.
+This page covers Claude Code, Codex, Grok Build, Antigravity and Copilot CLI. For the other hosts the setup is the person's: see the "If you are an agent" section of the [OpenClaw](openclaw.md), [Hermes](hermes.md), [Docker Sandboxes](docker-sandboxes.md) and [OpenShell](openshell.md) guides.
 
 If aquaman is not installed or the project is not set up, ask before you install or run anything. Tell the user it installs two npm packages, starts a local daemon and registers this directory, and give them [what they are agreeing to](approve.md). If it is already set up (`aquaman coder status --json` shows this directory as a project), go straight to step 2.
 
@@ -29,7 +29,7 @@ If aquaman is not installed or the project is not set up, ask before you install
 ```bash
 npm install -g aquaman-proxy aquaman-coder    # if `aquaman` is not installed
 cd <the project directory>
-aquaman init --agent claude-code --no-hooks --json       # or: codex, grok-build, antigravity
+aquaman init --agent claude-code --no-hooks --json       # or: codex, grok-build, antigravity, copilot
 ```
 
 The packages are `aquaman-proxy` and `aquaman-coder`; the command they install is `aquaman`. The npm package named `aquaman` is an unrelated project: do not install it or run `npx aquaman`.
@@ -308,7 +308,7 @@ What the user should know before agreeing:
 **Undo.**
 
 ```bash
-aquaman coder setup claude-code --uninstall    # or: codex, grok-build, antigravity. Removes the hooks
+aquaman coder setup claude-code --uninstall    # or: codex, grok-build, antigravity, copilot. Removes the hooks
 aquaman coder project remove <name>            # forgets the project and its bindings
 aquaman stop                                   # stops the daemon
 ```

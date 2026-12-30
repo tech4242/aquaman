@@ -55,14 +55,14 @@ describe('cli-core: aquaman init --agent', () => {
     expect(parsed(r.stdout)).toMatchObject({
       ok: false,
       agent: 'cursor',
-      error: 'Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity',
+      error: 'Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity, copilot',
       fix: expect.stringContaining('aquaman init --agent claude-code'),
       human_steps: [],
     });
 
     const text = await init(['cursor']);
     expect(text.code).toBe(1);
-    expect(text.stderr).toContain('Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity');
+    expect(text.stderr).toContain('Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity, copilot');
     expect(text.stderr).toContain('→ aquaman init --agent claude-code');
     expect(text.stdout).toBe('');
     expect(fs.existsSync(configFile())).toBe(false);

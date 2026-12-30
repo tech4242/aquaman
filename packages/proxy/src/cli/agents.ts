@@ -29,9 +29,9 @@ import { vaultLines } from './vaults.js';
 import { agentKeys, noAnswer, type KeyCliHelpers } from './keys.js';
 
 /** What a program says to `--version`: the version it names, if any, and whether it ran at all. */
-function versionOf(program: string, env: NodeJS.ProcessEnv): Promise<{ version: string | null; starts: boolean }> {
+function versionOf(program: string, env: NodeJS.ProcessEnv): Promise<{ version: string | null; starts: boolean; said: string }> {
   return new Promise((done) => {
-    execFile(program, ['--version'], { timeout: 20_000, env }, (err, out) => done({ version: String(out).match(/\d+\.\d+[\w.-]*/)?.[0] ?? null, starts: err === null }));
+    execFile(program, ['--version'], { timeout: 20_000, env }, (err, out) => done({ version: String(out).match(/\d+\.\d+(?:[\w.-]*\w)?/)?.[0] ?? null, starts: err === null, said: String(out) }));
   });
 }
 
@@ -157,6 +157,7 @@ async function coding(name: CodingAgent, coder: Promise<CoderSays>, keys: Promis
   if (!found) return missing(name, title);
   const wrote = wroteForCoding(name);
   const said = found.command === null ? null : await versionOf(found.command, helperEnv());
+  if (said?.starts && CODING[name].says?.test(said.said) === false) return missing(name, title);
   if (said?.starts === false) return broken(name, title, command, wrote);
   const says = await coder;
   const own = (says as Record<string, { connected: boolean | null; problem?: Agent['problem'] }>)[name];

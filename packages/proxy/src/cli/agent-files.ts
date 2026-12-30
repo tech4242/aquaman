@@ -16,9 +16,9 @@ import { isOurAddress } from '../move/openclaw-routes.js';
 import { isAquamanRef, isAquamanSecretsProvider } from '../openclaw/secretref.js';
 
 export interface Wrote { file: string; lines: string[] }
-export type CodingAgent = 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
+export type CodingAgent = 'claude-code' | 'codex' | 'grok-build' | 'antigravity' | 'copilot';
 
-interface Coding { title: string; command: string; /** The macOS app's folder name. */ app?: string; files: () => string[]; /** Where it finds skills. */ skills: () => string }
+interface Coding { title: string; command: string; /** The macOS app's folder name. */ app?: string; /** What it calls itself, where another program has the same command. */ says?: RegExp; files: () => string[]; /** Where it finds skills. */ skills: () => string }
 const home = (...p: string[]): string => path.join(os.homedir(), ...p);
 
 /** The coding agents, and the files `aquaman-coder setup` writes for each. */
@@ -28,6 +28,7 @@ export const CODING: Record<CodingAgent, Coding> = {
   codex: { title: 'Codex', command: 'codex', files: () => [path.join(process.env['CODEX_HOME'] || home('.codex'), 'hooks.json')], skills: shared },
   'grok-build': { title: 'Grok Build', command: 'grok', app: 'Grok Build.app', files: () => [path.join(process.env['GROK_HOME'] || home('.grok'), 'hooks', 'aquaman.json'), home('.cursor', 'hooks.json')], skills: shared },
   antigravity: { title: 'Antigravity', command: 'agy', app: 'Antigravity.app', files: () => [home('.gemini', 'config', 'hooks.json')], skills: shared },
+  copilot: { title: 'Copilot CLI', command: 'copilot', says: /GitHub Copilot/, files: () => [path.join(process.env['COPILOT_HOME'] || home('.copilot'), 'hooks', 'aquaman.json')], skills: shared },
 };
 export const isCoding = (name: string): name is CodingAgent => Object.hasOwn(CODING, name);
 
@@ -42,7 +43,7 @@ export function codingProgram(name: CodingAgent): { command: string | null } | n
 const readJson = (file: string): unknown => { try { return JSON.parse(fs.readFileSync(file, 'utf-8')); } catch { return null; } };
 
 const HOOK = /aquaman[- ]coder hook/;
-const PLAIN_HOOK = /^aquaman[- ]coder hook(?: --host [a-z-]+)?$/;
+const PLAIN_HOOK = /^aquaman[- ]coder hook(?: --host [a-z-]+)?(?: \|\| true)?$/;
 
 /** The hooks and the sandbox's socket entry in an agent's settings, wherever they stand. */
 export function hookLines(settings: unknown, socket: string): string[] {

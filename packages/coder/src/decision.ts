@@ -6,7 +6,7 @@
 
 import { redact, redactDeep } from 'aquaman-proxy';
 import { projectAt, ProjectError, parseRef } from './projects.js';
-import { BrokerClient } from './broker-client.js';
+import { BrokerClient, BrokerError } from './broker-client.js';
 import type { CodingAgent } from './hosts.js';
 
 export interface HookContext {
@@ -65,6 +65,8 @@ export function isAquamanCommand(command: string): boolean {
  */
 const shellQuote = (s: string): string => `'${s.replaceAll("'", `'"'"'`)}'`;
 
+const wrap = (command: string): string => withPermissionTail(`${WRAPPER} sh -c ${shellQuote(command)}`, command);
+
 export async function decide(agent: CodingAgent, command: unknown, cwd: string, ctx: HookContext = {}): Promise<Verdict> {
   if (typeof command !== 'string' || command === '') return null;
 
@@ -98,6 +100,9 @@ export async function decide(agent: CodingAgent, command: unknown, cwd: string, 
     // handling. While the proxy is up they are wrapped like any other
     // command, which keeps `aquaman get` output under value redaction.
     if (isAquamanCommand(command)) return null;
+    // This hook runs inside the host's sandbox. `exec` meets the same wall,
+    // runs the command without its keys and says so.
+    if (err instanceof BrokerError && err.code === 'socket_blocked') return { run: wrap(command) };
     // The client's own hint names the foreground command; the one below is the one an agent can use.
     const reason = (err as Error).message.split('Start it with:')[0]!.trim().replace(/\.$/, '');
     return {
@@ -131,7 +136,7 @@ export async function decide(agent: CodingAgent, command: unknown, cwd: string, 
   }
 
   return {
-    run: withPermissionTail(`${WRAPPER} sh -c ${shellQuote(command)}`, command),
+    run: wrap(command),
     tell: `aquaman: wrapped command under \`${WRAPPER}\` so credentials (${names.join(', ')}) are injected ` +
       `from the vault only for the duration of this command.`,
   };

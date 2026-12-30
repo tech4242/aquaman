@@ -8,10 +8,10 @@ A key leaves the daemon in one of three ways, and every integration is one of th
 
 The keys that lie in `.env` files are dealt with before any of that (2.0): `scan` finds them, `move` puts them into the vault and leaves a local token in the file, and the app is a client of the forwarding path. See "Keys in files".
 
-Four integration paths with code of their own (the public pages list eight hosts: Claude Code, Codex, Grok Build and Antigravity share the coder path, and Docker Sandboxes needs no code, it runs `aquaman get`; an app routed with `--via-proxy` is part of the coder path):
+Four integration paths with code of their own (the public pages list eight hosts: Claude Code, Codex, Grok Build, Antigravity and Copilot CLI share the coder path, and Docker Sandboxes needs no code, it runs `aquaman get`; an app routed with `--via-proxy` is part of the coder path):
 
 1. **OpenClaw Gateway** (`aquaman-plugin`, npm + ClawHub). LLM providers and channel credentials, 28 builtin services across 6 auth modes.
-2. **Coding agents** (`aquaman-coder`, v0.12.0+, npm). Claude Code, Codex since v0.16.0, Grok Build and Antigravity since v2.0.0. Per-tool-call materialization through `/broker/resolve`.
+2. **Coding agents** (`aquaman-coder`, v0.12.0+, npm). Claude Code, Codex since v0.16.0, Grok Build, Antigravity and Copilot CLI since v2.0.0. Per-tool-call materialization through `/broker/resolve`.
 3. **Hermes** (`aquaman-hermes`, v0.13.0+, Hermes plugin catalog and PyPI). A Python host with no transport hook, so isolation is proxy-side: a token-gated loopback listener plus (v0.14.0+) an `aquaman` secret source for project secrets.
 4. **OpenShell** (v0.17.0+, no extra package; the project moved from NVIDIA to `ai-openshell/openshell`). `aquaman daemon` serves OpenShell's external credential driver protocol; OpenShell isolates, aquaman sources, scopes and audits.
 
@@ -213,7 +213,7 @@ SecretRef is OpenClaw's canonical credential surface (#82326); auth-profiles.jso
 - **A command the agent wrapped in `aquaman-coder exec` itself gets the tail too**, so that a rule on the command sees it.
 - **`exec` in a sandbox that keeps it from the socket runs the command without its keys** and says so on stderr.
 - No version checks for the agents: they update themselves, and what is supported is the current version.
-- `node scripts/e2e-agents.mjs [claude|codex|grok|agy]` runs the four real programs against a real daemon and vault with a stand-in model, no sign-in: value set, output redacted, exit status, a deny rule with its control (on a command with a quote in it), the self-written `exec`, a token printed from a file, a key that is not approved, the sandbox, and for Claude Code also Monitor, a project's own `AGENTS.md` and a large PDF. Passed on Claude Code 2.1.358, Codex 0.180.0, `grok` 2.0.31 and `agy` 1.6.5 (2026-12-30). Run it before a release and after any change in an adapter.
+- `node scripts/e2e-agents.mjs [claude|codex|grok|agy|copilot]` runs the five real programs against a real daemon and vault with a stand-in model, no sign-in: value set, output redacted, exit status, a deny rule with its control (on a command with a quote in it), the self-written `exec`, a token printed from a file, a key that is not approved, the sandbox, and for Claude Code also Monitor, a project's own `AGENTS.md` and a large PDF. Passed on Claude Code 2.1.358, Codex 0.180.0, `grok` 2.0.31 `agy` 1.6.5 and Copilot CLI 1.0.129 (2026-12-30). Run it before a release and after any change in an adapter.
 
 A project maps paths to env vars keyed by `aquaman://service/key`. The hook rewrites `Bash` commands to run under `aquaman-coder exec --`, which resolves each ref, injects values into the subprocess only, and pipes output through the redactor. The redactor scrubs each injected value verbatim (any shape), then applies BUILTIN_PATTERNS for secrets the child surfaced itself. Output is redacted as a stream (`createStreamRedactor()`); redacting chunk by chunk would let both halves of a split value through.
 
@@ -282,6 +282,14 @@ Grok Build is the renamed Cursor: a terminal program `grok` and an app (3.36.19)
 - PreToolUse has no field for a word to the agent, so a command that runs without credentials runs without one.
 - The terminal sandbox (`--sandbox`, `enableTerminalSandbox`, on in auto mode) blocks the socket, and file rules on its path do not open it. The hook does not set `BypassSandbox`: leaving the sandbox is the host's question to the person. `sandboxSocketHint()` tells the agent.
 
+### Copilot CLI hook contract (1.0.129, run 2026-12-30 with a stand-in API as the model)
+
+- A file of our own, `$COPILOT_HOME/hooks/aquaman.json` (default `~/.copilot`), `{ version: 1, hooks: { PreToolUse: [{ type, matcher, command, timeoutSec }] } }`. No trust step. Written with a capital, the events carry `hook_event_name` and call the shell tool `Bash`; the answers have Copilot's own names (`permissionDecision`, `modifiedArgs`, `modifiedResult`). `modifiedArgs` stands in for all arguments. A command that ends with an error status is still a success for PostToolUse.
+- **A PreToolUse hook that ends with an error refuses the call**, and with its sandbox on Copilot runs the hook inside it, where the home directory cannot be read and the hook does not start. So the command ends in `|| true`: such a command runs without keys. A refusal of ours is an answer with status 0 and holds.
+- Permission rules see the rewritten command, so the tail applies: `--deny-tool 'shell(touch)'` held for a wrapped command. PreToolUse has no field for a word to the agent.
+- `COPILOT_PROVIDER_BASE_URL` with `COPILOT_OFFLINE=true` runs it without a sign-in.
+- AWS has a program called `copilot` too, so `--version` has to name GitHub (`says` in `CODING`).
+
 ### Claude Code sandbox
 
 The sandbox denies every Unix-socket connect unless allowlisted, so a sandboxed `exec` cannot reach the broker by default (verified with `@anthropic-ai/sandbox-runtime` 0.0.76: default settings give `connect EPERM`; file-read rules never gate the connect).
@@ -295,7 +303,7 @@ The sandbox denies every Unix-socket connect unless allowlisted, so a sandboxed 
 
 Two commands exist so an agent can set aquaman up and obtain credentials without a person typing in a terminal and without the agent handling a secret. Both print JSON with `--json`; the contract is `docs/agent-setup.md`.
 
-- `aquaman init --agent claude-code|codex|grok-build|antigravity` (proxy CLI, `initForAgent()`): creates the config with the auto-detected backend if there is none, starts the daemon detached if it is not running, then delegates to `aquaman-coder init`, which registers the current directory as a project, installs the hooks, installs the `aquaman-credentials` skill and writes a marked block into `CLAUDE.md` or `AGENTS.md` (`packages/coder/src/agent-setup.ts`). Never prompts, never takes a secret, safe to repeat. Things only a person can do come back in `human_steps`.
+- `aquaman init --agent claude-code|codex|grok-build|antigravity|copilot` (proxy CLI, `initForAgent()`): creates the config with the auto-detected backend if there is none, starts the daemon detached if it is not running, then delegates to `aquaman-coder init`, which registers the current directory as a project, installs the hooks, installs the `aquaman-credentials` skill and writes a marked block into `CLAUDE.md` or `AGENTS.md` (`packages/coder/src/agent-setup.ts`). Never prompts, never takes a secret, safe to repeat. Things only a person can do come back in `human_steps`.
 - `--no-hooks` on either `init` installs no hook and writes nothing to the host's settings. `init` reports `mode: exec` and the agent runs commands that need credentials as `aquaman-coder exec -- <command>`; the instructions block is the exec variant (`agentsBlock('exec')`) and the skill, which is user-level and shared by projects in both modes, explains both. Hooks already installed are user-level and keep wrapping, so the run reports `mode: hook` and leaves them. This is the form the docs tell an agent to use unprompted: no host setting and no permission prompt changes. It gives up PostToolUse redaction of other tools' output and the sandbox socket allowlist entry.
 - **Routing the agent's app through the proxy (`--via-proxy`).** `aquaman-coder bind NAME=ref --via-proxy URL_ENV [--base-path /v1]` (and `aquaman request ... --via-proxy`) records `routes.NAME = { url_env, base_path }` beside the env map in `projects.yaml`. For a routed binding `exec` calls `POST /broker/route` instead of `/broker/resolve`: `NAME` gets the route token, `URL_ENV` gets `http://127.0.0.1:<port>/<service><base_path>`, and the credential value is never fetched into `exec` or the command. Rules:
   - **The route token is not the loopback token.** It is made per daemon start (`aqm_rt_`, memory only) and accepted on the loopback listener only for forwarding to a routed service. Every `/broker/*` and `/_*` path answers it 401 or 404. The loopback token also opens `/broker/resolve`, which a routed program is not to reach.

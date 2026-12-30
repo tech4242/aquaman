@@ -7,14 +7,15 @@ import { host as claudeCode } from './adapters/claude-code/index.js';
 import { host as codex } from './adapters/codex/index.js';
 import { host as grokBuild } from './adapters/grok-build/index.js';
 import { host as antigravity } from './adapters/antigravity/index.js';
+import { host as copilot } from './adapters/copilot/index.js';
 import type { Check, Host, Problem } from './adapters/host.js';
 import { readSettings, type Json } from './adapters/settings-file.js';
 
-export const CODING_AGENTS = ['claude-code', 'codex', 'grok-build', 'antigravity'] as const;
+export const CODING_AGENTS = ['claude-code', 'codex', 'grok-build', 'antigravity', 'copilot'] as const;
 export type CodingAgent = (typeof CODING_AGENTS)[number];
 export const isCodingAgent = (name: string): name is CodingAgent => (CODING_AGENTS as readonly string[]).includes(name);
 
-export const HOSTS: Record<CodingAgent, Host> = { 'claude-code': claudeCode, codex, 'grok-build': grokBuild, antigravity };
+export const HOSTS: Record<CodingAgent, Host> = { 'claude-code': claudeCode, codex, 'grok-build': grokBuild, antigravity, copilot };
 
 /** What `status --json` says of each; the proxy's `aquaman agents`, and so the Mac app, take it from there. */
 export interface AgentState {

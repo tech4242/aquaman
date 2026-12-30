@@ -161,7 +161,7 @@ describe('aquaman-coder CLI', () => {
     it('refuses an agent it does not know and writes nothing', async () => {
       const r = await run(['setup', 'cursor']);
       expect(r.code).toBe(1);
-      expect(r.stderr).toContain('Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity');
+      expect(r.stderr).toContain('Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity, copilot');
       expect(fs.existsSync(settingsPath())).toBe(false);
       expect(fs.existsSync(hooksPath())).toBe(false);
     }, T);
@@ -320,7 +320,7 @@ describe('aquaman-coder CLI', () => {
     it('init rejects an unknown agent in plain text', async () => {
       const r = await run(['init', '--agent', 'cursor']);
       expect(r.code).toBe(1);
-      expect(r.stderr.trim()).toBe('Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity');
+      expect(r.stderr.trim()).toBe('Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity, copilot');
       expect(r.stdout).toBe('');
       expect(fs.existsSync(projectsPath())).toBe(false);
     }, T);
@@ -528,7 +528,7 @@ describe('aquaman-coder CLI', () => {
       expect(r.stdout).toContain('✗ proxy running');
       expect(r.stdout).toContain('→ aquaman start');
       expect(r.stdout).toContain('✗ agent hooks  no coding agent is connected to aquaman');
-      expect(r.stdout).toContain('→ aquaman agents connect claude-code   (or: codex, grok-build, antigravity)');
+      expect(r.stdout).toContain('→ aquaman agents connect claude-code   (or: codex, grok-build, antigravity, copilot)');
       expect(r.stdout).toContain('2 issues found. Fix the above and re-run `aquaman coder doctor`.');
     }, T);
 
@@ -636,7 +636,7 @@ describe('aquaman-coder CLI', () => {
       expect(r.stdout).toContain('aquaman-coder status');
       expect(r.stdout).toContain('Projects: none configured');
       expect(r.stdout).toContain('Add one: aquaman coder project add <name>');
-      for (const title of ['Claude Code', 'Codex', 'Grok Build', 'Antigravity']) expect(r.stdout).toContain(`${title}: not connected`);
+      for (const title of ['Claude Code', 'Codex', 'Grok Build', 'Antigravity', 'Copilot CLI']) expect(r.stdout).toContain(`${title}: not connected`);
       expect(r.stdout).not.toContain(hooksPath());
       expect(r.stdout).toContain(`Broker: unreachable (Cannot reach aquaman proxy at ${sock()}`);
     }, T);
@@ -703,7 +703,7 @@ describe('aquaman-coder CLI', () => {
       expect(report.current_project).toBe('app');
       expect(report.projects).toEqual([{ name: 'app', paths: [proj], env: { A: 'aquaman://a/k' }, routes: {} }]);
       expect(report.agents.map((a: any) => [a.name, a.title, a.connected])).toEqual([
-        ['claude-code', 'Claude Code', false], ['codex', 'Codex', false], ['grok-build', 'Grok Build', false], ['antigravity', 'Antigravity', false]]);
+        ['claude-code', 'Claude Code', false], ['codex', 'Codex', false], ['grok-build', 'Grok Build', false], ['antigravity', 'Antigravity', false], ['copilot', 'Copilot CLI', false]]);
       expect(report.agents[0].paths).toEqual([settingsPath()]);
       expect(report.broker).toEqual({ reachable: true, version: '9.9.9', socket: sock() });
       expect(r.out).not.toContain('stored-value-3');

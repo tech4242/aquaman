@@ -108,8 +108,8 @@ async function planHost(host: AgentHost, helpers: KeyCliHelpers): Promise<Work |
 /** What a person says to an agent to begin. The skill tells it the rest. */
 const SAY = 'Set this project up with aquaman';
 
-/** The two whose sandbox has no setting that opens one socket. */
-const boxed = (agent: CodingAgent): boolean => agent === 'grok-build' || agent === 'antigravity';
+/** Those whose sandbox has no setting that opens one socket. */
+const boxed = (agent: CodingAgent): boolean => agent === 'grok-build' || agent === 'antigravity' || agent === 'copilot';
 
 function planCoding(agent: CodingAgent): Work | Refused {
   const title = titleOf(agent);
@@ -174,7 +174,7 @@ const failing = (json: boolean) => (r: Refused): never => {
 
 export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
   agents.command('connect <name>')
-    .description('Connect an agent (openclaw, hermes, claude-code, codex, grok-build, antigravity) to the keys in your vault. Safe to repeat')
+    .description('Connect an agent (openclaw, hermes, claude-code, codex, grok-build, antigravity, copilot) to the keys in your vault. Safe to repeat')
     .option('--preview', 'Say what will change, and change nothing')
     .option('--accept-capabilities', 'openclaw: you agree to what aquaman\'s plugin may do, as --preview lists it')
     .option('--json', 'Print one JSON object and nothing else')
@@ -182,7 +182,7 @@ export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
     .action(async (name: string, opts: { preview?: boolean; acceptCapabilities?: boolean; json?: boolean }) => {
       const json = Boolean(opts.json ?? agents.opts()['json']);
       const fail = failing(json);
-      if (!isAgentHost(name) && !isCoding(name)) return fail({ error: 'Give an agent: openclaw, hermes, claude-code, codex, grok-build or antigravity', code: 'agent_invalid' });
+      if (!isAgentHost(name) && !isCoding(name)) return fail({ error: 'Give an agent: openclaw, hermes, claude-code, codex, grok-build, antigravity or copilot', code: 'agent_invalid' });
       const agent: AgentName = name;
       // A hook without a running aquaman refuses commands, so it runs before anything is changed.
       if (!opts.preview) await helpers.bringUp(json, isAgentHost(agent));
@@ -214,13 +214,13 @@ export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
     });
 
   agents.command('disconnect <name>')
-    .description('Take aquaman\'s hook out of a coding agent\'s settings again (claude-code, codex, grok-build, antigravity). Nothing else in them changes')
+    .description('Take aquaman\'s hook out of a coding agent\'s settings again (claude-code, codex, grok-build, antigravity, copilot). Nothing else in them changes')
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (name: string, opts: { json?: boolean }) => {
       const json = Boolean(opts.json ?? agents.opts()['json']);
       const fail = failing(json);
       if (isAgentHost(name)) return fail({ error: `${titleOf(name)} gets its keys through a token of its own, and that is what ends its access`, code: 'has_switch', fix: `Run: aquaman agents off ${name}` });
-      if (!isCoding(name)) return fail({ error: 'Give an agent: claude-code, codex, grok-build or antigravity', code: 'agent_invalid' });
+      if (!isCoding(name)) return fail({ error: 'Give an agent: claude-code, codex, grok-build, antigravity or copilot', code: 'agent_invalid' });
       const coder = findOnPath('aquaman-coder');
       if (!coder) return fail({ error: 'aquaman-coder is not installed', code: 'coder_missing', fix: 'Run: npm install -g aquaman-coder' });
       const done = await run(coder, ['setup', name, '--uninstall'], helperEnv());

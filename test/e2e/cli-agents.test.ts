@@ -111,7 +111,7 @@ describe('aquaman agents', () => {
         { project: 'shop', name: 'NPM_TOKEN', service: 'npm', key: 'token', routed: false, state: 'missing' },
         { project: 'shop', name: 'WAITS', service: 'linear', key: 'key', routed: false, state: 'needs_approval' },
       ], wrote: [{ file: `${home}/.claude/settings.json`, lines: ['hooks › PreToolUse: aquaman-coder hook', 'hooks › PreToolUse: a command that runs aquaman', `sandbox › network › allowUnixSockets: ${home}/proxy.sock`] }] },
-      ...[['codex', 'Codex'], ['grok-build', 'Grok Build'], ['antigravity', 'Antigravity']].map(([name, title]) => ({ name, title, program: 'missing', version: null, connected: false })),
+      ...[['codex', 'Codex'], ['grok-build', 'Grok Build'], ['antigravity', 'Antigravity'], ['copilot', 'Copilot CLI']].map(([name, title]) => ({ name, title, program: 'missing', version: null, connected: false })),
     ]);
     for (const never of [SHARED, SECRET, '/mine.sock']) expect(r.out).not.toContain(never);
     expectAppContract('agents', r.json, home);
@@ -121,7 +121,7 @@ describe('aquaman agents', () => {
     // What is left of a Python program whose Python was removed.
     fs.writeFileSync(path.join(bin, command), '#!/nowhere/python3\n', { mode: 0o755 });
     const r = await run('agents', '--json');
-    expect(r.json.agents).toHaveLength(6);
+    expect(r.json.agents).toHaveLength(7);
     expect(r.json.agents.find((a: any) => a.name === name)).toMatchObject({ program: 'does_not_start', version: null, connected: null, problem: { fix: `${command} --version` } });
     expect((await run('agents')).out).toMatch(/does not start/);
   }, 60_000);
@@ -136,7 +136,7 @@ describe('aquaman agents', () => {
     expect([await call(SHARED), await call(hermes)]).toEqual([403, 200]);
     expect(r.out).not.toMatch(/aqm_/);
     const listed = await run('agents', '--json');
-    expect(listed.json.agents.map((a: any) => [a.name, a.access])).toEqual([['openclaw', 'off'], ['hermes', 'on'], ['claude-code', undefined], ['codex', undefined], ['grok-build', undefined], ['antigravity', undefined]]);
+    expect(listed.json.agents.map((a: any) => [a.name, a.access])).toEqual([['openclaw', 'off'], ['hermes', 'on'], ['claude-code', undefined], ['codex', undefined], ['grok-build', undefined], ['antigravity', undefined], ['copilot', undefined]]);
   }, 60_000);
 
   it('cutting Hermes off gives OpenClaw its own token, which its resolver then answers with', async () => {

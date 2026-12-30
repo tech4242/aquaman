@@ -90,7 +90,7 @@ If you do not know which applies, \`aquaman-coder exec -- <command>\` works in b
 ## Setup, once per project
 
 \`\`\`bash
-aquaman init --agent claude-code --no-hooks --json    # or: codex, grok-build, antigravity
+aquaman init --agent claude-code --no-hooks --json    # or: codex, grok-build, antigravity, copilot
 \`\`\`
 
 If the user asked you to set the project up, run it. Otherwise ask them first, and say what it does. With \`--no-hooks\` this registers the project, starts the aquaman daemon, installs this skill and adds a short block to the project's instructions file. It changes no setting of the agent host and no permission prompt, so it is the form to use unless the user has asked for more.

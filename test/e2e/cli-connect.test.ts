@@ -171,6 +171,11 @@ describe('aquaman agents connect', () => {
     expect((await run('agents', 'connect', 'openclaw', '--preview', '--json')).json.changes).toContainEqual(expect.stringContaining('switched on again'));
   });
 
+  it('another program with the name of Copilot\'s is not taken for it', async () => {
+    program('copilot', 'copilot version: v1.34.1');
+    expect(await here()).toEqual([]);
+  });
+
   it('a Hermes that hangs does not hold the list up for good', async () => {
     fs.writeFileSync(path.join(bin, 'hermes'), '#!/bin/sh\nexec /bin/sleep 60\n', { mode: 0o755 });
     const began = Date.now();
@@ -188,13 +193,13 @@ describe('aquaman agents connect', () => {
     expect(plugin()).toBe(false);
   }, 60_000);
 
-  it.each([['claude-code', 'claude', '.claude/settings.json'], ['codex', 'codex', '.codex/hooks.json'], ['grok-build', 'grok', '.grok/hooks/aquaman.json'], ['antigravity', 'agy', '.gemini/config/hooks.json']])('%s gets its hook from aquaman-coder, and other settings stay', async (name, command, file) => {
+  it.each([['claude-code', 'claude', '.claude/settings.json'], ['codex', 'codex', '.codex/hooks.json'], ['grok-build', 'grok', '.grok/hooks/aquaman.json'], ['antigravity', 'agy', '.gemini/config/hooks.json'], ['copilot', 'copilot', '.copilot/hooks/aquaman.json']])('%s gets its hook from aquaman-coder, and other settings stay', async (name, command, file) => {
     expect((await run('agents', 'connect', name, '--json')).json.code).toBe('agent_missing');
-    program(command, '2.1.358');
+    program(command, name === 'copilot' ? 'GitHub Copilot CLI 2.1.358.' : '2.1.358');
     expect((await run('agents', 'connect', name, '--json')).json.code).toBe('coder_missing');
     coder();
     const { after } = (await run('agents', 'connect', name, '--preview', '--json')).json;
-    expect(after[0]).toMatch(name === 'codex' ? /trust the aquaman hooks/ : /^Start (Claude Code|Grok Build|Antigravity) again/);
+    expect(after[0]).toMatch(name === 'codex' ? /trust the aquaman hooks/ : /^Start (Claude Code|Grok Build|Antigravity|Copilot CLI) again/);
     expect(after.at(-1)).toMatch(/in a project's folder: Set this project up with aquaman$/);
     expect(fs.existsSync(path.join(home, file))).toBe(false);
     if (name === 'claude-code') fs.writeFileSync(path.join(home, file), '{"model":"mine"}');

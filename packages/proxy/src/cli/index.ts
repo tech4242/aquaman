@@ -658,10 +658,10 @@ program
 
       // --- Coder namespace (shim \u2014 list documented subcommands) ---
       if (byName.has('coder')) {
-        lines.push(aqua('AI coding-agent integration (Claude Code, Codex, Grok Build, Antigravity)'));
+        lines.push(aqua('AI coding-agent integration (Claude Code, Codex, Grok Build, Antigravity, Copilot CLI)'));
         const coderSubs: Array<[string, string]> = [
           ['coder init --agent <agent>', 'Project + hooks + skill for the current directory, no prompts'],
-          ['coder setup <agent>', 'Install hooks for an agent (claude-code, codex, grok-build, antigravity)'],
+          ['coder setup <agent>', 'Install hooks for an agent (claude-code, codex, grok-build, antigravity, copilot)'],
           ['coder bind NAME=<ref>', 'Bind an env var to a reference for the current project'],
           ['coder doctor', 'Deep diagnostic \u2014 projects, broker, per-project vault'],
           ['coder status', 'Configured projects + hook wiring + broker activity'],
@@ -2436,7 +2436,7 @@ program
   .command('init')
   .description('Initialize aquaman configuration; with --agent, set up a coding agent in one step')
   .option('--force', 'Overwrite existing configuration')
-  .option('--agent <agent>', 'Also wire a coding agent for the current directory: claude-code, codex, grok-build or antigravity')
+  .option('--agent <agent>', 'Also wire a coding agent for the current directory: claude-code, codex, grok-build, antigravity or copilot')
   .option('--json', 'With --agent: print one JSON object and nothing else')
   .option('--no-hooks', 'With --agent: install no hooks; commands that need credentials are run as `aquaman-coder exec -- <command>`')
   .option('--loopback', 'With --agent: also turn on the token-gated loopback listener, so a program can be routed through the proxy (aquaman request ... --via-proxy)')

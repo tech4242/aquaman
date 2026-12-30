@@ -225,7 +225,7 @@ describe('scanForKeys', () => {
   });
 
   it.each([
-    ['.cursor/mcp.json', 'Grok Build'], ['.gemini/config/mcp_config.json', 'Antigravity'],
+    ['.cursor/mcp.json', 'Grok Build'], ['.gemini/config/mcp_config.json', 'Antigravity'], ['.copilot/mcp-config.json', 'Copilot CLI'],
   ])('a key in %s is reported as %s\'s and stays where it is', (file, host) => {
     put(file, JSON.stringify({ mcpServers: { x: { command: 'x', env: { OPENAI_API_KEY: key.openai() } } } }));
     expect(scan().keys).toMatchObject([{ action: 'stays', places: [{ where: 'agent', project: host }] }]);
@@ -242,7 +242,7 @@ describe('scanForKeys', () => {
     expect(scan().keys[0]!.places).toHaveLength(1);
   });
 
-  it.each([['CLAUDE_CONFIG_DIR', 'settings.json'], ['CLAUDE_CONFIG_DIR', '.claude.json'], ['CODEX_HOME', 'config.toml'], ['GROK_HOME', 'config.toml']])('%s: settings kept elsewhere are read there (%s)', (name, file) => {
+  it.each([['CLAUDE_CONFIG_DIR', 'settings.json'], ['CLAUDE_CONFIG_DIR', '.claude.json'], ['CODEX_HOME', 'config.toml'], ['GROK_HOME', 'config.toml'], ['COPILOT_HOME', 'mcp-config.json']])('%s: settings kept elsewhere are read there (%s)', (name, file) => {
     const at = put(`.own/${file}`, file.endsWith('.toml') ? `KEY = "${key.openai()}"\n` : JSON.stringify({ env: { OPENAI_API_KEY: key.openai() } }));
     expect(scan().keys).toEqual([]);
     process.env[name] = path.dirname(at);
@@ -303,6 +303,8 @@ describe('scanForKeys', () => {
       ['Antigravity', `${brain}/transcript.jsonl`, agy('USER_EXPLICIT', 'USER_INPUT', request('KEY')), 1],
       ['Antigravity, where the model wrote it', `${brain}/transcript.jsonl`, agy('MODEL', 'PLANNER_RESPONSE', 'KEY'), 0],
       ['Antigravity, in a note of its own', `${brain}/transcript.jsonl`, agy('USER_EXPLICIT', 'USER_INPUT', request('hi').replace('notes', 'KEY')), 0],
+      ['Copilot CLI', '.copilot/session-state/1/events.jsonl', { type: 'user.message', data: { content: 'KEY' } }, 1],
+      ['Copilot CLI, where a tool printed it', '.copilot/session-state/1/events.jsonl', { type: 'tool.execution_complete', data: { result: { content: 'KEY' } }, note: '"user' }, 0],
     ])('a key in a chat with %s', (_who, file, line, found) => {
       put(file, JSON.stringify(line).replace('KEY', `use ${key.openai()} please`) + '\n');
       expect(scan(true).keys).toHaveLength(found);

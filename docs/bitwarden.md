@@ -11,7 +11,7 @@ export BW_SESSION="$(bw unlock --raw)"          # Bitwarden asks for your master
 aquaman setup --backend bitwarden               # make Bitwarden aquaman's vault; press Enter to skip the provider keys
 
 cd ~/code/my-app
-aquaman init --agent claude-code --no-hooks     # or: codex, grok-build, antigravity
+aquaman init --agent claude-code --no-hooks     # or: codex, grok-build, antigravity, copilot
 aquaman unlock                                  # hand this shell's session to the daemon
 ```
 

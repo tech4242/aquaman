@@ -91,6 +91,7 @@ describe('agent-run setup commands', () => {
   it.each([
     ['grok-build', '.grok/hooks/aquaman.json', 'Grok Build', 'Grok Build hooks'],
     ['antigravity', '.gemini/config/hooks.json', 'Antigravity', 'Antigravity hooks'],
+    ['copilot', '.copilot/hooks/aquaman.json', 'Copilot CLI', 'Copilot CLI hooks'],
   ])('init, doctor, status and uninstall know %s', (agent, file, title, check) => {
     const out = JSON.parse(run(CODER_CLI, ['init', '--agent', agent, '--json']).stdout);
     expect(out).toMatchObject({ ok: true, mode: 'hook', hooks: { path: path.join(home, file), installed: true, changed: true }, agents_file: { path: path.join(project, 'AGENTS.md') } });
@@ -103,6 +104,11 @@ describe('agent-run setup commands', () => {
       fs.mkdirSync(path.join(home, '.gemini/antigravity-cli'), { recursive: true });
       fs.writeFileSync(path.join(home, '.gemini/antigravity-cli/settings.json'), '{"enableTerminalSandbox":true}');
       expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Antigravity sandbox', ok: false, fix: expect.stringContaining('outside the sandbox') })]));
+    } else if (agent === 'copilot') {
+      const settings = path.join(home, '.copilot/settings.json');
+      fs.writeFileSync(settings, '{"sandbox":{"enabled":true},"disableAllHooks":true}');
+      expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Copilot CLI sandbox', ok: false }), expect.objectContaining({ name: check, ok: false, detail: expect.stringContaining('disableAllHooks') })]));
+      fs.rmSync(settings);
     } else {
       fs.mkdirSync(path.join(home, '.cursor'));
       expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: check, ok: false, fix: 'aquaman agents connect grok-build' })]));
@@ -119,6 +125,7 @@ describe('agent-run setup commands', () => {
     ['grok-build', { hook_event_name: 'PreToolUse', tool_name: 'run_terminal_command', tool_input: { command: 'ls' } }, (o: any) => o.hookSpecificOutput.permissionDecision],
     ['grok-build', { hook_event_name: 'preToolUse', tool_name: 'Shell', tool_input: { command: 'ls' } }, (o: any) => o.permission],
     ['antigravity', { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'ls' } } }, (o: any) => o.decision],
+    ['copilot', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } }, (o: any) => o.permissionDecision],
   ])('the hook of %s refuses with exit status 0 while aquaman is down, which is what makes it hold', (agent, event, decision) => {
     fs.writeFileSync(path.join(config, 'projects.yaml'), `projects:\n  p:\n    paths: ["${project}"]\n    env: { A: "aquaman://a/b" }\n`);
     const r = spawnSync(TSX, [CODER_CLI, 'hook', '--host', agent], { input: JSON.stringify({ ...event, cwd: project }), encoding: 'utf-8', env: { ...process.env, HOME: home, AQUAMAN_CONFIG_DIR: config } });
@@ -319,7 +326,7 @@ describe('agent-run setup commands', () => {
     expect(status).toMatchObject({
       current_project: 'my-app',
       projects: [{ name: 'my-app', env: { GITHUB_TOKEN: 'aquaman://github/token' } }],
-      agents: [{ name: 'claude-code', connected: true }, { name: 'codex', connected: false }, { name: 'grok-build' }, { name: 'antigravity' }],
+      agents: [{ name: 'claude-code', connected: true }, { name: 'codex', connected: false }, { name: 'grok-build' }, { name: 'antigravity' }, { name: 'copilot' }],
       broker: { reachable: false },
     });
     const doctor = run(CODER_CLI, ['doctor', '--json']);

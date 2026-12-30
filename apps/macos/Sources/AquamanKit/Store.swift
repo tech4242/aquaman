@@ -568,9 +568,10 @@ public struct Notice: Equatable {
 
 /// Only what starts one of the programs aquaman works with is offered for copying.
 func isCommandLine(_ text: String) -> Bool {
-  ["aquaman ", "brew ", "openclaw ", "hermes ", "claude ", "codex ", "grok ", "agy "].contains {
-    text.hasPrefix($0)
-  }
+  ["aquaman ", "brew ", "openclaw ", "hermes ", "claude ", "codex ", "grok ", "agy ", "copilot "]
+    .contains {
+      text.hasPrefix($0)
+    }
     && text.unicodeScalars.allSatisfy(plain.contains)
 }
 private let plain = Set(
