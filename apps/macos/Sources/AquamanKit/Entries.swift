@@ -316,6 +316,23 @@ extension Store {
     return "\(held), \(scan.keys.isEmpty ? "none" : "\(scan.keys.count)") in plain text"
   }
 
+  /// Under the headline of the overview, where the numbers have a place of their own.
+  var beneath: String {
+    guard scan != nil else { return looked || scanning ? "" : "Let's see where your keys are." }
+    return todos.isEmpty && vault != nil ? "Nothing needs you." : ""
+  }
+  /// How often a key was used since midnight, by anyone. Only so much of the log is read, so a full reading says "or more".
+  var usesToday: String? {
+    guard let activity else { return nil }
+    let today = activity.filter { moment($0.at).map(Calendar.current.isDateInToday) ?? false }
+    let used = today.filter { $0.kind != "change" && $0.result == "ok" }.count
+    return "\(used)\(today.count >= Self.logLines ? "+" : "")"
+  }
+  func list(_ which: Entry.Filter) {
+    filter = which
+    page = .keys
+  }
+
   /// Under the state in the sidebar.
   var keysAreIn: String? {
     vaults.first.map {

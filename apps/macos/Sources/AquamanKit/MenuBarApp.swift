@@ -160,7 +160,7 @@ public final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
     await store.refresh()
     guard window?.isVisible == true else { return }
     switch store.page {
-    case .activity, .agent: await store.readActivity()
+    case .overview, .activity, .agent: await store.readActivity()
     default: break
     }
   }

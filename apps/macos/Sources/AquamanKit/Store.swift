@@ -127,9 +127,12 @@ public struct Notice: Equatable {
       if notice == nil { show(error) }
     }
   }
+  /// How much of the log is read.
+  static let logLines = 1000
   /// What is on screen is read again; a failure here is said by the reading of the keys.
   public func readActivity() async {
-    let r = try? await tool.ask(ActivityReply.self, ["audit", "tail", "-n", "1000", "--json"])
+    let r = try? await tool.ask(
+      ActivityReply.self, ["audit", "tail", "-n", "\(Self.logLines)", "--json"])
     if let r, r.entries != activity { activity = r.entries }
     if activityFailed != (r == nil) { activityFailed = r == nil }
   }

@@ -276,6 +276,35 @@ import XCTest
 
   // MARK: the list
 
+  func testTheNumbersOnTopLeadToWhatTheyCount() async throws {
+    let now = Date().ISO8601Format(.init(includingFractionalSeconds: true))
+    let old = "2026-01-02T10:00:00.000Z"
+    func today(_ id: String, result: String = "ok", kind: String = "request") -> String {
+      Say.entry(id, "agent:openclaw", "POST /v1", result: result, kind: kind)
+        .replacingOccurrences(of: old, with: now)
+    }
+    script.answers["keys --json"] = Say.keys(Say.kept("a1", "shop"))
+    script.answers["scan --json"] = Say.scan(Say.found("shop", "move"))
+    script.answers["audit tail"] = Say.log(
+      today("1"), today("2", kind: "read"), today("3", result: "blocked"),
+      today("4", kind: "change"), Say.entry("5", "agent:openclaw", "POST /v1"))
+    try await screen.expect("Let's see where your keys are.")
+    XCTAssertTrue(screen.canPress("Not counted yet: keys in plain text"))
+    await store.lookAround(again: true)
+    try await screen.press("1 key in your vault")
+    XCTAssertEqual([store.page == .keys, store.filter == .vault], [true, true])
+    store.page = .overview
+    try await screen.press("1 key in plain text")
+    XCTAssertEqual([store.page == .keys, store.filter == .plain], [true, true])
+    store.page = .overview
+    try await screen.press("2 uses today")
+    XCTAssertEqual(store.page, .activity)
+
+    let many = (0..<Store.logLines).map { today("\($0)") }.joined(separator: ",")
+    script.answers["audit tail"] = (0, #"{"entries":[\#(many)]}"#)
+    await store.readActivity()
+    XCTAssertEqual(store.usesToday, "1000+", "the log goes back further than was read")
+  }
   func testTheListIsSearchedAndSaysWhyItIsEmpty() async throws {
     store.page = .keys
     try await screen.expect("Nobody has looked for keys yet.")

@@ -269,7 +269,7 @@ struct Overview: View {
           store.scanning || store.busy != nil)
       }
       PageBody {
-        Sea(title: store.headline, detail: store.summary)
+        Standing(store: store)
         if !store.looked {
           Card {
             VStack(alignment: .leading, spacing: 10) {
@@ -491,111 +491,76 @@ struct TodoRow: View {
   }
 }
 
-/// The octopus in its sea. When the page opens the water rises and the octopus
-/// comes up; then two swells pass and it rides them, as long as someone works
-/// in the window.
-struct Sea: View {
-  let title: String, detail: String
+/// How things stand: one sentence, and three numbers that lead to what they count.
+struct Standing: View {
+  @ObservedObject var store: Store
   @Environment(\.accessibilityReduceMotion) private var still
-  @Environment(\.colorScheme) private var scheme
   @Environment(\.controlActiveState) private var active
   @State private var here = false
-  @State private var tide = Tide()
-  private static let awake = Mascot.image(pixel: 5)
-  private static let asleep = Mascot.image(pixel: 5, asleep: true)
+  @State private var blinks = false
+  private static let awake = Mascot.image(pixel: 4)
+  private static let asleep = Mascot.image(pixel: 4, asleep: true)
   private var moves: Bool { Motion.on && !still }
   var body: some View {
     let shown = here || !moves
-    TimelineView(.animation(paused: !moves || active == .inactive)) { t in
-      let now = moves ? tide.time(at: t.date) : 1
-      HStack(spacing: 16) {
-        Image(nsImage: now.truncatingRemainder(dividingBy: 5.2) > 5.04 ? Self.asleep : Self.awake)
-          .interpolation(.none).accessibilityHidden(true)
-          .offset(y: 3 * sin(now * 1.3)).offset(y: shown ? 0 : 90)
-          .animation(.spring(duration: 0.8, bounce: 0.45).delay(0.25), value: shown)
+    VStack(alignment: .leading, spacing: 16) {
+      HStack(spacing: 14) {
+        Image(nsImage: blinks ? Self.asleep : Self.awake).interpolation(.none)
+          .accessibilityHidden(true).offset(y: shown ? 0 : 14).opacity(shown ? 1 : 0)
+          .animation(.spring(duration: 0.6, bounce: 0.45), value: shown)
         VStack(alignment: .leading, spacing: 2) {
-          Text(title).font(.system(size: 18, weight: .bold)).fixedSize(
-            horizontal: false, vertical: true)
-          Text(detail).fixedSize(horizontal: false, vertical: true)
-        }.foregroundStyle(.white).padding(.top, 34).opacity(shown ? 1 : 0)
-          .animation(.easeOut(duration: 0.4).delay(0.5), value: shown)
-        Spacer()
-      }
-      .padding(.horizontal, 18).frame(height: 128)
-      .background {
-        ZStack {
-          sky
-          // The nearer the water, the faster it goes by.
-          water(far, top: 36, now * 9 + 70)
-            .offset(y: shown ? 0 : 100).animation(.easeOut(duration: 0.6), value: shown)
-          water(sea, top: 50, now * 22)
-            .offset(y: shown ? 0 : 90).animation(.easeOut(duration: 0.75), value: shown)
-          water(deep, top: 118, now * 40 + 130)
-            .offset(y: shown ? 0 : 40).animation(.easeOut(duration: 0.9), value: shown)
+          Text(store.headline).font(.system(size: 20, weight: .bold))
+          if !store.beneath.isEmpty { Text(store.beneath).foregroundStyle(.secondary) }
+        }.fixedSize(horizontal: false, vertical: true)
+      }.accessibilityElement(children: .combine)
+      HStack(spacing: 10) {
+        let kept = store.vault == nil ? nil : store.entries.filter(\.inVault).count
+        let plain = store.scan?.keys.count
+        Figure(
+          kept.map(String.init), kept == 1 ? "key in your vault" : "keys in your vault"
+        ) { store.list(.vault) }
+        Figure(
+          plain.map(String.init), plain == 1 ? "key in plain text" : "keys in plain text",
+          warns: plain ?? 0 > 0
+        ) { store.list(.plain) }
+        Figure(store.usesToday, store.usesToday == "1" ? "use today" : "uses today") {
+          store.page = .activity
         }
       }
     }
-    .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine)
     .onAppear { here = true }
-  }
-  /// Water with a lighter edge along its steps.
-  private func water(_ color: Color, top: Double, _ gone: Double) -> some View {
-    ZStack {
-      Steps(top: top, gone: gone).fill(color)
-      Steps(top: top, gone: gone).fill(foam)
-      Steps(top: top + 3, gone: gone).fill(color)
-    }
-  }
-  private var dark: Bool { scheme == .dark }
-  private var foam: Color {
-    Color(red: 0.62, green: 0.93, blue: 0.95).opacity(dark ? 0.35 : 0.7)
-  }
-  private var far: Color {
-    dark ? Color(red: 0.07, green: 0.44, blue: 0.53) : Color(red: 0.24, green: 0.64, blue: 0.71)
-  }
-  private var sky: Color {
-    dark ? Color(red: 0.07, green: 0.21, blue: 0.27) : Color(red: 0.75, green: 0.90, blue: 0.92)
-  }
-  private var sea: Color {
-    dark ? Color(red: 0.04, green: 0.35, blue: 0.44) : Color(red: 0.04, green: 0.44, blue: 0.54)
-  }
-  private var deep: Color {
-    dark ? Color(red: 0.03, green: 0.25, blue: 0.31) : Color(red: 0.02, green: 0.35, blue: 0.43)
-  }
-}
-
-/// The time that passed while the water moved, so that it goes on where it stopped.
-@MainActor private final class Tide {
-  private var passed = 0.0
-  private var last: Date?
-  func time(at date: Date) -> Double {
-    passed += min(0.1, max(0, date.timeIntervalSince(last ?? date)))
-    last = date
-    return passed
-  }
-}
-
-/// Water whose surface goes up and down in square steps. The steps keep their
-/// form and glide along as one, by `gone` points, so nothing in it ticks.
-private struct Steps: Shape {
-  let top: Double, gone: Double
-  private static let square = 8.0
-  private static let rises = [0, 0, 1, 2, 3, 3, 2, 1, 0, 0, 0, 1, 1, 2, 2, 1, 1, 0].map {
-    Double($0) * 4
-  }
-  func path(in r: CGRect) -> Path {
-    let first = Int((gone / Self.square).rounded(.down))
-    return Path { p in
-      p.move(to: CGPoint(x: r.minX - Self.square, y: r.maxY))
-      for i in first...(first + Int(r.width / Self.square) + 1) {
-        let x = r.minX + Double(i) * Self.square - gone
-        let y = r.minY + top - Self.rises[i % Self.rises.count]
-        p.addLine(to: CGPoint(x: x, y: y))
-        p.addLine(to: CGPoint(x: x + Self.square, y: y))
+    .task(id: active) {
+      while moves, active != .inactive, !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(5))
+        blinks = !Task.isCancelled
+        try? await Task.sleep(for: .milliseconds(160))
+        blinks = false
       }
-      p.addLine(to: CGPoint(x: r.maxX + Self.square, y: r.maxY))
-      p.closeSubpath()
     }
+  }
+}
+
+/// A number and what it counts. Without a number nobody has counted yet.
+private struct Figure: View {
+  let number: String?, what: String, warns: Bool, act: () -> Void
+  init(_ number: String?, _ what: String, warns: Bool = false, act: @escaping () -> Void) {
+    self.number = number
+    self.what = what
+    self.warns = warns
+    self.act = act
+  }
+  var body: some View {
+    Button(action: act) {
+      Card {
+        VStack(alignment: .leading, spacing: 0) {
+          Text(number ?? "–").font(.system(size: 26, weight: .semibold)).monospacedDigit()
+            .foregroundStyle(warns ? .orange : number == nil ? .secondary : .primary)
+            .contentTransition(.numericText())
+            .animation(Motion.on ? .easeOut(duration: 0.4) : nil, value: number)
+          Text(what).foregroundStyle(.secondary)
+        }.padding(.horizontal, 14).padding(.vertical, 10)
+      }.contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityLabel("\(number ?? "Not counted yet:") \(what)")
   }
 }
 

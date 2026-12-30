@@ -117,12 +117,15 @@ import XCTest
     let (app, window, _) = try await started()
     XCTAssertEqual(app.timer?.timeInterval, 15)
     script.asked = []
+    store.page = .keys
     await app.readAgain()
     XCTAssertEqual(script.asked, [["keys", "--json"]])
-    store.page = .activity
-    script.asked = []
-    await app.readAgain()
-    XCTAssertEqual(script.asked.map { $0[0] }, ["keys", "audit"])
+    for page in [Page.overview, .activity] {
+      store.page = page
+      script.asked = []
+      await app.readAgain()
+      XCTAssertEqual(script.asked.map { $0[0] }, ["keys", "audit"])
+    }
     window.close()
     XCTAssertEqual(app.timer?.timeInterval, 300)
     script.asked = []
