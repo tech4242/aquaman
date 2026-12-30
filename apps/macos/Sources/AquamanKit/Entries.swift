@@ -168,7 +168,8 @@ extension Store {
             "Entries are missing or were altered. For details, open the Terminal app and paste: aquaman audit verify",
           copies: "aquaman audit verify", urgent: true))
     }
-    for a in agents ?? [] where a.access != "off" {
+    // An agent that does not start is no worry of aquaman's; its own page says so.
+    for a in agents ?? [] where a.access != "off" && a.starts {
       guard let p = a.problem else { continue }
       out.append(
         Todo(
@@ -258,18 +259,32 @@ extension Store {
     return out
   }
 
+  /// The agents that are on this Mac.
+  var here: [Agent] { (agents ?? []).filter(\.isHere) }
   /// The plain keys in this agent's own settings.
   func held(by a: Agent) -> [FoundKey] { keys("host").filter { $0.host == a.name } }
   func trouble(_ a: Agent) -> Bool {
-    a.access != "off" && (a.problem != nil || checks[a.name]?.ok == false || !held(by: a).isEmpty)
+    a.access != "off" && a.starts
+      && (a.problem != nil || checks[a.name]?.ok == false || !held(by: a).isEmpty)
   }
   func state(_ a: Agent) -> (text: String, dot: Color) {
+    if !a.starts { return ("Does not start", .orange) }
     if a.access == "off" { return ("Access ended", .secondary) }
     if !held(by: a).isEmpty { return ("Still holds a key", .red) }
+    if !a.isHere { return ("Not installed", .secondary) }
     if a.problem != nil || checks[a.name]?.ok == false { return ("Needs a look", .red) }
     return a.connected == true
       ? ("Connected", .green)
       : a.connected == false ? ("Not connected", .secondary) : ("Did not answer", .orange)
+  }
+
+  /// What a report starts with.
+  var versions: String {
+    let mac = ProcessInfo.processInfo.operatingSystemVersion
+    return [
+      appVersion.map { "app \($0)" }, "aquaman \(vault?.version ?? "not found")",
+      "macOS \(mac.majorVersion).\(mac.minorVersion)",
+    ].compactMap { $0 }.joined(separator: ", ")
   }
 
   static let vaults = [
@@ -324,7 +339,7 @@ extension Store {
   }
   /// An agent that aquaman can connect: one that holds a key of its own has it moved first.
   func canConnect(_ a: Agent) -> Bool {
-    a.connected == false && a.access != "off" && held(by: a).isEmpty
+    a.isHere && a.connected == false && a.access != "off" && held(by: a).isEmpty
   }
   /// Who a stored key is for.
   func users(of h: VaultReply.Held) -> String {

@@ -1,6 +1,6 @@
 /**
- * `aquaman agents`: which agents are on this machine, how each gets keys, and
- * cutting one off. Reading the list opens no key in the vault, so it can be
+ * `aquaman agents`: the agents aquaman works with, which of them are on this
+ * machine, how each gets keys, and cutting one off. Reading the list opens no key in the vault, so it can be
  * asked for at any time.
  */
 
@@ -27,10 +27,10 @@ import { ownToken, pluginInstall } from './hosts.js';
 import { CODING, codingProgram, HERMES_SETTINGS, wroteForCoding, wroteForHermes, wroteForOpenClaw, type CodingAgent, type Wrote } from './agent-files.js';
 import { agentKeys, type KeyCliHelpers } from './keys.js';
 
-/** The version a program names, or null when it does not answer. */
-function versionOf(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+/** What a program says to `--version`: the version it names, if any, and whether it ran at all. */
+function versionOf(program: string, env: NodeJS.ProcessEnv): Promise<{ version: string | null; starts: boolean }> {
   return new Promise((done) => {
-    execFile(program, ['--version'], { timeout: 20_000, env }, (_err, out) => done(String(out).match(/\d+\.\d+[\w.-]*/)?.[0] ?? null));
+    execFile(program, ['--version'], { timeout: 20_000, env }, (err, out) => done({ version: String(out).match(/\d+\.\d+[\w.-]*/)?.[0] ?? null, starts: err === null }));
   });
 }
 
@@ -55,6 +55,8 @@ interface Binding { project: string; name: string; service: string; key: string;
 interface Agent {
   name: 'openclaw' | 'hermes' | CodingAgent;
   title: string;
+  /** Every agent aquaman supports is listed, with how its program is on this machine. */
+  program: 'ready' | 'does_not_start' | 'missing';
   version: string | null;
   /** Null when the agent did not say. */
   connected: boolean | null;
@@ -71,10 +73,18 @@ interface Agent {
   problem?: { text: string; fix?: string };
 }
 
-async function openclaw(): Promise<Agent | null> {
+const missing = (name: Agent['name'], title: string): Agent => ({ name, title, program: 'missing', version: null, connected: false });
+/** An agent whose program is there and ends with an error, or not at all, when it is asked for its version. */
+const broken = (name: Agent['name'], title: string, command: string, wrote: Wrote[] = []): Agent => ({
+  name, title, program: 'does_not_start', version: null, connected: null, wrote,
+  problem: { text: `${title} is installed and does not start. This command shows why:`, fix: `${command} --version` },
+});
+
+async function openclaw(): Promise<Agent> {
   const program = findOnPath('openclaw');
-  if (!program) return null;
-  const version = await versionOf(program, helperEnv(process.env, 'openclaw'));
+  if (!program) return missing('openclaw', 'OpenClaw');
+  const { version, starts } = await versionOf(program, helperEnv(process.env, 'openclaw'));
+  if (!starts) return broken('openclaw', 'OpenClaw', 'openclaw');
   const at = openclawPaths();
   const file = text(at.configPath);
   let config: unknown = {};
@@ -86,20 +96,21 @@ async function openclaw(): Promise<Agent | null> {
     problem = { text: 'aquaman\'s plugin is missing, so OpenClaw cannot reach your keys', fix: pluginInstall('openclaw').join(' ') };
   }
   const backups = backupsWithKeys(at.configPath);
-  return { name: 'openclaw', title: 'OpenClaw', version, ...(backups.length ? { backups } : {}), connected: problem && routes.length === 0 ? null : routes.length > 0, routes, wrote: wroteForOpenClaw(at.configPath, config), ...(problem ? { problem } : {}) };
+  return { name: 'openclaw', title: 'OpenClaw', program: 'ready', version, ...(backups.length ? { backups } : {}), connected: problem && routes.length === 0 ? null : routes.length > 0, routes, wrote: wroteForOpenClaw(at.configPath, config), ...(problem ? { problem } : {}) };
 }
 
-async function hermes(): Promise<Agent | null> {
+async function hermes(): Promise<Agent> {
   const config = loadConfig();
   const program = config.hermes?.binaryPath || findOnPath('hermes');
-  if (!program) return null;
+  if (!program) return missing('hermes', 'Hermes');
   const integration = createHermesIntegration({ port: 0, token: '', services: [], config: config.hermes });
   const names = { ANTHROPIC_BASE_URL: 'anthropic', OPENAI_BASE_URL: 'openai' } as const;
-  const [info, stored, file] = await Promise.all([integration.detect(), integration.storedSettings([...HERMES_SETTINGS]), integration.resolveEnvPath()]);
-  if (!info.installed) return null;
+  const info = await integration.detect();
+  if (!info.installed) return broken('hermes', 'Hermes', 'hermes');
+  const [stored, file] = await Promise.all([integration.storedSettings([...HERMES_SETTINGS]), integration.resolveEnvPath()]);
   const answers = Object.entries(names).map(([name, service]) => ({ service, have: stored[name]! }));
   const routes = answers.filter(({ have }) => have.state === 'set' && LOCAL_ADDRESS.test(have.value)).map((a) => a.service);
-  return { name: 'hermes', title: 'Hermes', version: info.version ?? null, connected: answers.some((a) => a.have.state === 'unknown') ? null : routes.length > 0, routes, wrote: wroteForHermes(file, stored) };
+  return { name: 'hermes', title: 'Hermes', program: 'ready', version: info.version ?? null, connected: answers.some((a) => a.have.state === 'unknown') ? null : routes.length > 0, routes, wrote: wroteForHermes(file, stored) };
 }
 
 /** What coding agents' commands get, as projects.yaml has it. */
@@ -138,16 +149,19 @@ async function withStates(list: Binding[], helpers: KeyCliHelpers): Promise<Bind
   return out;
 }
 
-async function coding(name: CodingAgent, coder: Promise<CoderSays>, keys: Promise<Binding[]>): Promise<Agent | null> {
+async function coding(name: CodingAgent, coder: Promise<CoderSays>, keys: Promise<Binding[]>): Promise<Agent> {
+  const { title, command } = CODING[name];
   const found = codingProgram(name);
-  if (!found) return null;
+  if (!found) return missing(name, title);
   const wrote = wroteForCoding(name);
+  const said = found.command === null ? null : await versionOf(found.command, helperEnv());
+  if (said?.starts === false) return broken(name, title, command, wrote);
   const says = await coder;
   const own = (says as Record<string, { connected: boolean | null; problem?: Agent['problem'] }>)[name];
   // Without its program a hook that is there does nothing, and that is said.
   const connected = own ? own.connected : wrote.some((w) => w.lines.some((l) => l.includes('hook')));
-  const problem = own ? own.problem : connected ? { text: `${CODING[name].title} has aquaman's hook, and the program it runs is ${'missing' in says ? 'not installed' : 'older than this aquaman'}`, fix: 'npm install -g aquaman-coder' } : undefined;
-  return { name, title: CODING[name].title, version: found.command && await versionOf(found.command, helperEnv()), connected, projects: connected ? await keys : [], wrote, ...(problem ? { problem } : {}) };
+  const problem = own ? own.problem : connected ? { text: `${title} has aquaman's hook, and the program it runs is ${'missing' in says ? 'not installed' : 'older than this aquaman'}`, fix: 'npm install -g aquaman-coder' } : undefined;
+  return { name, title, program: 'ready', version: said?.version ?? null, connected, projects: connected ? await keys : [], wrote, ...(problem ? { problem } : {}) };
 }
 
 /**
@@ -196,19 +210,17 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
 
   const agents = program
     .command('agents')
-    .description('The agents on this machine, how each gets your keys, and cutting one off')
+    .description('The agents aquaman works with, how each gets your keys, and cutting one off')
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (opts: { json?: boolean }) => {
       const coder = askCoder(), keys = withStates(bindings(), helpers);
       const [found, listed] = await Promise.all([Promise.all([openclaw(), hermes(), ...(Object.keys(CODING) as CodingAgent[]).map((name) => coding(name, coder, keys))]), ask({ action: 'list' })]);
       const off = listed['agents_off'];
-      const list = found.filter((a): a is Agent => a !== null)
-        .map((a) => (isAgentHost(a.name) && Array.isArray(off) ? { ...a, access: off.includes(a.name) ? 'off' as const : 'on' as const } : a));
+      const list = found.map((a) => (isAgentHost(a.name) && a.program !== 'missing' && Array.isArray(off) ? { ...a, access: off.includes(a.name) ? 'off' as const : 'on' as const } : a));
       if (opts.json) { printJson({ agents: list }); process.exit(0); }
-      if (list.length === 0) console.log('No agent that aquaman knows was found: OpenClaw, Hermes, Claude Code, Codex, Grok Build, Antigravity.');
       for (const a of list) {
-        const state = a.access === 'off' ? 'cut off' : a.connected === null ? 'did not say' : a.connected ? 'connected' : 'not connected';
-        console.log(`${a.title.padEnd(12)} ${(a.version ?? '').padEnd(12)} ${state.padEnd(14)} ${a.routes?.join(', ') || (a.projects ?? []).map((p) => p.name).join(', ')}`);
+        const state = a.program === 'missing' ? 'not installed' : a.program === 'does_not_start' ? 'does not start' : a.access === 'off' ? 'cut off' : a.connected === null ? 'did not say' : a.connected ? 'connected' : 'not connected';
+        console.log(`${a.title.padEnd(12)} ${(a.version ?? '').padEnd(12)} ${state.padEnd(15)} ${a.routes?.join(', ') || (a.projects ?? []).map((p) => p.name).join(', ')}`);
         for (const w of a.wrote ?? []) { console.log(`  aquaman wrote into ${w.file}:`); for (const l of w.lines) console.log(`    ${l}`); }
         if (a.problem) { console.log(`  ✗ ${a.problem.text}`); if (a.problem.fix) console.log(`    → ${a.problem.fix}`); }
       }

@@ -95,7 +95,7 @@ describe('aquaman agents', () => {
   });
   const call = async (token: string): Promise<number> => (await fetch(`http://${proxy.getLoopbackAddress()}/anthropic/v1/messages`, { method: 'POST', headers: { 'x-api-key': token }, body: '{}' })).status;
 
-  it('lists the agents that are installed, how each is connected, and no token', async () => {
+  it('lists every supported agent, how each is connected, and no token', async () => {
     fs.writeFileSync(path.join(home, '.claude/settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'aquaman-coder hook' }, { type: 'command', command: `KEY=${SECRET} /me/wrap aquaman-coder hook` }] }] }, env: { MINE: SECRET }, sandbox: { network: { allowUnixSockets: ['/mine.sock', `${home}/proxy.sock`] } } }));
     fs.writeFileSync(path.join(home, 'projects.yaml'), `projects:\n  shop:\n    paths: [/x]\n    env:\n      GITHUB_TOKEN: aquaman://github/token\n      NPM_TOKEN: aquaman://npm/token\n      WAITS: aquaman://linear/key\n`);
     for (const [s, k] of [['github', 'token'], ['linear', 'key']] as const) await keys.set(s, k, 'made-up');
@@ -104,16 +104,26 @@ describe('aquaman agents', () => {
     const r = await run('agents', '--json');
     expect(r.code).toBe(0);
     expect(r.json.agents).toEqual([
-      { name: 'openclaw', title: 'OpenClaw', version: '2026.12.23', connected: true, routes: ['anthropic'], access: 'on', wrote: [{ file: `${home}/.openclaw/openclaw.json`, lines: [`models › providers › anthropic › baseUrl: http://${proxy.getLoopbackAddress()}/anthropic`] }] },
-      { name: 'hermes', title: 'Hermes', version: expect.any(String), connected: true, routes: ['anthropic'], access: 'on', wrote: [{ file: `${home}/.hermes/.env`, lines: ['AQUAMAN_LOOPBACK_TOKEN: a local token, not the key', `ANTHROPIC_BASE_URL: http://${proxy.getLoopbackAddress()}/anthropic`, 'ANTHROPIC_API_KEY: a local token, not the key'] }] },
-      { name: 'claude-code', title: 'Claude Code', version: '2.1.358', connected: true, projects: [
+      { name: 'openclaw', title: 'OpenClaw', program: 'ready', version: '2026.12.23', connected: true, routes: ['anthropic'], access: 'on', wrote: [{ file: `${home}/.openclaw/openclaw.json`, lines: [`models › providers › anthropic › baseUrl: http://${proxy.getLoopbackAddress()}/anthropic`] }] },
+      { name: 'hermes', title: 'Hermes', program: 'ready', version: expect.any(String), connected: true, routes: ['anthropic'], access: 'on', wrote: [{ file: `${home}/.hermes/.env`, lines: ['AQUAMAN_LOOPBACK_TOKEN: a local token, not the key', `ANTHROPIC_BASE_URL: http://${proxy.getLoopbackAddress()}/anthropic`, 'ANTHROPIC_API_KEY: a local token, not the key'] }] },
+      { name: 'claude-code', title: 'Claude Code', program: 'ready', version: '2.1.358', connected: true, projects: [
         { project: 'shop', name: 'GITHUB_TOKEN', service: 'github', key: 'token', routed: false, state: 'ready' },
         { project: 'shop', name: 'NPM_TOKEN', service: 'npm', key: 'token', routed: false, state: 'missing' },
         { project: 'shop', name: 'WAITS', service: 'linear', key: 'key', routed: false, state: 'needs_approval' },
       ], wrote: [{ file: `${home}/.claude/settings.json`, lines: ['hooks › PreToolUse: aquaman-coder hook', 'hooks › PreToolUse: a command that runs aquaman', `sandbox › network › allowUnixSockets: ${home}/proxy.sock`] }] },
+      ...[['codex', 'Codex'], ['grok-build', 'Grok Build'], ['antigravity', 'Antigravity']].map(([name, title]) => ({ name, title, program: 'missing', version: null, connected: false })),
     ]);
     for (const never of [SHARED, SECRET, '/mine.sock']) expect(r.out).not.toContain(never);
     expectAppContract('agents', r.json, home);
+  }, 60_000);
+
+  it.each([['openclaw', 'openclaw'], ['hermes', 'hermes'], ['claude', 'claude-code'], ['codex', 'codex']])('%s that is installed and does not start is listed as that', async (command, name) => {
+    // What is left of a Python program whose Python was removed.
+    fs.writeFileSync(path.join(bin, command), '#!/nowhere/python3\n', { mode: 0o755 });
+    const r = await run('agents', '--json');
+    expect(r.json.agents).toHaveLength(6);
+    expect(r.json.agents.find((a: any) => a.name === name)).toMatchObject({ program: 'does_not_start', version: null, connected: null, problem: { fix: `${command} --version` } });
+    expect((await run('agents')).out).toMatch(/does not start/);
   }, 60_000);
 
   it('cutting one off that shared its token gives the other one its own, and only that one goes on', async () => {
@@ -126,7 +136,7 @@ describe('aquaman agents', () => {
     expect([await call(SHARED), await call(hermes)]).toEqual([403, 200]);
     expect(r.out).not.toMatch(/aqm_/);
     const listed = await run('agents', '--json');
-    expect(listed.json.agents.map((a: any) => [a.name, a.access])).toEqual([['openclaw', 'off'], ['hermes', 'on'], ['claude-code', undefined]]);
+    expect(listed.json.agents.map((a: any) => [a.name, a.access])).toEqual([['openclaw', 'off'], ['hermes', 'on'], ['claude-code', undefined], ['codex', undefined], ['grok-build', undefined], ['antigravity', undefined]]);
   }, 60_000);
 
   it('cutting Hermes off gives OpenClaw its own token, which its resolver then answers with', async () => {

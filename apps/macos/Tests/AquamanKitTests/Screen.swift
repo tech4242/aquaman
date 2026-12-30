@@ -186,7 +186,7 @@ enum Say {
     (0, #"{"agents":[\#(a.joined(separator: ","))]}"#)
   }
   static func agent(_ name: String, _ title: String, _ extra: String = "") -> String {
-    #"{"name":"\#(name)","title":"\#(title)","version":"1.2.3"\#(extra.isEmpty ? "" : ",")\#(extra)}"#
+    #"{"name":"\#(name)","title":"\#(title)"\#(extra.contains(#""program""#) ? "" : #","program":"ready","version":"1.2.3""#)\#(extra.isEmpty ? "" : ",")\#(extra)}"#
   }
   static func log(_ e: String...) -> (Int32, String) {
     (0, #"{"entries":[\#(e.joined(separator: ","))]}"#)

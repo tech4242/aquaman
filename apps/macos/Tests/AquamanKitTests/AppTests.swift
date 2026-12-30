@@ -94,7 +94,16 @@ import XCTest
     let (app, window, screen) = try await started()
     try await screen.expect("Overview", "Running on this Mac")
     XCTAssertEqual(
-      NSApp.mainMenu?.items.compactMap { $0.submenu?.title }, ["Aquaman", "Edit", "Window"])
+      NSApp.mainMenu?.items.compactMap { $0.submenu?.title }, ["Aquaman", "Edit", "Window", "Help"])
+    let help = NSApp.mainMenu!.items.last!.submenu!
+    for title in ["Aquaman Help", "Star on GitHub", "Feedback…"] {
+      let i = help.items.first { $0.title == title }!
+      XCTAssertTrue(app.responds(to: i.action!), title)
+      app.perform(i.action!)
+    }
+    XCTAssertEqual(
+      outer.opened, ["https://aquaman.sh/docs", "https://github.com/tech4242/aquaman"])
+    XCTAssertEqual(store.page, .feedback)
     window.close()
     XCTAssertFalse(app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
     XCTAssertTrue(window.isVisible)

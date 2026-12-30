@@ -42,7 +42,24 @@ public struct Menu: View {
         store.openWindow()
       } label: {
         Text("Open Aquaman").frame(maxWidth: .infinity)
-      }.controlSize(.large).padding(12)
+      }.controlSize(.large).padding(.horizontal, 12).padding(.top, 12)
+      HStack {
+        Button("Feedback") {
+          store.page = .feedback
+          store.openWindow()
+        }
+        Spacer()
+        Button {
+          Outside.open(Project.page)
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "star")
+            Text("Star on GitHub")
+          }
+        }.accessibilityLabel("Star on GitHub")
+      }.buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(.secondary).padding(
+        .horizontal, 14
+      ).padding(.vertical, 10)
     }.frame(width: 340)
   }
 }

@@ -161,7 +161,7 @@ public struct Outcome: Codable {
   public var humanSteps: [String]?
 }
 
-/// An agent on this Mac, as `aquaman agents --json` has it.
+/// An agent that aquaman supports, as `aquaman agents --json` has it.
 public struct Agent: Codable, Hashable, Identifiable {
   public struct Problem: Codable, Hashable {
     public var text: String
@@ -183,6 +183,8 @@ public struct Agent: Codable, Hashable, Identifiable {
   }
   public var name: String
   public var title: String
+  /// "ready", "does_not_start" or "missing": how its program is on this Mac.
+  public var program: String
   public var version: String?
   /// nil when the agent did not say.
   public var connected: Bool?
@@ -195,6 +197,17 @@ public struct Agent: Codable, Hashable, Identifiable {
   public var wrote: [Written]?
   public var id: String { name }
   var hasSwitch: Bool { name == "openclaw" || name == "hermes" }
+  var isHere: Bool { program != "missing" }
+  var starts: Bool { program != "does_not_start" }
+  /// Where a person gets it.
+  var site: URL? {
+    [
+      "openclaw": "https://openclaw.ai", "hermes": "https://hermes-agent.nousresearch.com",
+      "claude-code": "https://claude.com/product/claude-code",
+      "codex": "https://openai.com/codex/", "grok-build": "https://grok.com/product/build",
+      "antigravity": "https://antigravity.google",
+    ][name].flatMap(URL.init(string:))
+  }
 }
 public struct AgentsReply: Codable { public var agents: [Agent] }
 

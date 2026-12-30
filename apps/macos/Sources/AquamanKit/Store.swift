@@ -3,7 +3,7 @@ import Foundation
 
 /// What the window shows.
 public enum Page: Hashable {
-  case overview, keys, vault, activity, settings
+  case overview, keys, vault, activity, feedback, settings
   case agent(String)
 }
 
@@ -510,7 +510,9 @@ public struct Notice: Equatable {
 
 /// Only what starts one of the programs aquaman works with is offered for copying.
 func isCommandLine(_ text: String) -> Bool {
-  ["aquaman ", "brew ", "openclaw ", "hermes "].contains { text.hasPrefix($0) }
+  ["aquaman ", "brew ", "openclaw ", "hermes ", "claude ", "codex ", "grok ", "agy "].contains {
+    text.hasPrefix($0)
+  }
     && text.unicodeScalars.allSatisfy(plain.contains)
 }
 private let plain = Set(

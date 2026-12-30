@@ -40,15 +40,13 @@ final class Script: Tool, @unchecked Sendable {
 
 extension Script {
   /// What the app may ask for, by command. The engine's tests hold the real command to the same list.
-  static let known: [String: [String]] = {
-    let root = (1...5).reduce(URL(fileURLWithPath: #filePath)) { at, _ in
-      at.deletingLastPathComponent()
-    }
-    return try! JSONDecoder().decode(
-      [String: [String]].self,
-      from: Data(
-        contentsOf: root.appendingPathComponent("test/fixtures/app-contract/commands.json")))
-  }()
+  static let known = try! JSONDecoder().decode(
+    [String: [String]].self,
+    from: Data(contentsOf: fixtures.appendingPathComponent("commands.json")))
+  /// Kept answers of the real commands.
+  static let fixtures = (1...5).reduce(URL(fileURLWithPath: #filePath)) { at, _ in
+    at.deletingLastPathComponent()
+  }.appendingPathComponent("test/fixtures/app-contract")
   /// Commands that were asked for and are not on that list.
   var strangers: [[String]] {
     asked.filter { args in
@@ -335,7 +333,7 @@ extension Script {
 
   func testNoDoctorRunsUnlessAskedFor() async {
     agents(
-      #"{"name":"hermes","title":"Hermes","version":"1.1.2","connected":true,"access":"on","routes":["anthropic"]}"#
+      #"{"name":"hermes","title":"Hermes","program":"ready","version":"1.1.2","connected":true,"access":"on","routes":["anthropic"]}"#
     )
     script.answers["hermes doctor"] = (
       1,
@@ -365,7 +363,7 @@ extension Script {
       .replacingOccurrences(of: "/p/x/.env", with: "/Users/a/.hermes/.env")
     script.answers["scan --json"] = (0, scan([key("a"), key("b"), held]))
     agents(
-      #"{"name":"hermes","title":"Hermes","connected":false,"access":"on"},{"name":"openclaw","title":"OpenClaw","connected":true,"access":"on","backups":["/Users/a/.openclaw/openclaw.json.bak"]}"#
+      #"{"name":"hermes","title":"Hermes","program":"ready","connected":false,"access":"on"},{"name":"openclaw","title":"OpenClaw","program":"ready","connected":true,"access":"on","backups":["/Users/a/.openclaw/openclaw.json.bak"]}"#
     )
     script.answers["audit verify"] = (1, #"{"valid":false}"#)
     script.answers["keys --json"] = (
@@ -415,7 +413,8 @@ extension Script {
   }
 
   func testCuttingOffAsksNobodyAndTurningOnDoes() async {
-    agents(#"{"name":"openclaw","title":"OpenClaw","connected":true,"access":"on"}"#)
+    agents(
+      #"{"name":"openclaw","title":"OpenClaw","program":"ready","connected":true,"access":"on"}"#)
     await store.lookAround()
     script.answers["agents off"] = (
       0,
@@ -500,7 +499,7 @@ extension Script {
   }
 
   func testWhatADoctorFoundIsForgottenWhenSomethingChanges() async {
-    agents(#"{"name":"hermes","title":"Hermes","connected":true,"access":"off"}"#)
+    agents(#"{"name":"hermes","title":"Hermes","program":"ready","connected":true,"access":"off"}"#)
     script.answers["hermes doctor"] = (1, #"{"ok":false,"checks":[]}"#)
     script.answers["agents on"] = (0, #"{"status":"on"}"#)
     await store.readAgents()
@@ -512,7 +511,7 @@ extension Script {
 
   func testTwoBackupsAreOneThingToDoAndNoTwoShareAnId() async {
     agents(
-      #"{"name":"openclaw","title":"OpenClaw","connected":true,"access":"on","backups":["/a/1.bak","/a/2.bak"]}"#
+      #"{"name":"openclaw","title":"OpenClaw","program":"ready","connected":true,"access":"on","backups":["/a/1.bak","/a/2.bak"]}"#
     )
     await store.lookAround(again: true)
     XCTAssertEqual(

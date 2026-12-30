@@ -78,7 +78,21 @@ public final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
           ("Close", #selector(NSWindow.performClose(_:)), "w"),
           ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
         ]))
+    all.addItem(
+      sub(
+        "Help",
+        [
+          ("Aquaman Help", #selector(help), "?"), nil, ("Feedback…", #selector(feedback), ""),
+          ("Star on GitHub", #selector(star), ""),
+        ]))
     return all
+  }
+
+  @objc func help() { Outside.open(Project.docs) }
+  @objc func star() { Outside.open(Project.page) }
+  @objc func feedback() {
+    store.page = .feedback
+    open()
   }
 
   private var openedAtLogin: Bool {

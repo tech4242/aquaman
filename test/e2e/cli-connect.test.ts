@@ -65,6 +65,9 @@ describe('aquaman agents connect', () => {
     child.on('close', (code) => { let json: any; try { json = JSON.parse(out); } catch { /* not asked for */ } resolve({ code, out: out + err, json }); });
   });
 
+  /** The agents whose program is on this machine; the list also names those that are not. */
+  const here = async (): Promise<any[]> => (await run('agents', '--json')).json.agents.filter((a: any) => a.program !== 'missing');
+
   it('OpenClaw: the preview changes nothing; with the person\'s consent OpenClaw installs the plugin and stores a reference, never the key', async () => {
     installFakeOpenClaw(bin, { version: '2026.12.23' });
     const seen = await run('agents', 'connect', 'openclaw', '--preview', '--json');
@@ -173,15 +176,15 @@ describe('aquaman agents connect', () => {
     const text = fs.readFileSync(path.join(home, file), 'utf-8');
     expect(text).toContain('coder hook');
     if (name === 'claude-code') expect(JSON.parse(text).model).toBe('mine');
-    expect((await run('agents', '--json')).json.agents).toEqual([expect.objectContaining({ name, connected: true, wrote: [
+    expect(await here()).toEqual([expect.objectContaining({ name, connected: true, wrote: [
       { file: path.join(home, file), lines: expect.arrayContaining([expect.stringMatching(/PreToolUse: aquaman-coder hook/)]) },
       { file: path.join(home, name === 'claude-code' ? '.claude' : '.agents', 'skills/aquaman-credentials/SKILL.md'), lines: [expect.stringContaining('how to ask you')] },
     ] })]);
     // What the agent does with it is the coder's to know, and is passed on.
-    expect((await run('agents', '--json')).json.agents[0].problem?.text).toEqual(name === 'codex' ? expect.stringContaining('until you trust it') : undefined);
+    expect((await here())[0].problem?.text).toEqual(name === 'codex' ? expect.stringContaining('until you trust it') : undefined);
     const back = await run('agents', 'disconnect', name, '--json');
     expect([back.code, back.json]).toEqual([0, { v: 1, status: 'disconnected', agent: name, note: expect.stringContaining('Your keys stay in your vault') }]);
-    expect((await run('agents', '--json')).json.agents).toEqual([expect.objectContaining({ name, connected: false, wrote: [] })]);
+    expect(await here()).toEqual([expect.objectContaining({ name, connected: false, wrote: [] })]);
     if (name === 'claude-code') expect(JSON.parse(fs.readFileSync(path.join(home, file), 'utf-8'))).toEqual({ model: 'mine' });
     expect((await run('agents', 'disconnect', 'hermes', '--json')).json).toMatchObject({ status: 'failed', code: 'has_switch', fix: 'Run: aquaman agents off hermes' });
   }, 60_000);
@@ -189,7 +192,7 @@ describe('aquaman agents connect', () => {
   it('an agent that has the hook, and no program or an older one behind it, is not called fine', async () => {
     program('claude', '2.1.358');
     fs.writeFileSync(path.join(home, '.claude/settings.json'), '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"aquaman-coder hook"}]}]}}');
-    const agent = async () => (await run('agents', '--json')).json.agents[0];
+    const agent = async () => (await here())[0];
     expect(await agent()).toMatchObject({ connected: true, problem: { text: expect.stringContaining('not installed'), fix: 'npm install -g aquaman-coder' } });
     program('aquaman-coder', '{"version":"1.1.3","projects":[]}');
     expect(await agent()).toMatchObject({ connected: true, problem: { text: expect.stringContaining('older than this aquaman'), fix: 'npm install -g aquaman-coder' } });

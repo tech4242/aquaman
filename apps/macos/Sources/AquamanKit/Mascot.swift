@@ -1,6 +1,68 @@
 import AppKit
 import SwiftUI
 
+/// A small mark for each agent, drawn for this app in the squares of the octopus. No one's logo.
+enum AgentMark {
+  static let all: [String: (color: UInt32, rows: [String])] = [
+    "openclaw": (
+      0xE5484D,
+      [
+        ".xx...xx.", "xx.....xx", "xx..x..xx", "xxx.x.xxx", ".xxxxxxx.", "..xxxxx..", "...xxx...",
+        "..xx.xx..",
+      ]
+    ),
+    "hermes": (
+      0xD9A521,
+      [
+        "xx.....xx", "xxx...xxx", ".xxx.xxx.", "xxxxxxxxx", ".xxxxxxx.", "...xxx...", "..xx.xx..",
+        "..x...x..",
+      ]
+    ),
+    "claude-code": (
+      0xD97757,
+      [
+        "....x....", ".x..x..x.", "..x.x.x..", "...xxx...", "xxxxxxxxx", "...xxx...", "..x.x.x..",
+        ".x..x..x.", "....x....",
+      ]
+    ),
+    "codex": (
+      0x10A37F,
+      [
+        ".xxxxxxx.", "x.......x", "x.x.....x", "x..x....x", "x...x...x", "x..x....x", "x.x..xx.x",
+        "x.......x", ".xxxxxxx.",
+      ]
+    ),
+    "grok-build": (
+      0x8A8F98,
+      [
+        ".xxxxx..x", "xx.....x.", "x.....x.x", "x....x..x", "x...x...x", "x..x....x", "x.x.....x",
+        ".x.....xx", "x..xxxxx.",
+      ]
+    ),
+    "antigravity": (
+      0x4C8BF5,
+      [
+        "....x....", "...xxx...", "..xxxxx..", "..xx.xx..", ".xx...xx.", ".xx...xx.", "xx.....xx",
+        "xx.....xx",
+      ]
+    ),
+  ]
+  static func image(_ agent: String, pixel: CGFloat) -> NSImage {
+    let mark = all[agent]
+    let part = { (shift: UInt32) in CGFloat((mark?.color ?? 0) >> shift & 0xFF) / 255 }
+    let color = NSColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1)
+    return NSImage(size: NSSize(width: 9 * pixel, height: 9 * pixel), flipped: true) { _ in
+      color.setFill()
+      for (y, row) in (mark?.rows ?? []).enumerated() {
+        for (x, c) in row.enumerated() where c == "x" {
+          NSRect(x: CGFloat(x) * pixel, y: CGFloat(y) * pixel, width: pixel, height: pixel).fill()
+        }
+      }
+      return true
+    }
+  }
+}
+
 /// The octopus of the website, pixel for pixel.
 public enum Mascot {
   static let rows = [

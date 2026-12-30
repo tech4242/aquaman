@@ -398,7 +398,7 @@ import XCTest
       "Not connected", "aquaman gives it nothing yet.",
       "You see what will change before anything is changed.",
       "Start aquaman to see or change whether OpenClaw may use your keys.",
-      "No request under its own name yet.", "Nothing yet.")
+      "No request under its own name yet.", "What connecting does", "aquaman adds the key.")
     try await screen.press("Hermes")
     try await screen.expect(
       "Its settings could not be read.", "Hermes did not answer", "hermes doctor")
@@ -409,7 +409,7 @@ import XCTest
     try await screen.until("its Connect button") { screen.canPress("Connect…") }
     script.answers["agents --json"] = Say.agents()
     await store.readAgents()
-    try await screen.expect("This agent is not on this Mac any more.")
+    try await screen.expect("aquaman does not know this agent any more.")
   }
 
   func testAConnectedAgentWithoutProjectsNamesTheNextStep() async throws {
@@ -475,6 +475,68 @@ import XCTest
     try await screen.press("Connect…")
     try await screen.expect("It did not start")
     XCTAssertEqual(asked("agents connect openclaw --accept").count, 0)
+  }
+
+  func testEverySupportedAgentIsListedWithWhatIsMissing() async throws {
+    script.answers["agents --json"] = Say.agents(
+      Say.agent(
+        "hermes", "Hermes",
+        #""program":"does_not_start","connected":null,"access":"on","problem":{"text":"Hermes is installed and does not start. This command shows why:","fix":"hermes --version"}"#
+      ),
+      Say.agent("codex", "Codex", #""program":"missing","connected":false"#),
+      Say.agent("grok-build", "Grok Build", #""connected":false"#))
+    await store.lookAround()
+    try await screen.expect("Not connected", "Not installed", "Does not start")
+    // It is no worry of aquaman's, so it does not ask for the person.
+    XCTAssertEqual(store.todos.map(\.title), [])
+    XCTAssertFalse(screen.shows("Connect Codex"))
+
+    try await screen.press("Codex")
+    try await screen.expect("Codex was not found on this Mac.", "What connecting does")
+    XCTAssertFalse(screen.shows("Check connection"))
+    XCTAssertFalse(screen.shows("Connect…"))
+    try await screen.press("Get Codex")
+    XCTAssertEqual(outer.opened, ["https://openai.com/codex/"])
+
+    try await screen.press("Hermes")
+    try await screen.expect("Hermes is installed and does not start. This command shows why:")
+    XCTAssertFalse(screen.shows("Check connection"))
+    try await screen.press("Copy")
+    XCTAssertEqual(outer.copied, ["hermes --version"])
+
+    try await screen.press("Grok Build")
+    try await screen.expect("Check connection", "Connect…")
+  }
+
+  func testEveryAgentTheAppKnowsHasAMarkAndAPlaceToGetIt() throws {
+    let file = Script.fixtures.appendingPathComponent("agents.json")
+    let agents = try JSONDecoder().decode(AgentsReply.self, from: Data(contentsOf: file)).agents
+    XCTAssertEqual(agents.count, 6)
+    for a in agents {
+      XCTAssertNotNil(AgentMark.all[a.name], a.name)
+      XCTAssertEqual(a.site?.scheme, "https", a.name)
+    }
+  }
+
+  func testFeedbackOpensGitHubWithTheVersionsAndNothingElse() async throws {
+    await store.lookAround()
+    try await screen.press("Feedback")
+    try await screen.press("Report it")
+    try await screen.press("Report it privately")
+    try await screen.press("Star on GitHub")
+    let at = URLComponents(string: outer.opened[0])!
+    XCTAssertEqual(at.path, "/tech4242/aquaman/issues/new")
+    XCTAssertEqual(at.queryItems?.map(\.name), ["body"])
+    let body = at.queryItems![0].value!.trimmingCharacters(in: .newlines)
+    XCTAssertNotNil(
+      body.range(
+        of: #"^app 2\.0\.0, aquaman [\d.]+, macOS \d+\.\d+$"#, options: .regularExpression), body)
+    XCTAssertEqual(
+      Array(outer.opened.dropFirst()),
+      [
+        "https://github.com/tech4242/aquaman/security/advisories/new",
+        "https://github.com/tech4242/aquaman",
+      ])
   }
 
   func testAgentsThatCannotBeReadAreSaidToBe() async throws {

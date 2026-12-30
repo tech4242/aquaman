@@ -33,12 +33,13 @@ public struct MainWindow: View {
     case .keys: Keys(store: store)
     case .vault: VaultPage(store: store)
     case .activity: ActivityPage(store: store)
+    case .feedback: FeedbackPage(store: store)
     case .settings: SettingsPage(store: store)
     case .agent(let name):
       if let a = store.agent(name) {
         AgentPage(store: store, agent: a)
       } else {
-        Empty("This agent is not on this Mac any more.")
+        Empty("aquaman does not know this agent any more.")
       }
     }
   }
@@ -56,14 +57,11 @@ struct Sidebar: View {
         Text("Agents").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
           .padding(.horizontal, 8).padding(.top, 15).padding(.bottom, 4).accessibilityAddTraits(
             .isHeader)
-        ForEach(agents) { a in
-          place(
-            .agent(a.name), a.title, a.hasSwitch ? "cpu" : "terminal", count: 0,
-            alarm: store.trouble(a))
-        }
+        ForEach(agents) { agent($0) }
       }
       Spacer()
       Divider().padding(.bottom, 6)
+      place(.feedback, "Feedback", "bubble.left", count: 0)
       place(.settings, "Settings", "gearshape", count: 0)
       HStack(alignment: .firstTextBaseline, spacing: 7) {
         Dot(store.running ? .green : store.isOff ? .red : .secondary)
@@ -78,42 +76,65 @@ struct Sidebar: View {
     .frame(maxHeight: .infinity).background(Color(nsColor: .windowBackgroundColor))
   }
 
-  private func place(
-    _ page: Page, _ title: String, _ symbol: String, count: Int, alarm: Bool = false
-  ) -> some View {
+  private func place(_ page: Page, _ title: String, _ symbol: String, count: Int) -> some View {
+    line(page) { on in
+      Image(systemName: symbol).frame(width: 18)
+      Text(title)
+      Spacer(minLength: 4)
+      if count > 0 {
+        Text("\(count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(
+          on ? Color.white : .secondary)
+      }
+    }
+  }
+  /// An agent aquaman supports, also one that is not on this Mac: a dot says how it is, a word what is missing.
+  private func agent(_ a: Agent) -> some View {
+    let state = store.state(a)
+    let word = !a.isHere ? "not installed" : store.canConnect(a) ? "connect" : nil
+    return line(.agent(a.name)) { on in
+      Image(nsImage: AgentMark.image(a.name, pixel: 2)).interpolation(.none).frame(width: 18)
+        .opacity(a.isHere || on ? 1 : 0.45)
+      Text(a.title).opacity(a.isHere || on ? 1 : 0.55)
+      Spacer(minLength: 4)
+      if let word, !store.trouble(a) {
+        Text(word).font(.system(size: 11)).foregroundStyle(on ? Color.white : .secondary)
+      } else {
+        Dot(state.dot)
+      }
+    }.accessibilityLabel(a.title).accessibilityValue(state.text)
+  }
+  private func line<C: View>(_ page: Page, @ViewBuilder _ content: (Bool) -> C) -> some View {
     let on = store.page == page
     return Button {
       store.page = page
     } label: {
-      HStack(spacing: 8) {
-        Image(systemName: symbol).frame(width: 18)
-        Text(title)
-        Spacer(minLength: 4)
-        if alarm { Dot(.red).accessibilityLabel("needs a look") }
-        if count > 0 {
-          Text("\(count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(
-            on ? Color.white : .secondary)
-        }
-      }
-      .padding(.horizontal, 8).padding(.vertical, 5).contentShape(Rectangle())
-      .foregroundStyle(on ? Color.white : .primary)
-      .background(on ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6))
+      HStack(spacing: 8) { content(on) }
+        .padding(.horizontal, 8).padding(.vertical, 5).contentShape(Rectangle())
+        .foregroundStyle(on ? Color.white : .primary)
+        .background(on ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6))
     }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
   }
 }
 
 /// A page's title, and what can be done on the page.
 struct Bar<C: View>: View {
-  let title: String, detail: String?
+  let title: String, detail: String?, mark: String?
   @ViewBuilder let actions: C
-  init(_ title: String, _ detail: String? = nil, @ViewBuilder actions: () -> C) {
+  init(
+    _ title: String, _ detail: String? = nil, mark: String? = nil, @ViewBuilder actions: () -> C
+  ) {
     self.title = title
     self.detail = detail
+    self.mark = mark
     self.actions = actions()
   }
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 10) {
+        if let mark {
+          Image(nsImage: AgentMark.image(mark, pixel: 2)).interpolation(.none).accessibilityHidden(
+            true)
+        }
         Text(title).font(.system(size: 15, weight: .bold)).accessibilityAddTraits(.isHeader)
         if let detail { Text(detail).foregroundStyle(.secondary) }
         Spacer()
@@ -181,7 +202,7 @@ struct Connections: View {
   @ObservedObject var store: Store
   var body: some View {
     let vault = store.vaultState
-    let agents = store.agents ?? []
+    let agents = store.here
     let projects = store.projects
     Card {
       HStack(spacing: 0) {
@@ -523,7 +544,7 @@ struct ActivityPage: View {
   @State private var who = "All"
   var body: some View {
     let all = store.activity ?? []
-    let agents = (store.agents ?? []).filter(\.hasSwitch).map(\.title)
+    let agents = store.here.filter(\.hasSwitch).map(\.title)
     let mine = all.filter { a in
       who == "All"
         || (who == "Blocked"
@@ -603,8 +624,11 @@ struct AgentPage: View {
   var body: some View {
     let state = store.state(agent)
     VStack(spacing: 0) {
-      Bar(agent.title, agent.version) {
-        Button("Check connection") { Task { await store.check(agent) } }.disabled(store.busy != nil)
+      Bar(agent.title, agent.version, mark: agent.name) {
+        if agent.isHere, agent.starts {
+          Button("Check connection") { Task { await store.check(agent) } }.disabled(
+            store.busy != nil)
+        }
       }
       PageBody {
         Card {
@@ -621,11 +645,19 @@ struct AgentPage: View {
               Divider()
               Step(p.text, p.fix.map { [$0] } ?? [])
             }
+            if !agent.isHere, let site = agent.site {
+              Divider()
+              HStack {
+                Text("Once it is installed, you can connect it here.").foregroundStyle(.secondary)
+                Spacer()
+                Button("Get \(agent.title)") { Outside.open(site) }
+              }.padding(13)
+            }
             if store.canConnect(agent) {
               Divider()
               ConnectSteps(store: store, agent: agent)
             }
-            if agent.hasSwitch, agent.access == nil {
+            if agent.hasSwitch, agent.isHere, agent.access == nil {
               Divider()
               Small("Start aquaman to see or change whether \(agent.title) may use your keys.")
                 .padding(13)
@@ -663,37 +695,48 @@ struct AgentPage: View {
             Checks(reply: reply)
           }
         }
-        Section(agent.access == "off" ? "What it can use once you turn it on" : "What it can use") {
-          if uses.isEmpty {
-            if agent.connected == true, !agent.hasSwitch {
-              Card {
-                HStack(alignment: .firstTextBaseline) {
-                  VStack(alignment: .leading, spacing: 5) {
-                    Text(
-                      "Nothing yet. Open one of your projects in \(agent.title) and tell it this. It then asks you for each key it needs."
-                    ).fixedSize(horizontal: false, vertical: true)
-                    Text(Self.say).font(.system(size: 13, weight: .semibold)).textSelection(
-                      .enabled)
-                  }
-                  Spacer(minLength: 4)
-                  CopyButton("Copy", Self.say)
-                }.padding(13)
+        if agent.connected != true, agent.access != "off" {
+          Section("What connecting does") {
+            Card {
+              Text(promise).fixedSize(horizontal: false, vertical: true).padding(13).frame(
+                maxWidth: .infinity, alignment: .leading)
+            }
+          }
+        }
+        if agent.connected == true || !uses.isEmpty {
+          Section(agent.access == "off" ? "What it can use once you turn it on" : "What it can use")
+          {
+            if uses.isEmpty {
+              if agent.connected == true, !agent.hasSwitch {
+                Card {
+                  HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 5) {
+                      Text(
+                        "Nothing yet. Open one of your projects in \(agent.title) and tell it this. It then asks you for each key it needs."
+                      ).fixedSize(horizontal: false, vertical: true)
+                      Text(Self.say).font(.system(size: 13, weight: .semibold)).textSelection(
+                        .enabled)
+                    }
+                    Spacer(minLength: 4)
+                    CopyButton("Copy", Self.say)
+                  }.padding(13)
+                }
+              } else {
+                Small("Nothing yet.")
               }
             } else {
-              Small("Nothing yet.")
-            }
-          } else {
-            Rows(uses) { u in
-              Row(
-                title: u.title, detail: u.detail, dot: agent.access == "off" ? .secondary : u.dot,
-                open: nil)
+              Rows(uses) { u in
+                Row(
+                  title: u.title, detail: u.detail, dot: agent.access == "off" ? .secondary : u.dot,
+                  open: nil)
+              }
             }
           }
         }
         if let wrote = agent.wrote, !wrote.isEmpty {
           Section("What aquaman wrote for it") { Changes(store: store, agent: agent) }
         }
-        if agent.hasSwitch {
+        if agent.hasSwitch, agent.isHere {
           let mine = (store.activity ?? []).filter { $0.caller == "agent:\(agent.name)" }.prefix(8)
           Section("Recent activity") {
             if mine.isEmpty {
@@ -717,6 +760,12 @@ struct AgentPage: View {
       }
     }
   }
+  /// What a person gets from connecting this agent.
+  private var promise: String {
+    agent.hasSwitch
+      ? "\(agent.title) sends its requests to aquaman on this Mac, and aquaman adds the key. The key itself stays in your vault, and you can end the access here at any time."
+      : "\(agent.title)'s commands get the keys you approve for a project, one command at a time. When a command prints such a key, \(agent.title) sees a marker in its place."
+  }
   /// What a person says to an agent to begin. aquaman's skill tells it the rest.
   static let say = "Set this project up with aquaman"
   private var held: [FoundKey] { store.held(by: agent) }
@@ -727,6 +776,8 @@ struct AgentPage: View {
     if !held.isEmpty {
       return "It can read \(held.count == 1 ? "a key" : "\(held.count) keys") in its own settings."
     }
+    if !agent.isHere { return "\(agent.title) was not found on this Mac." }
+    if !agent.starts { return "aquaman cannot connect it until it does." }
     if agent.connected != true {
       return agent.connected == nil
         ? "Its settings could not be read." : "aquaman gives it nothing yet."
@@ -884,13 +935,82 @@ struct Checks: View {
   }
 }
 
+// MARK: feedback
+
+/// The project's pages on GitHub. They open in the browser; the app itself sends nothing.
+enum Project {
+  static let page = URL(string: "https://github.com/tech4242/aquaman")!
+  static let docs = URL(string: "https://aquaman.sh/docs")!
+  static let advisory = page.appendingPathComponent("security/advisories/new")
+  /// An empty issue with the versions in it, which is all it starts with.
+  static func issue(_ versions: String) -> URL {
+    var at = URLComponents(
+      url: page.appendingPathComponent("issues/new"), resolvingAgainstBaseURL: false)!
+    at.queryItems = [URLQueryItem(name: "body", value: "\n\n\n\(versions)")]
+    return at.url!
+  }
+}
+
+struct FeedbackPage: View {
+  @ObservedObject var store: Store
+  var body: some View {
+    VStack(spacing: 0) {
+      Bar("Feedback") {}
+      PageBody {
+        Card {
+          VStack(spacing: 0) {
+            row(
+              "Something is wrong or missing",
+              "Opens a new issue on GitHub. It starts with \(store.versions) and nothing else.",
+              "Report it"
+            ) { Outside.open(Project.issue(store.versions)) }
+            Divider()
+            row(
+              "You found a security problem",
+              "Opens a private report on GitHub, which only the maintainers can read.",
+              "Report it privately"
+            ) { Outside.open(Project.advisory) }
+          }
+        }
+        Small(
+          "Issues are public. Leave out keys, and names of files and projects you do not want to share."
+        )
+        Card {
+          row(
+            "You like aquaman", "A star on GitHub helps others find it.", "Star on GitHub",
+            symbol: "star"
+          ) { Outside.open(Project.page) }
+        }
+      }
+    }
+  }
+  private func row(
+    _ title: String, _ detail: String, _ button: String, symbol: String? = nil,
+    act: @escaping () -> Void
+  ) -> some View {
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title).font(.system(size: 13, weight: .semibold))
+        Small(detail)
+      }
+      Spacer(minLength: 8)
+      Button(action: act) {
+        HStack(spacing: 5) {
+          if let symbol { Image(systemName: symbol) }
+          Text(button)
+        }
+      }.accessibilityLabel(button)
+    }.padding(13)
+  }
+}
+
 // MARK: settings
 
 struct SettingsPage: View {
   @ObservedObject var store: Store
   var body: some View {
     VStack(spacing: 0) {
-      Bar("Settings") { Button("Help") { Outside.open(URL(string: "https://aquaman.sh/docs")!) } }
+      Bar("Settings") { Button("Help") { Outside.open(Project.docs) } }
       PageBody {
         Card {
           VStack(spacing: 0) {

@@ -4,6 +4,7 @@
     {
       "name": "openclaw",
       "title": "OpenClaw",
+      "program": "ready",
       "version": "2026.12.23",
       "connected": true,
       "routes": [
@@ -13,7 +14,7 @@
         {
           "file": "/Users/ada/.openclaw/openclaw.json",
           "lines": [
-            "models › providers › anthropic › baseUrl: http://127.0.0.1:63767/anthropic"
+            "models › providers › anthropic › baseUrl: http://127.0.0.1:59514/anthropic"
           ]
         }
       ],
@@ -22,6 +23,7 @@
     {
       "name": "hermes",
       "title": "Hermes",
+      "program": "ready",
       "version": "0.23.1",
       "connected": true,
       "routes": [
@@ -32,7 +34,7 @@
           "file": "/Users/ada/.hermes/.env",
           "lines": [
             "AQUAMAN_LOOPBACK_TOKEN: a local token, not the key",
-            "ANTHROPIC_BASE_URL: http://127.0.0.1:63767/anthropic",
+            "ANTHROPIC_BASE_URL: http://127.0.0.1:59514/anthropic",
             "ANTHROPIC_API_KEY: a local token, not the key"
           ]
         }
@@ -42,6 +44,7 @@
     {
       "name": "claude-code",
       "title": "Claude Code",
+      "program": "ready",
       "version": "2.1.358",
       "connected": true,
       "projects": [
@@ -80,6 +83,27 @@
           ]
         }
       ]
+    },
+    {
+      "name": "codex",
+      "title": "Codex",
+      "program": "missing",
+      "version": null,
+      "connected": false
+    },
+    {
+      "name": "grok-build",
+      "title": "Grok Build",
+      "program": "missing",
+      "version": null,
+      "connected": false
+    },
+    {
+      "name": "antigravity",
+      "title": "Antigravity",
+      "program": "missing",
+      "version": null,
+      "connected": false
     }
   ]
 }

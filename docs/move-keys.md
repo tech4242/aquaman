@@ -86,7 +86,7 @@ OpenClaw and Hermes store the settings themselves and get a local token, not the
 ### Cut one off
 
 ```bash
-aquaman agents                # the agents on this machine, and whether they can use your keys
+aquaman agents                # the agents aquaman works with, and whether they can use your keys
 aquaman agents off openclaw   # at once, also for requests under way
 aquaman agents on openclaw    # asks you in a window
 ```

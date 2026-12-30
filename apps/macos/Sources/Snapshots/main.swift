@@ -80,6 +80,8 @@ Task { @MainActor in
   draw(store, "7-activity")
   store.page = .settings
   draw(store, "8-settings")
+  store.page = .feedback
+  draw(store, "8-feedback")
   store.page = .overview
   draw(store, "9-overview")
   draw(store, "9-small", small: true)
