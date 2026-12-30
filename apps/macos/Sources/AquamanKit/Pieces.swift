@@ -228,3 +228,22 @@ struct ChatSwitch: View {
     }
   }
 }
+
+/// Whether anything moves. Off in tests and pictures, whose windows nobody watches.
+@MainActor enum Motion {
+  static var on = true
+}
+
+/// A part of the page that comes in when the page opens, one shortly after the other.
+struct Arrive: ViewModifier {
+  let place: Int
+  init(_ place: Int) { self.place = place }
+  @Environment(\.accessibilityReduceMotion) private var still
+  @State private var here = false
+  func body(content: Content) -> some View {
+    let shown = here || still || !Motion.on
+    content.opacity(shown ? 1 : 0).offset(y: shown ? 0 : 10)
+      .animation(.easeOut(duration: 0.35).delay(0.12 * Double(place)), value: shown)
+      .onAppear { here = true }
+  }
+}

@@ -183,14 +183,17 @@ struct Overview: View {
         }
         let todos = store.todos
         if !todos.isEmpty {
-          Section("Needs you") { Rows(todos) { TodoRow(store: store, todo: $0) } }
+          Section("Needs you") { Rows(todos) { TodoRow(store: store, todo: $0) } }.modifier(
+            Arrive(1))
         }
-        if store.vault != nil { Section("What is connected") { Connections(store: store) } }
+        if store.vault != nil {
+          Section("What is connected") { Connections(store: store) }.modifier(Arrive(2))
+        }
         let good = store.working
         if !good.isEmpty {
           Section("Working") {
             Rows(good) { w in Row(title: w.title, detail: w.detail, dot: .green, open: nil) }
-          }
+          }.modifier(Arrive(3))
         }
       }
     }
@@ -200,19 +203,35 @@ struct Overview: View {
 /// The vault, aquaman, and what uses the keys, with the lines between them as they are now.
 struct Connections: View {
   @ObservedObject var store: Store
+  @Environment(\.accessibilityReduceMotion) private var still
+  /// How far the lines are drawn, and where the light on them is.
+  @State private var drawn = 0.0
+  @State private var light = 0.0
+  private static let row = 34.0
   var body: some View {
     let vault = store.vaultState
     let agents = store.here
     let projects = store.projects
+    let lines = [store.running && !projects.isEmpty] + agents.map { store.running && live($0) }
+    let height = Self.row * Double(lines.count)
     Card {
       HStack(spacing: 0) {
-        tile("Vault", store.vaultName ?? "", vault.text, vault.dot) { store.page = .vault }
-        wire(store.running && store.vault?.error == nil)
+        tile("Vault", store.vaultName ?? "", "lock.fill", vault.text, vault.dot) {
+          store.page = .vault
+        }
+        wire(store.running && store.vault?.error == nil, from: 0.5, to: 0.5).frame(width: 40)
         tile(
-          "On this Mac", "aquaman", store.running ? "Running" : "Not running",
-          store.running ? .green : store.isOff ? .red : .secondary
+          "On this Mac", "aquaman", "water.waves", store.running ? "Running" : "Not running",
+          store.running ? .green : store.isOff ? .red : .secondary, main: true
         ) { store.page = .activity }
-        wire(store.running && (!projects.isEmpty || agents.contains { live($0) }))
+        ZStack {
+          // The lines in use lie on top of the others.
+          ForEach([false, true], id: \.self) { on in
+            ForEach(lines.indices.filter { lines[$0] == on }, id: \.self) { i in
+              wire(on, from: 0.5, to: (Double(i) + 0.5) / Double(lines.count))
+            }
+          }
+        }.frame(width: 76, height: height)
         VStack(spacing: 0) {
           user(
             "Projects", projects.isEmpty ? "None yet" : plural(projects.count, "project"),
@@ -222,7 +241,6 @@ struct Connections: View {
             store.page = .keys
           }
           ForEach(agents) { a in
-            Divider().padding(.leading, 26)
             let s = store.state(a)
             HStack(spacing: 0) {
               user(a.title, s.text, s.dot) { store.page = .agent(a.name) }
@@ -236,33 +254,74 @@ struct Connections: View {
               }
             }
           }
-        }.background(Color(nsColor: .textBackgroundColor).opacity(0.6))
-          .clipShape(RoundedRectangle(cornerRadius: 8)).frame(maxWidth: .infinity)
-      }.padding(12)
+        }.frame(maxWidth: .infinity)
+      }.padding(.horizontal, 14).padding(.vertical, 12)
+    }
+    .onAppear(perform: draw)
+    .onChange(of: store.scanning) { if !store.scanning { shine() } }
+  }
+  private func draw() {
+    guard Motion.on, !still else {
+      drawn = 1
+      return
+    }
+    withAnimation(.easeOut(duration: 0.9).delay(0.35)) { drawn = 1 }
+    shine(after: 1.1)
+  }
+  /// One light runs along the lines in use, from the vault outwards.
+  private func shine(after wait: Double = 0) {
+    guard Motion.on, !still else { return }
+    light = 0
+    // In a later pass, so that a light that has run before starts at the vault again.
+    Task { @MainActor in
+      try? await Task.sleep(for: .seconds(wait + 0.05))
+      withAnimation(.easeInOut(duration: 1.3)) { light = 1.3 }
     }
   }
   private func live(_ a: Agent) -> Bool { a.connected == true && a.access != "off" }
-  private func wire(_ on: Bool) -> some View {
-    Line().stroke(
-      on ? Color.green : .secondary.opacity(0.5),
-      style: StrokeStyle(lineWidth: 2, dash: on ? [] : [4, 4])
-    ).frame(width: 30, height: 2).accessibilityHidden(true)
+  private func wire(_ on: Bool, from: Double, to: Double) -> some View {
+    let line = Wire(from: from, to: to)
+    return ZStack {
+      line.trim(from: 0, to: drawn).stroke(
+        on
+          ? AnyShapeStyle(
+            LinearGradient(colors: [.teal, .green], startPoint: .leading, endPoint: .trailing))
+          : AnyShapeStyle(Color.secondary.opacity(0.35)),
+        style: StrokeStyle(lineWidth: on ? 2 : 1.2, lineCap: .round, dash: on ? [] : [2, 5]))
+      if on {
+        Light(line: line, at: light).stroke(
+          .white.opacity(0.9), style: StrokeStyle(lineWidth: 2, lineCap: .round)
+        ).shadow(color: .green, radius: 4)
+      }
+    }.accessibilityHidden(true)
   }
   private func tile(
-    _ over: String, _ title: String, _ state: String, _ dot: Color, open: @escaping () -> Void
+    _ over: String, _ title: String, _ symbol: String, _ state: String, _ dot: Color,
+    main: Bool = false, open: @escaping () -> Void
   ) -> some View {
     Button(action: open) {
       VStack(alignment: .leading, spacing: 3) {
+        Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(main ? Color.white : .teal).frame(width: 28, height: 28)
+          .background(
+            main ? AnyShapeStyle(Color.teal.gradient) : AnyShapeStyle(Color.teal.opacity(0.15)),
+            in: RoundedRectangle(cornerRadius: 7)
+          ).padding(.bottom, 5).accessibilityHidden(true)
         Small(over)
         Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
         HStack(alignment: .firstTextBaseline, spacing: 6) {
           Dot(dot)
           Small(state)
         }
-      }.padding(11).frame(width: 150, alignment: .leading).contentShape(Rectangle())
+      }.padding(12).frame(width: 146, alignment: .leading).contentShape(Rectangle())
         .background(
-          Color(nsColor: .textBackgroundColor).opacity(0.6),
-          in: RoundedRectangle(cornerRadius: 8))
+          Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 11)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 11).strokeBorder(
+            main ? Color.teal.opacity(0.55) : .secondary.opacity(0.18))
+        )
+        .shadow(color: main ? .teal.opacity(0.22) : .black.opacity(0.06), radius: main ? 10 : 3)
     }.buttonStyle(.plain)
   }
   private func user(
@@ -274,16 +333,34 @@ struct Connections: View {
         Text(title).font(.system(size: 12.5, weight: .medium))
         Spacer(minLength: 4)
         Small(state)
-      }.lineLimit(1).padding(.horizontal, 10).padding(.vertical, 7).contentShape(Rectangle())
+      }.lineLimit(1).padding(.horizontal, 10).frame(height: Self.row).contentShape(Rectangle())
     }.buttonStyle(.plain)
   }
 }
-private struct Line: Shape {
+/// A line from one height to another, level at both ends.
+private struct Wire: Shape {
+  let from: Double, to: Double
   func path(in r: CGRect) -> Path {
-    Path {
-      $0.move(to: CGPoint(x: r.minX, y: r.midY))
-      $0.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+    let a = CGPoint(x: r.minX, y: r.minY + r.height * from)
+    let b = CGPoint(x: r.maxX, y: r.minY + r.height * to)
+    return Path {
+      $0.move(to: a)
+      $0.addCurve(
+        to: b, control1: CGPoint(x: r.midX, y: a.y), control2: CGPoint(x: r.midX, y: b.y))
     }
+  }
+}
+
+/// The lit piece of a line, 0.3 of its length, with its front at `at`.
+private struct Light: Shape {
+  let line: Wire
+  var at: Double
+  var animatableData: Double {
+    get { at }
+    set { at = newValue }
+  }
+  func path(in r: CGRect) -> Path {
+    line.path(in: r).trimmedPath(from: min(1, max(0, at - 0.3)), to: min(1, max(0, at)))
   }
 }
 
@@ -311,52 +388,66 @@ struct TodoRow: View {
   }
 }
 
-/// The octopus in its sea, drawn in squares like the website.
+/// The octopus in its sea, drawn in squares like the website. When the page
+/// opens the water rises and the octopus comes up; then the waves move on a
+/// square at a time, as long as someone works in the window.
 struct Sea: View {
-  /// Off in tests, whose windows nobody sees and nothing slows down.
-  static var moves = true
   let title: String, detail: String
   @Environment(\.accessibilityReduceMotion) private var still
   @Environment(\.colorScheme) private var scheme
-  @State private var up = false
+  @Environment(\.controlActiveState) private var active
+  @State private var here = false
+  private var moves: Bool { Motion.on && !still }
   var body: some View {
-    HStack(spacing: 16) {
-      Image(nsImage: Mascot.image(pixel: 5)).interpolation(.none).accessibilityHidden(true)
-        .offset(y: up ? -4 : 2).animation(
-          still ? nil : .easeInOut(duration: 2.4).repeatForever(autoreverses: true), value: up)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title).font(.system(size: 18, weight: .bold)).fixedSize(
-          horizontal: false, vertical: true)
-        Text(detail).fixedSize(horizontal: false, vertical: true)
-      }.foregroundStyle(.white).padding(.top, 34)
-      Spacer()
-    }
-    .padding(.horizontal, 18).frame(height: 128)
-    .background(
-      Canvas { g, size in
-        let dark = scheme == .dark
-        let sky =
-          dark
-          ? Color(red: 0.07, green: 0.21, blue: 0.27) : Color(red: 0.75, green: 0.90, blue: 0.92)
-        let sea =
-          dark
-          ? Color(red: 0.04, green: 0.35, blue: 0.44) : Color(red: 0.04, green: 0.44, blue: 0.54)
-        let deep =
-          dark
-          ? Color(red: 0.03, green: 0.25, blue: 0.31) : Color(red: 0.02, green: 0.35, blue: 0.43)
-        g.fill(Path(CGRect(origin: .zero, size: size)), with: .color(sky))
-        for (top, color, shift) in [(42.0, sea, 0), (92.0, deep, 3)] {
-          for i in 0...Int(size.width / 8) {
-            let y = top + [0, 0, 4, 8, 8, 4][(i + shift) % 6]
-            g.fill(
-              Path(CGRect(x: Double(i) * 8, y: y, width: 8.5, height: size.height - y)),
-              with: .color(color))
-          }
+    let shown = here || !moves
+    TimelineView(.animation(minimumInterval: 0.4, paused: !moves || active == .inactive)) { t in
+      let beat = moves ? Int(t.date.timeIntervalSinceReferenceDate / 0.4) : 0
+      HStack(spacing: 16) {
+        Image(nsImage: Mascot.image(pixel: 5, asleep: moves && beat % 13 == 0))
+          .interpolation(.none).accessibilityHidden(true)
+          .offset(y: moves && beat / 3 % 2 == 0 ? -4 : 0).offset(y: shown ? 0 : 90)
+          .animation(.spring(duration: 0.8, bounce: 0.45).delay(0.25), value: shown)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title).font(.system(size: 18, weight: .bold)).fixedSize(
+            horizontal: false, vertical: true)
+          Text(detail).fixedSize(horizontal: false, vertical: true)
+        }.foregroundStyle(.white).padding(.top, 34).opacity(shown ? 1 : 0)
+          .animation(.easeOut(duration: 0.4).delay(0.5), value: shown)
+        Spacer()
+      }
+      .padding(.horizontal, 18).frame(height: 128)
+      .background {
+        ZStack {
+          sky
+          water(sea, top: 42, shift: beat / 2)
+            .offset(y: shown ? 0 : 90).animation(.easeOut(duration: 0.7), value: shown)
+          water(deep, top: 92, shift: 3 - beat / 4)
+            .offset(y: shown ? 0 : 40).animation(.easeOut(duration: 0.9), value: shown)
         }
       }
-    )
+    }
     .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine)
-    .onAppear { up = Self.moves }
+    .onAppear { here = true }
+  }
+  private func water(_ color: Color, top: Double, shift: Int) -> some View {
+    Canvas { g, size in
+      for i in 0...Int(size.width / 8) {
+        let y = top + [0, 0, 4, 8, 8, 4][((i + shift) % 6 + 6) % 6]
+        g.fill(
+          Path(CGRect(x: Double(i) * 8, y: y, width: 8.5, height: size.height - y)),
+          with: .color(color))
+      }
+    }
+  }
+  private var dark: Bool { scheme == .dark }
+  private var sky: Color {
+    dark ? Color(red: 0.07, green: 0.21, blue: 0.27) : Color(red: 0.75, green: 0.90, blue: 0.92)
+  }
+  private var sea: Color {
+    dark ? Color(red: 0.04, green: 0.35, blue: 0.44) : Color(red: 0.04, green: 0.44, blue: 0.54)
+  }
+  private var deep: Color {
+    dark ? Color(red: 0.03, green: 0.25, blue: 0.31) : Color(red: 0.02, green: 0.35, blue: 0.43)
   }
 }
 

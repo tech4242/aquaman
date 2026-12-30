@@ -36,6 +36,7 @@ let out = CommandLine.arguments[2]
 let memory = UserDefaults(suiteName: "sh.aquaman.snapshots")!
 memory.removePersistentDomain(forName: "sh.aquaman.snapshots")
 NSApplication.shared.setActivationPolicy(.accessory)
+Motion.on = false
 var finished = false
 Task { @MainActor in
   let store = Store(tool: CommandLineTool(path: CommandLine.arguments[1]), memory: memory)

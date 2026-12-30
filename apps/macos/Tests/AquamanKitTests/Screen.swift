@@ -21,7 +21,7 @@ import XCTest
     window.orderBack(nil)
   }
   private static func listen() {
-    Sea.moves = false
+    Motion.on = false
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     // Without someone listening SwiftUI does not say what is on screen.

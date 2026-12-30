@@ -82,12 +82,14 @@ public enum Mascot {
   /// colour of the bar is given with `dark`.
   public static func image(
     pixel: CGFloat, template: Bool = false, faded: Bool = false, mark: Bool = false,
-    dark: Bool = false
+    dark: Bool = false, asleep: Bool = false
   ) -> NSImage {
     let size = NSSize(width: 12 * pixel, height: CGFloat(rows.count) * pixel)
     let image = NSImage(size: size, flipped: true) { _ in
       for (y, row) in rows.enumerated() {
         for (x, c) in row.enumerated() {
+          // Closed eyes are the skin with a line under it.
+          let c: Character = asleep && (c == "w" || c == "k") ? (y == 5 ? "s" : "o") : c
           guard let color = colors[c], !((template || mark) && c == "k") else { continue }
           (template || mark
             ? (dark ? NSColor.white : .black).withAlphaComponent(faded ? 0.4 : 1) : color).setFill()
