@@ -20,7 +20,7 @@ const VAULTS = [
 
 // Seventh by downloads in ClawHub's Security category when checked on 2026-11-17. Recheck now and then; remove if it stops being true.
 const USES = [
-  { cap: 'Coding assistants', hosts: 'Claude Code, Codex', how: 'The key is set for one command. Output is redacted.' },
+  { cap: 'Coding assistants', hosts: 'Claude Code, Codex, Grok Build, Antigravity', how: 'The key is set for one command. Output is redacted.' },
   { cap: 'Personal agents', hosts: 'OpenClaw, Hermes', how: 'Model calls go through aquaman, which adds the key.' },
   { cap: 'Your own app', hosts: 'Any SDK, MCP servers', how: 'The app holds a local token. aquaman adds the key.' },
   { cap: 'Sandboxes', hosts: 'Docker Sandboxes, OpenShell', how: 'The sandbox isolates. aquaman supplies the key.' },
@@ -44,7 +44,7 @@ const software = {
 };
 const jsonLd = [software, { '@context': 'https://schema.org', '@type': 'WebSite', name: 'aquaman', url: Astro.site!.href }];
 const description =
-  'The local credential broker for your AI agents: Claude Code, Codex, OpenClaw, Hermes, your own app and sandboxes. Open source, runs on your machine, uses the vault you already have.';
+  'The local credential broker for your AI agents: Claude Code, Codex, Grok Build, Antigravity, OpenClaw, Hermes, your own app and sandboxes. Open source, runs on your machine, uses the vault you already have.';
 import { scorecardScore, SCORECARD_URL } from '../lib/scorecard';
 
 const scorecard = await scorecardScore();

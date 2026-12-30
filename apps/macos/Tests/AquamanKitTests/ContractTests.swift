@@ -33,6 +33,7 @@ final class ContractTests: XCTestCase {
     XCTAssertEqual(moved.results?.map(\.status), ["moved"])
     let agents = try await answer(AgentsReply.self, "agents")
     XCTAssertEqual(agents.agents.map(\.name), ["openclaw", "hermes", "claude-code"])
+    XCTAssertEqual(agents.agents.map { $0.wrote?.count }, [1, 1, 1])
     let log = try await answer(ActivityReply.self, "activity")
     XCTAssertEqual(log.entries.map(wentTo), ["Not sent", "", "api.anthropic.com"])
     let vault = try await answer(VaultReply.self, "vault")

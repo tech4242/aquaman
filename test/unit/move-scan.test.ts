@@ -224,6 +224,13 @@ describe('scanForKeys', () => {
     });
   });
 
+  it.each([
+    ['.cursor/mcp.json', 'Grok Build'], ['.gemini/config/mcp_config.json', 'Antigravity'],
+  ])('a key in %s is reported as %s\'s and stays where it is', (file, host) => {
+    put(file, JSON.stringify({ mcpServers: { x: { command: 'x', env: { OPENAI_API_KEY: key.openai() } } } }));
+    expect(scan().keys).toMatchObject([{ action: 'stays', places: [{ where: 'agent', project: host }] }]);
+  });
+
   describe('chats', () => {
     const chat = (...lines: unknown[]): string => put('.claude/projects/p/s.jsonl', lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
     const typed = (content: unknown, more = {}): unknown => ({ type: 'user', message: { role: 'user', content }, ...more });

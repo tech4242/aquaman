@@ -9,7 +9,7 @@ npm install -g aquaman-proxy aquaman-coder
 aquaman setup --backend 1password               # the op CLI has to be signed in; press Enter to skip the provider keys
 
 cd ~/code/my-app
-aquaman init --agent claude-code --no-hooks     # or: --agent codex
+aquaman init --agent claude-code --no-hooks     # or: codex, grok-build, antigravity
 ```
 
 `init` starts the aquaman daemon, registers the directory as a project and installs a skill that tells the agent how to use it. It writes nothing to the agent's settings. The agent then runs commands that need a key as `aquaman-coder exec -- <command>`. Codex also needs its sandbox to reach the daemon: [the setting is in the Codex guide](codex.md#set-up).

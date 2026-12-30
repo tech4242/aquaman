@@ -412,6 +412,51 @@ import XCTest
     try await screen.expect("This agent is not on this Mac any more.")
   }
 
+  // MARK: what aquaman wrote
+
+  func testWhatWasWrittenIsShownFileByFileAndCanBeTakenOut() async throws {
+    let wrote =
+      #""connected":true,"wrote":[{"file":"/p/.grok/hooks/aquaman.json","lines":["hooks › PreToolUse: aquaman-coder hook --host grok-build"]},{"file":"/p/.cursor/hooks.json","lines":["hooks › preToolUse: aquaman-coder hook --host grok-build"]}]"#
+    script.answers["agents --json"] = Say.agents(Say.agent("grok-build", "Grok Build", wrote))
+    script.answers["agents disconnect"] = (1, #"{"status":"failed","error":"It did not work"}"#)
+    await store.lookAround()
+    try await screen.press("Grok Build")
+    try await screen.expect(
+      "What aquaman wrote in its settings", "/p/.grok/hooks/aquaman.json",
+      "/p/.cursor/hooks.json", "hooks › PreToolUse: aquaman-coder hook --host grok-build",
+      "The rest is yours.")
+    XCTAssertFalse(screen.shows("use the switch above"))
+    try await screen.press("Show in Finder")
+    XCTAssertEqual(outer.revealed, [["/p/.grok/hooks/aquaman.json"]])
+
+    try await screen.press("Take it out")
+    try await screen.expect("It did not work", "What aquaman wrote in its settings")
+    script.answers["agents disconnect"] = (
+      0, #"{"status":"disconnected","agent":"grok-build","note":"Start Grok Build again"}"#
+    )
+    script.after["agents disconnect"] = [
+      "agents --json": Say.agents(
+        Say.agent("grok-build", "Grok Build", #""connected":false,"wrote":[]"#))
+    ]
+    try await screen.press("Take it out")
+    try await screen.expect("Grok Build is no longer connected. Start Grok Build again.")
+    try await screen.gone("What aquaman wrote in its settings")
+    XCTAssertEqual(
+      asked("agents disconnect").last, ["agents", "disconnect", "grok-build", "--json"])
+  }
+
+  func testAnAgentWithASwitchIsNotOfferedTheOtherWayBack() async throws {
+    script.answers["agents --json"] = Say.agents(
+      Say.agent(
+        "openclaw", "OpenClaw",
+        #""connected":true,"access":"on","wrote":[{"file":"/p/openclaw.json","lines":["plugins › entries › aquaman-plugin: switched on"]}]"#
+      ))
+    await store.lookAround()
+    try await screen.press("OpenClaw")
+    try await screen.expect("plugins › entries › aquaman-plugin", "use the switch above")
+    XCTAssertFalse(screen.has("Take it out"))
+  }
+
   // MARK: connecting an agent
 
   private static let plan =

@@ -19,6 +19,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { writeSettings } from '../settings-file.js';
 import { defaultSocketPath } from '../../broker-client.js';
 
 export interface ClaudeSettings {
@@ -274,9 +275,7 @@ export function installClaudeCodeHooks(opts: SetupOptions = {}): SetupResult {
   const changed = JSON.stringify(before) !== JSON.stringify(after);
 
   if (changed) {
-    const tmp = settingsPath + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(after, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, settingsPath);
+    writeSettings(settingsPath, after);
   }
 
   return { path: settingsPath, changed, before, after, sandboxSocket };
@@ -342,9 +341,7 @@ export function uninstallClaudeCodeHooks(opts: SetupOptions = {}): SetupResult {
 
   const changed = JSON.stringify(before) !== JSON.stringify(settings);
   if (changed) {
-    const tmp = settingsPath + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(settings, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, settingsPath);
+    writeSettings(settingsPath, settings);
   }
 
   return { path: settingsPath, changed, before, after: settings, sandboxSocket };

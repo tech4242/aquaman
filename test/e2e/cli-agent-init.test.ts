@@ -88,6 +88,43 @@ describe('agent-run setup commands', () => {
     expect(out.human_steps.join(' ')).toMatch(/sandbox/);
   }, 60_000);
 
+  it.each([
+    ['grok-build', '.grok/hooks/aquaman.json', 'Grok Build', 'Grok Build hooks'],
+    ['antigravity', '.gemini/config/hooks.json', 'Antigravity', 'Antigravity hooks'],
+  ])('init, doctor, status and uninstall know %s', (agent, file, title, check) => {
+    const out = JSON.parse(run(CODER_CLI, ['init', '--agent', agent, '--json']).stdout);
+    expect(out).toMatchObject({ ok: true, mode: 'hook', hooks: { path: path.join(home, file), installed: true, changed: true }, agents_file: { path: path.join(project, 'AGENTS.md') } });
+    expect(out.skill.path).toBe(path.join(home, '.agents', 'skills', 'aquaman-credentials', 'SKILL.md'));
+    expect(out.human_steps).toEqual([`restart ${title} (or start a new session) so it loads the hooks`]);
+    const doctor = (): any[] => JSON.parse(run(CODER_CLI, ['doctor', '--json']).stdout).checks;
+    expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: check, ok: true })]));
+    expect(doctor().map((c) => c.name)).not.toContain('agent hooks');
+    if (agent === 'antigravity') {
+      fs.mkdirSync(path.join(home, '.gemini/antigravity-cli'), { recursive: true });
+      fs.writeFileSync(path.join(home, '.gemini/antigravity-cli/settings.json'), '{"enableTerminalSandbox":true}');
+      expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Antigravity sandbox', ok: false, fix: expect.stringContaining('outside the sandbox') })]));
+    } else {
+      fs.mkdirSync(path.join(home, '.cursor'));
+      expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: check, ok: false, fix: 'aquaman coder setup grok-build' })]));
+      fs.rmdirSync(path.join(home, '.cursor'));
+    }
+    expect(JSON.parse(run(CODER_CLI, ['status', '--json']).stdout).hooks[agent.replace('-', '_')].installed).toBe(true);
+    expect(run(CODER_CLI, ['status']).stdout).toContain(`${title} hooks: installed`);
+    expect(run(CODER_CLI, ['setup', agent]).stdout).toContain('No changes needed');
+    expect(run(CODER_CLI, ['setup', agent, '--uninstall']).stdout).toContain('Removed');
+    expect(fs.existsSync(path.join(home, file))).toBe(false);
+  }, 90_000);
+
+  it.each([
+    ['grok-build', { hook_event_name: 'PreToolUse', tool_name: 'run_terminal_command', tool_input: { command: 'ls' } }, (o: any) => o.hookSpecificOutput.permissionDecision],
+    ['grok-build', { hook_event_name: 'preToolUse', tool_name: 'Shell', tool_input: { command: 'ls' } }, (o: any) => o.permission],
+    ['antigravity', { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'ls' } } }, (o: any) => o.decision],
+  ])('the hook of %s refuses with exit status 0 while aquaman is down, which is what makes it hold', (agent, event, decision) => {
+    fs.writeFileSync(path.join(config, 'projects.yaml'), `projects:\n  p:\n    paths: ["${project}"]\n    env: { A: "aquaman://a/b" }\n`);
+    const r = spawnSync(TSX, [CODER_CLI, 'hook', '--host', agent], { input: JSON.stringify({ ...event, cwd: project }), encoding: 'utf-8', env: { ...process.env, HOME: home, AQUAMAN_CONFIG_DIR: config } });
+    expect([r.status, decision(JSON.parse(r.stdout))]).toEqual([0, 'deny']);
+  }, 60_000);
+
   it('--no-hooks writes nothing to the agent host and tells the agent to use exec', () => {
     const out = JSON.parse(run(CODER_CLI, ['init', '--agent', 'claude-code', '--json', '--no-hooks']).stdout);
     expect(out).toMatchObject({

@@ -179,6 +179,17 @@ public struct Notice: Equatable {
     attention()
   }
 
+  /// Takes aquaman's hook out of a coding agent's settings again.
+  func disconnect(_ agent: Agent) async {
+    await working("Disconnecting \(agent.title)…") {
+      let (r, not) = try await act(["agents", "disconnect", agent.name], done: "disconnected")
+      notice =
+        not
+        ?? Notice(.done, "\(agent.title) is no longer connected.\(r.note.map { " \($0)." } ?? "")")
+    }
+    await readAgents()
+  }
+
   /// Asks the agent's doctor. It can open the vault, so it runs only when the person asks.
   func check(_ agent: Agent) async {
     let doctor =

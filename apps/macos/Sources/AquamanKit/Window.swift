@@ -674,6 +674,9 @@ struct AgentPage: View {
             }
           }
         }
+        if let wrote = agent.wrote, !wrote.isEmpty {
+          Section("What aquaman wrote in its settings") { Changes(store: store, agent: agent) }
+        }
         if agent.hasSwitch {
           let mine = (store.activity ?? []).filter { $0.caller == "agent:\(agent.name)" }.prefix(8)
           Section("Recent activity") {
@@ -730,6 +733,43 @@ struct AgentPage: View {
             "\(serviceName(p.service)) · \(p.project)\(p.routed ? " · the app gets a local token" : "")"
         )
       }
+  }
+}
+
+/// The files aquaman wrote to and its own entries in them, with the way back.
+struct Changes: View {
+  @ObservedObject var store: Store
+  let agent: Agent
+  var body: some View {
+    Card {
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(agent.wrote ?? [], id: \.file) { w in
+          VStack(alignment: .leading, spacing: 5) {
+            HStack {
+              Text(tilde(w.file)).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                .truncationMode(.middle).help(w.file)
+              Spacer(minLength: 4)
+              IconButton("folder", "Show in Finder") { Outside.reveal([w.file]) }
+            }
+            ForEach(w.lines, id: \.self) { l in
+              Text(l).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }.padding(.horizontal, 13).padding(.vertical, 10)
+          Divider()
+        }
+        HStack(spacing: 12) {
+          Small(
+            "The rest is yours. aquaman does not show it here, because such files can hold keys."
+              + (agent.hasSwitch ? " To end its access, use the switch above." : ""))
+          Spacer(minLength: 4)
+          if !agent.hasSwitch {
+            Button("Take it out") { Task { await store.disconnect(agent) } }.disabled(
+              store.busy != nil)
+          }
+        }.padding(13)
+      }
+    }
   }
 }
 

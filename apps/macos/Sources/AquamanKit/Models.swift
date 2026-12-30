@@ -174,6 +174,11 @@ public struct Agent: Codable, Hashable, Identifiable {
     public var key: String
     public var routed: Bool
   }
+  /// What aquaman wrote into one file of the agent's: the file and the entries, never the rest of it.
+  public struct Written: Codable, Hashable {
+    public var file: String
+    public var lines: [String]
+  }
   public var name: String
   public var title: String
   public var version: String?
@@ -185,6 +190,7 @@ public struct Agent: Codable, Hashable, Identifiable {
   public var projects: [Binding]?
   public var backups: [String]?
   public var problem: Problem?
+  public var wrote: [Written]?
   public var id: String { name }
   var hasSwitch: Bool { name == "openclaw" || name == "hermes" }
 }

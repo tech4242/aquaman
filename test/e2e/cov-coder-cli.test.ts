@@ -164,7 +164,7 @@ describe('aquaman-coder CLI', () => {
     it('refuses an agent it does not know and writes nothing', async () => {
       const r = await run(['setup', 'cursor']);
       expect(r.code).toBe(1);
-      expect(r.stderr).toContain('Unsupported agent "cursor". Supported: claude-code, codex');
+      expect(r.stderr).toContain('Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity');
       expect(fs.existsSync(settingsPath())).toBe(false);
       expect(fs.existsSync(hooksPath())).toBe(false);
     }, T);
@@ -330,7 +330,7 @@ describe('aquaman-coder CLI', () => {
     it('init rejects an unknown agent in plain text', async () => {
       const r = await run(['init', '--agent', 'cursor']);
       expect(r.code).toBe(1);
-      expect(r.stderr.trim()).toBe('Unsupported agent "cursor". Supported: claude-code, codex');
+      expect(r.stderr.trim()).toBe('Unsupported agent "cursor". Supported: claude-code, codex, grok-build, antigravity');
       expect(r.stdout).toBe('');
       expect(fs.existsSync(projectsPath())).toBe(false);
     }, T);
@@ -593,7 +593,7 @@ describe('aquaman-coder CLI', () => {
       expect(r.stdout).toContain(`✗ projects.yaml  ${projectsPath()}`);
       expect(r.stdout).toContain('→ aquaman-coder project add <name> --path <dir> --env NAME=aquaman://service/key');
       expect(r.stdout).toContain('✗ agent hooks  no coding agent is wired to aquaman');
-      expect(r.stdout).toContain('→ aquaman coder setup claude-code   (or: aquaman coder setup codex)');
+      expect(r.stdout).toContain('→ aquaman coder setup claude-code   (or: codex, grok-build, antigravity)');
       expect(r.stdout).toContain('3 issues found. Fix the above and re-run `aquaman coder doctor`.');
     }, T);
 
@@ -755,6 +755,8 @@ describe('aquaman-coder CLI', () => {
       expect(report.hooks).toEqual({
         claude_code: { installed: false, path: settingsPath() },
         codex: { installed: false, trusted: false, path: hooksPath() },
+        grok_build: { installed: false, paths: [expect.stringMatching(/\/\.grok\/hooks\/aquaman\.json$/)] },
+        antigravity: { installed: false, path: expect.stringMatching(/\/\.gemini\/config\/hooks\.json$/) },
       });
       expect(report.broker).toEqual({ reachable: true, version: '9.9.9', socket: sock() });
       expect(r.out).not.toContain('stored-value-3');

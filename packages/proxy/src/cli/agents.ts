@@ -23,6 +23,7 @@ import { backupsWithKeys } from '../move/hosts.js';
 import { LOCAL_ADDRESS } from '../move/openclaw-routes.js';
 import { registerConnect } from './connect.js';
 import { ownToken, pluginInstall } from './hosts.js';
+import { CODING, codingProgram, HERMES_SETTINGS, wroteForCoding, wroteForHermes, wroteForOpenClaw, type CodingAgent, type Wrote } from './agent-files.js';
 import { agentKeys, type KeyCliHelpers } from './keys.js';
 
 /** The version a program names, or null when it does not answer. */
@@ -47,7 +48,7 @@ export function openclawRoutes(config: any): string[] {
 }
 
 interface Agent {
-  name: 'openclaw' | 'hermes' | 'claude-code' | 'codex';
+  name: 'openclaw' | 'hermes' | CodingAgent;
   title: string;
   version: string | null;
   /** Null when the agent did not say. */
@@ -60,6 +61,8 @@ interface Agent {
   projects?: Array<{ project: string; name: string; service: string; key: string; routed: boolean }>;
   /** Copies of its settings it keeps that still hold a key which can be moved. Named, never touched. */
   backups?: string[];
+  /** What aquaman wrote into its settings, file by file. */
+  wrote?: Wrote[];
   problem?: { text: string; fix?: string };
 }
 
@@ -78,7 +81,7 @@ async function openclaw(): Promise<Agent | null> {
     problem = { text: 'aquaman\'s plugin is missing, so OpenClaw cannot reach your keys', fix: pluginInstall('openclaw').join(' ') };
   }
   const backups = backupsWithKeys(at.configPath);
-  return { name: 'openclaw', title: 'OpenClaw', version, ...(backups.length ? { backups } : {}), connected: problem && routes.length === 0 ? null : routes.length > 0, routes, ...(problem ? { problem } : {}) };
+  return { name: 'openclaw', title: 'OpenClaw', version, ...(backups.length ? { backups } : {}), connected: problem && routes.length === 0 ? null : routes.length > 0, routes, wrote: wroteForOpenClaw(at.configPath, config), ...(problem ? { problem } : {}) };
 }
 
 async function hermes(): Promise<Agent | null> {
@@ -87,11 +90,11 @@ async function hermes(): Promise<Agent | null> {
   if (!program) return null;
   const integration = createHermesIntegration({ port: 0, token: '', services: [], config: config.hermes });
   const names = { ANTHROPIC_BASE_URL: 'anthropic', OPENAI_BASE_URL: 'openai' } as const;
-  const [info, stored] = await Promise.all([integration.detect(), integration.storedSettings(Object.keys(names))]);
+  const [info, stored, file] = await Promise.all([integration.detect(), integration.storedSettings([...HERMES_SETTINGS]), integration.resolveEnvPath()]);
   if (!info.installed) return null;
   const answers = Object.entries(names).map(([name, service]) => ({ service, have: stored[name]! }));
   const routes = answers.filter(({ have }) => have.state === 'set' && LOCAL_ADDRESS.test(have.value)).map((a) => a.service);
-  return { name: 'hermes', title: 'Hermes', version: info.version ?? null, connected: answers.some((a) => a.have.state === 'unknown') ? null : routes.length > 0, routes };
+  return { name: 'hermes', title: 'Hermes', version: info.version ?? null, connected: answers.some((a) => a.have.state === 'unknown') ? null : routes.length > 0, routes, wrote: wroteForHermes(file, stored) };
 }
 
 /** What coding agents' commands get, as projects.yaml has it. */
@@ -104,14 +107,12 @@ export function bindings(): NonNullable<Agent['projects']> {
   }));
 }
 
-async function coding(name: 'claude-code' | 'codex'): Promise<Agent | null> {
-  const [title, command, folder, file] = name === 'claude-code'
-    ? ['Claude Code', 'claude', process.env['CLAUDE_CONFIG_DIR'] || path.join(os.homedir(), '.claude'), 'settings.json'] as const
-    : ['Codex', 'codex', process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex'), 'hooks.json'] as const;
-  const program = findOnPath(command);
-  if (!program) return null;
-  const connected = /aquaman[- ]coder hook/.test(text(path.join(folder, file)));
-  return { name, title, version: await versionOf(program, helperEnv()), connected, projects: connected ? bindings() : [] };
+async function coding(name: CodingAgent): Promise<Agent | null> {
+  const found = codingProgram(name);
+  if (!found) return null;
+  const wrote = wroteForCoding(name);
+  const connected = wrote.some((w) => w.lines.some((l) => !l.endsWith('/proxy.sock')));
+  return { name, title: CODING[name].title, version: found.command && await versionOf(found.command, helperEnv()), connected, projects: connected ? bindings() : [], wrote };
 }
 
 /**
@@ -163,15 +164,16 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
     .description('The agents on this machine, how each gets your keys, and cutting one off')
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (opts: { json?: boolean }) => {
-      const [found, listed] = await Promise.all([Promise.all([openclaw(), hermes(), coding('claude-code'), coding('codex')]), ask({ action: 'list' })]);
+      const [found, listed] = await Promise.all([Promise.all([openclaw(), hermes(), ...(Object.keys(CODING) as CodingAgent[]).map(coding)]), ask({ action: 'list' })]);
       const off = listed['agents_off'];
       const list = found.filter((a): a is Agent => a !== null)
         .map((a) => (isAgentHost(a.name) && Array.isArray(off) ? { ...a, access: off.includes(a.name) ? 'off' as const : 'on' as const } : a));
       if (opts.json) { printJson({ agents: list }); process.exit(0); }
-      if (list.length === 0) console.log('No agent that aquaman knows was found: OpenClaw, Hermes, Claude Code, Codex.');
+      if (list.length === 0) console.log('No agent that aquaman knows was found: OpenClaw, Hermes, Claude Code, Codex, Grok Build, Antigravity.');
       for (const a of list) {
         const state = a.access === 'off' ? 'cut off' : a.connected === null ? 'did not say' : a.connected ? 'connected' : 'not connected';
         console.log(`${a.title.padEnd(12)} ${(a.version ?? '').padEnd(12)} ${state.padEnd(14)} ${a.routes?.join(', ') || (a.projects ?? []).map((p) => p.name).join(', ')}`);
+        for (const w of a.wrote ?? []) { console.log(`  aquaman wrote into ${w.file}:`); for (const l of w.lines) console.log(`    ${l}`); }
         if (a.problem) { console.log(`  ✗ ${a.problem.text}`); if (a.problem.fix) console.log(`    → ${a.problem.fix}`); }
       }
       process.exit(0);

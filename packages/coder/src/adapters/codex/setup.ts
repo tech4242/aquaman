@@ -22,6 +22,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
+import { readSettings, runsAquaman, writeSettings } from '../settings-file.js';
 import { socketAllowedByEntry } from '../claude-code/setup.js';
 
 type HookHandler = { type: 'command'; command: string; timeout?: number; [k: string]: unknown };
@@ -32,7 +33,6 @@ export interface CodexHooksFile {
 }
 
 export const CODEX_HOOK_COMMAND = 'aquaman-coder hook --host codex';
-const HOOK_MARKS = ['aquaman coder hook', 'aquaman-coder hook'];
 const EVENTS = ['PreToolUse', 'PostToolUse'] as const;
 
 export function codexHome(): string {
@@ -55,43 +55,24 @@ export interface CodexSetupResult {
   after: CodexHooksFile;
 }
 
-const isOurs = (h: HookHandler) => HOOK_MARKS.some((m) => typeof h.command === 'string' && h.command.includes(m));
-
-function readHooksFile(hooksPath: string): CodexHooksFile | null {
-  if (!fs.existsSync(hooksPath)) return null;
-  const raw = fs.readFileSync(hooksPath, 'utf-8');
-  try {
-    return JSON.parse(raw) as CodexHooksFile;
-  } catch (err) {
-    throw new Error(`Existing ${hooksPath} is not valid JSON: ${(err as Error).message}`);
-  }
-}
-
-function writeHooksFile(hooksPath: string, data: CodexHooksFile): void {
-  const tmp = hooksPath + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, hooksPath);
-}
+const readHooksFile = readSettings as (file: string) => CodexHooksFile | null;
 
 export function installCodexHooks(opts: CodexSetupOptions = {}): CodexSetupResult {
   const hooksPath = opts.hooksPath ?? defaultCodexHooksPath();
   const hookCommand = opts.hookCommand ?? CODEX_HOOK_COMMAND;
-  const dir = path.dirname(hooksPath);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-
   const before = readHooksFile(hooksPath);
   const data: CodexHooksFile = before ? JSON.parse(JSON.stringify(before)) : {};
   data.hooks = data.hooks ?? {};
 
   for (const event of EVENTS) {
     const list = data.hooks[event] ?? [];
-    if (list.some((g) => g.hooks?.some(isOurs))) continue;
+    if (list.some((g) => g.hooks?.some(runsAquaman))) continue;
     list.push({ matcher: 'Bash', hooks: [{ type: 'command', command: hookCommand, timeout: 30 }] });
     data.hooks[event] = list;
   }
 
   const changed = JSON.stringify(before) !== JSON.stringify(data);
-  if (changed) writeHooksFile(hooksPath, data);
+  if (changed) writeSettings(hooksPath, data);
   return { path: hooksPath, changed, after: data };
 }
 
@@ -104,7 +85,7 @@ export function uninstallCodexHooks(opts: CodexSetupOptions = {}): CodexSetupRes
   if (data.hooks) {
     for (const event of Object.keys(data.hooks)) {
       data.hooks[event] = data.hooks[event]
-        .map((g) => ({ ...g, hooks: g.hooks.filter((h) => !isOurs(h)) }))
+        .map((g) => ({ ...g, hooks: g.hooks.filter((h) => !runsAquaman(h)) }))
         .filter((g) => g.hooks.length > 0);
       if (data.hooks[event].length === 0) delete data.hooks[event];
     }
@@ -112,7 +93,7 @@ export function uninstallCodexHooks(opts: CodexSetupOptions = {}): CodexSetupRes
   }
 
   const changed = JSON.stringify(before) !== JSON.stringify(data);
-  if (changed) writeHooksFile(hooksPath, data);
+  if (changed) writeSettings(hooksPath, data);
   return { path: hooksPath, changed, after: data };
 }
 
@@ -140,7 +121,7 @@ export function codexHookStatus(
   const groups = data?.hooks?.['PreToolUse'] ?? [];
   let suffix: string | null = null;
   groups.forEach((g, gi) => g.hooks?.forEach((h, hi) => {
-    if (suffix === null && isOurs(h)) suffix = `:pre_tool_use:${gi}:${hi}`;
+    if (suffix === null && runsAquaman(h)) suffix = `:pre_tool_use:${gi}:${hi}`;
   }));
   if (suffix === null) return { installed: false, trusted: false };
   // Codex records trust under the real path of hooks.json, whichever way CODEX_HOME spells it.

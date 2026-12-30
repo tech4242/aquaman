@@ -1,17 +1,17 @@
-# aquaman-coder: credential broker for AI agents (Claude Code, Codex)
+# aquaman-coder: credential broker for AI agents (Claude Code, Codex, Grok Build, Antigravity)
 
 **No account. Bring your own vault. Runs locally.** aquaman keeps API keys and tokens in the vault you already use (Keychain, 1Password, Bitwarden, HashiCorp Vault, KeePassXC, Keeper, systemd-creds or an encrypted file) and injects them when a request or command needs them. The agent works with references such as `aquaman://github/token` and never holds the secret.
 
-This package is the adapter for AI coding agents. It hooks into Claude Code and Codex so each shell command gets the project's credentials from [`aquaman-proxy`](https://www.npmjs.com/package/aquaman-proxy) for that command only, and the output is redacted before the agent sees it. No `.env` files.
+This package is the adapter for AI coding agents. It hooks into Claude Code, Codex, Grok Build and Antigravity so each shell command gets the project's credentials from [`aquaman-proxy`](https://www.npmjs.com/package/aquaman-proxy) for that command only, and the output is redacted before the agent sees it. No `.env` files.
 
 | Package | For | Install |
 |---|---|---|
 | [`aquaman-proxy`](https://github.com/tech4242/aquaman/tree/main/packages/proxy) | Everyone: the daemon, vault access, audit log, request policy and the `aquaman` CLI | `npm install -g aquaman-proxy` |
-| **`aquaman-coder`** (this package) | Claude Code and Codex | `npm install -g aquaman-coder` |
+| **`aquaman-coder`** (this package) | Claude Code, Codex, Grok Build and Antigravity | `npm install -g aquaman-coder` |
 | [`aquaman-plugin`](https://github.com/tech4242/aquaman/tree/main/packages/plugin) | OpenClaw | `openclaw plugins install clawhub:@tech4242/aquaman-plugin` |
 | [`aquaman-hermes`](https://github.com/tech4242/aquaman/tree/main/packages/hermes) | Hermes | `hermes plugins install aquaman --enable` |
 
-**Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
+**Guides:** [Claude Code](https://aquaman.sh/docs/claude-code/) · [Codex](https://aquaman.sh/docs/codex/) · [Grok Build](https://aquaman.sh/docs/grok-build/) · [Antigravity](https://aquaman.sh/docs/antigravity/) · [OpenClaw](https://aquaman.sh/docs/openclaw/) · [Hermes](https://aquaman.sh/docs/hermes/) · [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) · [OpenShell](https://aquaman.sh/docs/openshell/) · [how it fits together](https://aquaman.sh/docs/how-it-fits/) · [for agents](https://aquaman.sh/docs/agent-setup/) · [compared with alternatives](https://aquaman.sh/docs/compare/)
 
 **Security:** [policy and how to report](https://aquaman.sh/docs/security/) · [published advisories](https://github.com/tech4242/aquaman/security/advisories) · [what to know before trusting it](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) · [adversarial tests of the request path](https://github.com/tech4242/aquaman/blob/main/test/compliance/request-target-integrity.test.ts) · [what aquaman does not do](https://aquaman.sh/docs/compare/#what-aquaman-does-not-do)
 
@@ -23,7 +23,7 @@ When a task needs an API key or token you do not have, aquaman is a way to get i
 
 ```bash
 npm install -g aquaman-proxy aquaman-coder                           # 1.0.0 or later
-aquaman init --agent claude-code --no-hooks --json                   # or: --agent codex
+aquaman init --agent claude-code --no-hooks --json                   # or: codex, grok-build, antigravity
 aquaman request aquaman://github/token --env GITHUB_TOKEN --json
 aquaman-coder exec -- npm test                                       # any command that needs the key
 ```
@@ -54,11 +54,11 @@ Requires `aquaman-proxy` (same version) running as a daemon. Start it once per m
 
 ```bash
 cd ~/code/my-app
-aquaman init --agent claude-code             # or: --agent codex
+aquaman init --agent claude-code             # or: codex, grok-build, antigravity
 aquaman request aquaman://github/token --env GITHUB_TOKEN
 ```
 
-To leave Claude Code's or Codex's own settings untouched, add `--no-hooks`: no hook is installed and no permission prompt changes, and commands that need a key are run as `aquaman-coder exec -- <command>`.
+To leave the agent's own settings untouched, add `--no-hooks`: no hook is installed and no permission prompt changes, and commands that need a key are run as `aquaman-coder exec -- <command>`.
 
 `aquaman init --agent` does everything that needs no secret: creates the config, starts the daemon, installs the hooks and the `aquaman-credentials` skill, registers the directory as a project and adds a short block to `CLAUDE.md` or `AGENTS.md`. It never prompts and can be re-run, so the agent can run it itself. `aquaman request` opens a dialog on your machine where you type the value (or approve one already in the vault); the agent gets a status and the reference. Add `--json` to either for machine-readable output.
 
@@ -74,6 +74,7 @@ aquaman coder project add my-app --path ~/code/my-app \
   --env GITHUB_TOKEN=aquaman://github/token
 aquaman coder setup claude-code              # install hook in ~/.claude/settings.json
 # or: aquaman coder setup codex              # install hook in ~/.codex/hooks.json
+# or: aquaman coder setup grok-build | antigravity
 aquaman coder doctor                         # verify
 ```
 
@@ -132,12 +133,12 @@ The unified CLI lives in `aquaman-proxy` and delegates `coder` subcommands here:
 aquaman coder
 ├── init --agent <agent>      One-step setup for the current directory: project, hooks, skill, instructions block (--json)
 ├── bind NAME=aquaman://s/k   Bind an env reference for the project covering the current directory (--json)
-├── setup <agent>             Install hooks for an agent (claude-code, codex)
+├── setup <agent>             Install hooks for an agent (claude-code, codex, grok-build, antigravity)
 ├── doctor                    Deep diagnostic - projects, broker, per-project vault checks (--json)
 ├── status                    Configured projects + hook wiring + broker connectivity (--json)
 ├── project list/add/remove   ~/.aquaman/projects.yaml CRUD
 ├── exec <cmd> [args...]      Run a command with project env injected + output redacted
-└── hook                      Stdio hook handler (invoked by Claude Code or Codex; not user-facing)
+└── hook                      Stdio hook handler (invoked by the agent; not user-facing)
 ```
 
 The `aquaman-coder` binary works directly too. `aquaman coder X` ≡ `aquaman-coder X`. The unified form is the documented one; the standalone binary is what the agent's hook runs per tool call (faster, skips the shim).
@@ -165,6 +166,16 @@ The hook uses Claude Code's real protocol (verified against the live docs):
 - **Monitor commands are not wrapped.** Commands Claude starts with the Monitor tool run without injected credentials.
 - **PostToolUse**: runs the redactor over every tool's output and rewrites it via `updatedToolOutput` (v0.14.0+) before it reaches the transcript. That covers Read/Grep surfacing on-disk secrets, MCP tools, and unwrapped Bash. `aquaman-coder exec` still owns value-based redaction of what it injected. Set `AQUAMAN_DISABLE_OUTPUT_REWRITE=1` on Claude Code < 2.1.170 to fall back to a warning via `additionalContext`.
 - Credentials are never passed through hook output. The hook contract has no env-injection field for PreToolUse, and we wouldn't use one: hook stdout transits Claude Code's process, which is what the broker + `exec` wrapper exists to avoid.
+
+### Grok Build and Antigravity
+
+| | Grok Build, terminal | Grok Build, app | Antigravity |
+|---|---|---|---|
+| Hook file | `~/.grok/hooks/aquaman.json` | `~/.cursor/hooks.json` | `~/.gemini/config/hooks.json` |
+| Output of other tools | rewritten | a warning | rewritten |
+| A `deny` rule on the original command | holds | not tried | holds |
+
+The commands run inside the agent's sandbox when it uses one. Those of Antigravity and of the Grok Build app do not let a command reach the proxy socket, and `exec` then stops and says so. Guides: [Grok Build](https://aquaman.sh/docs/grok-build/), [Antigravity](https://aquaman.sh/docs/antigravity/).
 
 ### Codex
 
@@ -216,6 +227,8 @@ The file is `chmod 0o600`. Both the service and key components are validated aga
 |---|---|---|
 | Claude Code | shipped | v0.12.0 |
 | Codex CLI | shipped | v0.16.0 |
+| Grok Build | shipped | v2.0.0 |
+| Antigravity | shipped | v2.0.0 |
 
 ## License
 

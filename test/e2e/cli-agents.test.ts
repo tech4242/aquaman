@@ -21,6 +21,8 @@ import { installFakeHermes } from '../helpers/fake-hermes.js';
 
 const CLI = path.resolve(__dirname, '../../packages/proxy/dist/cli/index.js');
 const SHARED = generateLoopbackToken();
+/** Stands beside aquaman's entries in the agents' files. */
+const SECRET = 'the-persons-own-secret-value';
 
 describe('aquaman agents', () => {
   let home: string, bin: string, config: string, keptHome: string | undefined;
@@ -88,16 +90,16 @@ describe('aquaman agents', () => {
   const call = async (token: string): Promise<number> => (await fetch(`http://${proxy.getLoopbackAddress()}/anthropic/v1/messages`, { method: 'POST', headers: { 'x-api-key': token }, body: '{}' })).status;
 
   it('lists the agents that are installed, how each is connected, and no token', async () => {
-    fs.writeFileSync(path.join(home, '.claude/settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'aquaman-coder hook' }] }] } }));
+    fs.writeFileSync(path.join(home, '.claude/settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'aquaman-coder hook' }, { type: 'command', command: `KEY=${SECRET} /me/wrap aquaman-coder hook` }] }] }, env: { MINE: SECRET }, sandbox: { network: { allowUnixSockets: ['/mine.sock', `${home}/proxy.sock`] } } }));
     fs.writeFileSync(path.join(home, 'projects.yaml'), `projects:\n  shop:\n    paths: [/x]\n    env:\n      GITHUB_TOKEN: aquaman://github/token\n`);
     const r = await run('agents', '--json');
     expect(r.code).toBe(0);
     expect(r.json.agents).toEqual([
-      { name: 'openclaw', title: 'OpenClaw', version: '2026.12.23', connected: true, routes: ['anthropic'], access: 'on' },
-      { name: 'hermes', title: 'Hermes', version: expect.any(String), connected: true, routes: ['anthropic'], access: 'on' },
-      { name: 'claude-code', title: 'Claude Code', version: '2.1.358', connected: true, projects: [{ project: 'shop', name: 'GITHUB_TOKEN', service: 'github', key: 'token', routed: false }] },
+      { name: 'openclaw', title: 'OpenClaw', version: '2026.12.23', connected: true, routes: ['anthropic'], access: 'on', wrote: [{ file: `${home}/.openclaw/openclaw.json`, lines: [`models › providers › anthropic › baseUrl: http://${proxy.getLoopbackAddress()}/anthropic`] }] },
+      { name: 'hermes', title: 'Hermes', version: expect.any(String), connected: true, routes: ['anthropic'], access: 'on', wrote: [{ file: `${home}/.hermes/.env`, lines: ['AQUAMAN_LOOPBACK_TOKEN: a local token, not the key', `ANTHROPIC_BASE_URL: http://${proxy.getLoopbackAddress()}/anthropic`, 'ANTHROPIC_API_KEY: a local token, not the key'] }] },
+      { name: 'claude-code', title: 'Claude Code', version: '2.1.358', connected: true, projects: [{ project: 'shop', name: 'GITHUB_TOKEN', service: 'github', key: 'token', routed: false }], wrote: [{ file: `${home}/.claude/settings.json`, lines: ['hooks › PreToolUse: aquaman-coder hook', 'hooks › PreToolUse: a command that runs aquaman', `sandbox › network › allowUnixSockets: ${home}/proxy.sock`] }] },
     ]);
-    expect(r.out).not.toContain(SHARED);
+    for (const never of [SHARED, SECRET, '/mine.sock']) expect(r.out).not.toContain(never);
     expectAppContract('agents', r.json, home);
   }, 60_000);
 

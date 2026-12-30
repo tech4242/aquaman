@@ -40,6 +40,9 @@
     "--json",
     "--preview"
   ],
+  "agents disconnect": [
+    "--json"
+  ],
   "vault": [
     "--json"
   ],

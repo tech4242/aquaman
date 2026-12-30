@@ -50,7 +50,7 @@ Method and path rules exist only in the first row, because only there does the r
 
 ## packages/coder — `aquaman-coder` on npm (NEW v0.12.0)
 
-**Role:** the coding-agent adapter for Claude Code, Codex, and any future coding agent.
+**Role:** the coding-agent adapter for Claude Code, Codex, Grok Build and Antigravity.
 
 **Owns:**
 - Per-agent hook handlers (`src/adapters/<agent>/hook.ts`)

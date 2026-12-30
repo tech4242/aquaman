@@ -81,6 +81,7 @@ import { ProjectTokens } from '../core/credentials/project-tokens.js';
 import { AgentAccess } from '../core/credentials/agent-access.js';
 import { activityIn } from './activity.js';
 import { printJson } from './json.js';
+import { CODING, isCoding } from './agent-files.js';
 import { registerAgentCommands } from './agents.js';
 import { registerVaultCommand } from './vault.js';
 import { printChecksAsJson } from './checks.js';
@@ -656,10 +657,10 @@ program
 
       // --- Coder namespace (shim \u2014 list documented subcommands) ---
       if (byName.has('coder')) {
-        lines.push(aqua('AI coding-agent integration (Claude Code, Codex)'));
+        lines.push(aqua('AI coding-agent integration (Claude Code, Codex, Grok Build, Antigravity)'));
         const coderSubs: Array<[string, string]> = [
           ['coder init --agent <agent>', 'Project + hooks + skill for the current directory, no prompts'],
-          ['coder setup <agent>', 'Install hooks for an agent (claude-code, codex)'],
+          ['coder setup <agent>', 'Install hooks for an agent (claude-code, codex, grok-build, antigravity)'],
           ['coder bind NAME=<ref>', 'Bind an env var to a reference for the current project'],
           ['coder doctor', 'Deep diagnostic \u2014 projects, broker, per-project vault'],
           ['coder status', 'Configured projects + hook wiring + broker activity'],
@@ -2362,9 +2363,9 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
     if (json) console.log(JSON.stringify(result, null, 2));
     process.exit(code);
   };
-  if (agent !== 'claude-code' && agent !== 'codex') {
-    result.error = `Unsupported agent "${agent}". Supported: claude-code, codex`;
-    result.fix = 'aquaman init --agent claude-code   (or: --agent codex)';
+  if (!isCoding(agent)) {
+    result.error = `Unsupported agent "${agent}". Supported: ${Object.keys(CODING).join(', ')}`;
+    result.fix = 'aquaman init --agent claude-code   (or another of them)';
     if (!json) { console.error(result.error); console.error(`  → ${result.fix}`); }
     finish(1);
   }
@@ -2436,7 +2437,7 @@ program
   .command('init')
   .description('Initialize aquaman configuration; with --agent, set up a coding agent in one step')
   .option('--force', 'Overwrite existing configuration')
-  .option('--agent <agent>', 'Also wire a coding agent for the current directory: claude-code or codex')
+  .option('--agent <agent>', 'Also wire a coding agent for the current directory: claude-code, codex, grok-build or antigravity')
   .option('--json', 'With --agent: print one JSON object and nothing else')
   .option('--no-hooks', 'With --agent: install no hooks; commands that need credentials are run as `aquaman-coder exec -- <command>`')
   .option('--loopback', 'With --agent: also turn on the token-gated loopback listener, so a program can be routed through the proxy (aquaman request ... --via-proxy)')

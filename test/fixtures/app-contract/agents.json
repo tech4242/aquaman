@@ -9,6 +9,14 @@
       "routes": [
         "anthropic"
       ],
+      "wrote": [
+        {
+          "file": "/Users/ada/.openclaw/openclaw.json",
+          "lines": [
+            "models › providers › anthropic › baseUrl: http://127.0.0.1:65228/anthropic"
+          ]
+        }
+      ],
       "access": "on"
     },
     {
@@ -18,6 +26,16 @@
       "connected": true,
       "routes": [
         "anthropic"
+      ],
+      "wrote": [
+        {
+          "file": "/Users/ada/.hermes/.env",
+          "lines": [
+            "AQUAMAN_LOOPBACK_TOKEN: a local token, not the key",
+            "ANTHROPIC_BASE_URL: http://127.0.0.1:65228/anthropic",
+            "ANTHROPIC_API_KEY: a local token, not the key"
+          ]
+        }
       ],
       "access": "on"
     },
@@ -33,6 +51,16 @@
           "service": "github",
           "key": "token",
           "routed": false
+        }
+      ],
+      "wrote": [
+        {
+          "file": "/Users/ada/.claude/settings.json",
+          "lines": [
+            "hooks › PreToolUse: aquaman-coder hook",
+            "hooks › PreToolUse: a command that runs aquaman",
+            "sandbox › network › allowUnixSockets: /Users/ada/proxy.sock"
+          ]
         }
       ]
     }

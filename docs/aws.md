@@ -23,7 +23,7 @@ aquaman credentials add aws session_token        # only for temporary credential
 Then, in the project:
 
 ```bash
-aquaman init --agent claude-code --no-hooks --loopback        # or: --agent codex
+aquaman init --agent claude-code --no-hooks --loopback        # or: codex, grok-build, antigravity
 aquaman request aquaman://aws/access_key_id --env AWS_ACCESS_KEY_ID --via-proxy AWS_ENDPOINT_URL   # you approve the route
 aquaman-coder exec -- node app.mjs
 ```

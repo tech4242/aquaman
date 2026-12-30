@@ -32,7 +32,10 @@
 import { redact, redactDeep } from 'aquaman-proxy';
 import { findProjectForCwd, loadProjects, parseRef } from '../../projects.js';
 import { BrokerClient } from '../../broker-client.js';
+import type { CodingAgent } from '../../agent-setup.js';
 import { handleCodexPreToolUse, handleCodexPostToolUse } from '../codex/hook.js';
+import { handleGrokHook } from '../grok-build/hook.js';
+import { handleAntigravityHook, type AntigravityEvent } from '../antigravity/hook.js';
 
 export interface HookEvent {
   hook_event_name?: string;
@@ -65,10 +68,10 @@ export interface HookContext {
    */
   disableOutputRewrite?: boolean;
   /**
-   * Which host invoked the hook. Codex (v0.16.0+) shares the event shape but
-   * not every output field, so its handlers live in adapters/codex/hook.ts.
+   * Which host invoked the hook. The others differ in the event or in the
+   * answer they take, so each has its handlers in a folder of its own.
    */
-  host?: 'claude-code' | 'codex';
+  host?: CodingAgent;
 }
 
 // Default wrapper uses the direct binary form (`aquaman-coder exec`) rather
@@ -148,7 +151,7 @@ export async function handlePreToolUse(
     // handling. While the proxy is up they are wrapped like any other
     // command, which keeps `aquaman get` output under value redaction.
     if (isAquamanCommand(command)) return null;
-    const agent = ctx.host === 'codex' ? 'codex' : 'claude-code';
+    const agent = ctx.host ?? 'claude-code';
     // The client's own hint names the foreground command; the one below is the one an agent can use.
     const message = (err as Error).message;
     const hint = message.indexOf('Start it with:');
@@ -328,8 +331,13 @@ export async function runHookFromStdin(
     return 2;
   }
 
-  let decision: HookDecision | null = null;
+  let decision: HookDecision | Record<string, unknown> | null = null;
   try {
+    if (ctx.host === 'grok-build' || ctx.host === 'antigravity') {
+      decision = ctx.host === 'grok-build' ? await handleGrokHook(event, ctx) : await handleAntigravityHook(event as AntigravityEvent, ctx);
+      if (decision) process.stdout.write(JSON.stringify(decision));
+      return 0;
+    }
     const codex = ctx.host === 'codex';
     switch (event.hook_event_name) {
       case 'PreToolUse':

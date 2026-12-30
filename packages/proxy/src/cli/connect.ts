@@ -21,9 +21,10 @@ import { isAquamanRef } from '../openclaw/secretref.js';
 import { isVendorAddress, LOCAL_ADDRESS, openclawRoutable } from '../move/openclaw-routes.js';
 import { hostReady, pluginInstall, pluginPresent, wireHost } from './hosts.js';
 import { stored, type KeyCliHelpers } from './keys.js';
+import { CODING, codingProgram, isCoding, type CodingAgent } from './agent-files.js';
 
-const TITLE = { ...AGENT_TITLE, 'claude-code': 'Claude Code', codex: 'Codex' } as const;
-type AgentName = keyof typeof TITLE;
+type AgentName = AgentHost | CodingAgent;
+const titleOf = (agent: AgentName): string => (isAgentHost(agent) ? AGENT_TITLE[agent] : CODING[agent].title);
 const SERVICES: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', telegram: 'Telegram' };
 const and = (names: string[]): string => names.map((n) => SERVICES[n] ?? n).join(' and ');
 
@@ -75,7 +76,7 @@ async function serviceable(host: AgentHost, held: Set<string>): Promise<{ servic
 }
 
 async function planHost(host: AgentHost, helpers: KeyCliHelpers): Promise<Work | Refused> {
-  const title = TITLE[host];
+  const title = titleOf(host);
   const ready = await hostReady(host, undefined, true);
   if (!ready.ok) return { error: ready.error, code: 'host_not_ready', ...(ready.fix ? { fix: ready.fix } : {}) };
   const vault = await stored(helpers);
@@ -102,19 +103,26 @@ async function planHost(host: AgentHost, helpers: KeyCliHelpers): Promise<Work |
   };
 }
 
-function planCoding(agent: 'claude-code' | 'codex'): Work | Refused {
-  const title = TITLE[agent];
-  if (!findOnPath(agent === 'codex' ? 'codex' : 'claude')) return { error: `${title} was not found on this machine`, code: 'agent_missing' };
+/** The two whose sandbox has no setting that opens one socket. */
+const boxed = (agent: CodingAgent): boolean => agent === 'grok-build' || agent === 'antigravity';
+
+function planCoding(agent: CodingAgent): Work | Refused {
+  const title = titleOf(agent);
+  if (!codingProgram(agent)) return { error: `${title} was not found on this machine`, code: 'agent_missing' };
   if (!findOnPath('aquaman-coder')) return { error: 'aquaman-coder is not installed', code: 'coder_missing', fix: 'Run: npm install -g aquaman-coder' };
   return {
     agent, services: [], install: null,
     changes: [
       `${title} gets a hook in its settings that runs aquaman before and after each tool call`,
       'In a project that names keys, its commands get those keys, one command at a time',
-      ...(agent === 'claude-code' ? ['Keys that appear in the output of its tools are blacked out before it reads them', 'Its sandbox, if you use it, is allowed to reach aquaman'] : []),
+      ...(agent === 'claude-code' || agent === 'antigravity' ? ['Keys that appear in the output of its tools are blacked out before it reads them'] : []),
+      ...(agent === 'claude-code' ? ['Its sandbox, if you use it, is allowed to reach aquaman'] : []),
     ],
-    left: ['No project gets a key by this. A project names the keys it needs, and you approve each one'],
-    after: [agent === 'codex' ? 'Start Codex and choose to trust the aquaman hooks. Until then it does not run them' : 'Start Claude Code again if it is running'],
+    left: [
+      'No project gets a key by this. A project names the keys it needs, and you approve each one',
+      ...(boxed(agent) ? [`Its sandbox stays closed to aquaman. A command that needs a key and runs in it stops and says so; ${title} can then run it outside, and asks you first`] : []),
+    ],
+    after: [agent === 'codex' ? 'Start Codex and choose to trust the aquaman hooks. Until then it does not run them' : `Start ${title} again if it is running`],
   };
 }
 
@@ -130,7 +138,7 @@ function run(program: string, args: string[], env: NodeJS.ProcessEnv, terminal =
 }
 
 async function connectHost(work: Work, host: AgentHost, accepts: boolean, terminal: boolean): Promise<Refused | { note: string }> {
-  const title = TITLE[host];
+  const title = titleOf(host);
   const notes: string[] = [];
   if (work.install) {
     const program = (host === 'hermes' && loadConfig().hermes?.binaryPath) || work.install[0]!;
@@ -149,7 +157,7 @@ async function connectHost(work: Work, host: AgentHost, accepts: boolean, termin
 
 export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
   agents.command('connect <name>')
-    .description('Connect OpenClaw, Hermes, Claude Code (claude-code) or Codex (codex) to the keys in your vault. Safe to repeat')
+    .description('Connect an agent (openclaw, hermes, claude-code, codex, grok-build, antigravity) to the keys in your vault. Safe to repeat')
     .option('--preview', 'Say what will change, and change nothing')
     .option('--accept-capabilities', 'openclaw: you agree to what aquaman\'s plugin may do, as --preview lists it')
     .option('--json', 'Print one JSON object and nothing else')
@@ -161,8 +169,8 @@ export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
         else { console.error(r.error); if (r.fix) console.error(`Fix: ${r.fix.replace(/^Run: /, '')}`); }
         process.exit(r.code === 'not_running' ? 4 : 1);
       };
-      if (!Object.hasOwn(TITLE, name)) return fail({ error: 'Give an agent: openclaw, hermes, claude-code or codex', code: 'agent_invalid' });
-      const agent = name as AgentName;
+      if (!isAgentHost(name) && !isCoding(name)) return fail({ error: 'Give an agent: openclaw, hermes, claude-code, codex, grok-build or antigravity', code: 'agent_invalid' });
+      const agent: AgentName = name;
       // A hook without a running aquaman refuses commands, so it runs before anything is changed.
       if (!opts.preview) await helpers.bringUp(json);
       const work = isAgentHost(agent) ? await planHost(agent, helpers) : planCoding(agent);
@@ -183,11 +191,33 @@ export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
       if (isAgentHost(agent)) r = await connectHost(work, agent, Boolean(opts.acceptCapabilities), !json && Boolean(process.stdin.isTTY));
       else {
         const done = await run(findOnPath('aquaman-coder')!, ['setup', agent], helperEnv());
-        r = done.ok ? { note: `${work.after.join('. ')}. To undo it: aquaman coder setup ${agent} --uninstall` } : { error: `The hook was not installed: ${done.said || 'aquaman-coder did not start'}`, code: 'hook_not_installed', fix: `Run: aquaman coder setup ${agent}` };
+        r = done.ok ? { note: `${work.after.join('. ')}. To undo it: aquaman agents disconnect ${agent}` } : { error: `The hook was not installed: ${done.said || 'aquaman-coder did not start'}`, code: 'hook_not_installed', fix: `Run: aquaman coder setup ${agent}` };
       }
       if ('error' in r) return fail(r);
       if (json) printJson({ status: 'connected', agent, note: r.note });
-      else console.log(`${TITLE[agent]} is connected. ${r.note}.`);
+      else console.log(`${titleOf(agent)} is connected. ${r.note}.`);
+      process.exit(0);
+    });
+
+  agents.command('disconnect <name>')
+    .description('Take aquaman\'s hook out of a coding agent\'s settings again (claude-code, codex, grok-build, antigravity). Nothing else in them changes')
+    .option('--json', 'Print one JSON object and nothing else')
+    .action(async (name: string, opts: { json?: boolean }) => {
+      const json = Boolean(opts.json ?? agents.opts()['json']);
+      const fail = (r: Refused): never => {
+        if (json) printJson({ status: 'failed', ...r });
+        else { console.error(r.error); if (r.fix) console.error(`Fix: ${r.fix.replace(/^Run: /, '')}`); }
+        process.exit(1);
+      };
+      if (isAgentHost(name)) return fail({ error: `${titleOf(name)} gets its keys through a token of its own, and that is what ends its access`, code: 'has_switch', fix: `Run: aquaman agents off ${name}` });
+      if (!isCoding(name)) return fail({ error: 'Give an agent: claude-code, codex, grok-build or antigravity', code: 'agent_invalid' });
+      const coder = findOnPath('aquaman-coder');
+      if (!coder) return fail({ error: 'aquaman-coder is not installed', code: 'coder_missing', fix: 'Run: npm install -g aquaman-coder' });
+      const done = await run(coder, ['setup', name, '--uninstall'], helperEnv());
+      if (!done.ok) return fail({ error: `The hook was not removed: ${done.said || 'aquaman-coder did not start'}`, code: 'hook_not_removed', fix: `Run: aquaman coder setup ${name} --uninstall` });
+      const note = `Start ${titleOf(name)} again if it is running. Its projects and your keys stay as they are`;
+      if (json) printJson({ status: 'disconnected', agent: name, note });
+      else console.log(`${titleOf(name)} is no longer connected. ${note}.`);
       process.exit(0);
     });
 }

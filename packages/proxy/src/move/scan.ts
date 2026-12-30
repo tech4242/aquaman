@@ -435,7 +435,9 @@ function hostFiles(scan: Scan): HostFile[] {
     { file: at('.codex', 'config.toml'), host: 'Codex', form: 'text' },
     { file: at('.claude', 'settings.json'), host: 'Claude Code', form: 'json' },
     { file: at('.claude.json'), host: 'Claude Code', form: 'text' },
-    { file: at('.cursor', 'mcp.json'), host: 'Cursor', form: 'json' },
+    { file: at('.cursor', 'mcp.json'), host: 'Grok Build', form: 'json' },
+    { file: at('.gemini', 'config', 'mcp_config.json'), host: 'Antigravity', form: 'json' },
+    { file: at('.grok', 'config.toml'), host: 'Grok Build', form: 'text' },
     { file: at('Library', 'Application Support', 'Claude', 'claude_desktop_config.json'), host: 'Claude Desktop', form: 'json' },
   ];
   for (const e of there(at('.hermes', 'profiles'))) {

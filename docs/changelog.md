@@ -21,7 +21,10 @@ aquaman now deals with the keys you already have. It finds the ones that lie in 
 - **A Mac app.** One window over all of this: what needs you, your keys with the lines before and after, every request, and a page per agent. The menu bar shows the state and what needs you.
 - **Each agent has a local token of its own, and can be cut off.** `aquaman agents off openclaw` (or `hermes`) takes effect at once, also for requests under way; turning it on again asks you. The log now says which of the two sent a request. Run `aquaman openclaw setup` and `aquaman hermes setup` once to give each its own.
 - **[What leaves your machine](move-keys.md#what-leaves-your-machine)** is written down, with a way to check it, and a test keeps it that way.
-- **`aquaman agents connect <name>`** connects OpenClaw, Hermes, Claude Code or Codex: `--preview` says what will change, and each agent's own program makes the change. The app has a Connect button for it.
+- **Grok Build (formerly Cursor) and Antigravity** are supported like Claude Code and Codex: `aquaman init --agent grok-build` or `antigravity`. Guides: [Grok Build](grok-build.md), [Antigravity](antigravity.md).
+- **What aquaman wrote into an agent's settings is shown**, file by file, by `aquaman agents` and in the app, and `aquaman agents disconnect <name>` takes a coding agent's hook out again.
+- **A settings file that is a link stays one.** Until now `aquaman coder setup` replaced a linked `settings.json` (dotfiles kept elsewhere) with a file of its own.
+- **`aquaman agents connect <name>`** connects OpenClaw, Hermes or a coding agent: `--preview` says what will change, and each agent's own program makes the change. The app has a Connect button for it.
 - **`aquaman vault`** shows which vault is used and what it holds, by name, with when each was used.
 - **The OpenClaw plugin is installed by its full name**, `clawhub:@tech4242/aquaman-plugin`. ClawHub does not find it by the short one, which made `aquaman openclaw setup` end without the plugin.
 - **`aquaman start`** starts aquaman in the background with everything the above needs.

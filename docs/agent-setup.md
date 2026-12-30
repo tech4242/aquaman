@@ -1,6 +1,6 @@
 # Using aquaman from an AI agent
 
-aquaman is a credential broker for AI agents (a local credential proxy): secrets stay in the user's own vault and are injected when a command or request needs them. This page is the contract for an agent (Claude Code, Codex or similar) that wants to use it. Every command here runs without prompting and can print JSON.
+aquaman is a credential broker for AI agents (a local credential proxy): secrets stay in the user's own vault and are injected when a command or request needs them. This page is the contract for an agent (Claude Code, Codex, Grok Build, Antigravity or similar) that wants to use it. Every command here runs without prompting and can print JSON.
 
 Requires Node.js 18 or later on macOS, Linux or WSL2, and aquaman 1.0.0 or later. Check with `aquaman --version`.
 
@@ -17,10 +17,10 @@ Which mechanism applies, and where the key ends up:
 - **OpenClaw gateway:** the plugin routes model calls and Telegram through the proxy, so those keys are never in the gateway process. Tokens for other channels are stored in the vault and used by the gateway directly.
 - **Hermes:** provider keys go through the proxy and are never in the Hermes process. Project secrets bound through the secret source do enter Hermes' environment.
 - **An app or agent you build that calls HTTP APIs:** with `--via-proxy` it holds a local token and aquaman's address, never the key, and request policies apply. This needs an API that takes the credential in a header or as HTTP basic auth (or AWS, whose requests the proxy signs), and a client that accepts a base URL.
-- **Any other command run by Claude Code or Codex:** the key is set in that one command's environment and its output is redacted. That is the same kind of protection as `op run`.
+- **Any other command run by a coding agent:** the key is set in that one command's environment and its output is redacted. That is the same kind of protection as `op run`.
 - **Docker Sandboxes and OpenShell:** they do the isolating. aquaman supplies the value from the vault by reference, with an allow-list and an audit entry.
 
-This page covers Claude Code and Codex. For the other hosts the setup is the person's: see the "If you are an agent" section of the [OpenClaw](openclaw.md), [Hermes](hermes.md), [Docker Sandboxes](docker-sandboxes.md) and [OpenShell](openshell.md) guides.
+This page covers Claude Code, Codex, Grok Build and Antigravity. For the other hosts the setup is the person's: see the "If you are an agent" section of the [OpenClaw](openclaw.md), [Hermes](hermes.md), [Docker Sandboxes](docker-sandboxes.md) and [OpenShell](openshell.md) guides.
 
 If aquaman is not installed or the project is not set up, ask before you install or run anything. Tell the user it installs two npm packages, starts a local daemon and registers this directory, and give them [what they are agreeing to](approve.md). If it is already set up (`aquaman coder status --json` shows this directory as a project), go straight to step 2.
 
@@ -29,7 +29,7 @@ If aquaman is not installed or the project is not set up, ask before you install
 ```bash
 npm install -g aquaman-proxy aquaman-coder    # if `aquaman` is not installed
 cd <the project directory>
-aquaman init --agent claude-code --no-hooks --json       # or: --agent codex
+aquaman init --agent claude-code --no-hooks --json       # or: codex, grok-build, antigravity
 ```
 
 The packages are `aquaman-proxy` and `aquaman-coder`; the command they install is `aquaman`. The npm package named `aquaman` is an unrelated project: do not install it or run `npx aquaman`.
@@ -38,7 +38,7 @@ There are two forms, and which one you run decides how commands get their creden
 
 | Form | What it installs in the agent host | How a command gets the variables | `mode` in the output |
 |---|---|---|---|
-| `--no-hooks` | Nothing. No setting of Claude Code or Codex is changed, and aquaman answers no permission prompt | You run it as `aquaman-coder exec -- <command>` | `exec` |
+| `--no-hooks` | Nothing. No setting of the coding agent is changed, and aquaman answers no permission prompt | You run it as `aquaman-coder exec -- <command>` | `exec` |
 | without it | A user-level hook that wraps every shell command in registered projects, and approves none of them (Codex: it answers the prompt for what it wraps) | Automatically, after the session is restarted | `hook` |
 
 Use `--no-hooks` unless the user has asked for the hook: it is the form that changes nothing outside aquaman's own files, the skill and the project. Propose the hook when they want commands to work without a prefix. If hooks are already installed from an earlier run, `--no-hooks` leaves them in place and reports `mode: hook`.
@@ -291,7 +291,7 @@ Do not run `aquaman daemon` yourself: it stays in the foreground and your comman
 | A background process | `aquaman daemon`, started if not already running | Until logout or reboot |
 | A launchd agent (`~/Library/LaunchAgents/sh.aquaman.daemon.plist`) or a systemd user unit (`~/.config/systemd/user/aquaman.service`) | **Only with `--service`, and only after the user allowed it in a dialog.** Starts the daemon at every login | This user. Removed with `aquaman service uninstall` |
 | `~/.aquaman/config.yaml` and a listener on `127.0.0.1` | **Only with `--loopback`.** Turns on the token-gated loopback listener and generates its token | This user. Only a request that carries one of aquaman's tokens is answered |
-| `~/.claude/settings.json` or `~/.codex/hooks.json` | **Not with `--no-hooks`.** A `PreToolUse` and a `PostToolUse` hook. On macOS with Claude Code, also one sandbox allowlist entry for the aquaman socket | **User level: the hook runs in every project**, and does nothing outside directories registered with aquaman, apart from redacting secret-shaped strings in tool output |
+| `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`, or for Grok Build `~/.grok/hooks/aquaman.json` and `~/.cursor/hooks.json` | **Not with `--no-hooks`.** A `PreToolUse` and a `PostToolUse` hook. On macOS with Claude Code, also one sandbox allowlist entry for the aquaman socket | **User level: the hook runs in every project**, and does nothing outside directories registered with aquaman, apart from redacting secret-shaped strings in tool output |
 | `~/.claude/skills/aquaman-credentials/` or `~/.agents/skills/aquaman-credentials/` | The skill that tells an agent to use `aquaman request` | User level |
 | `CLAUDE.md` or `AGENTS.md` in the project | A short block between `<!-- aquaman:start -->` and `<!-- aquaman:end -->` | The project. `aquaman-coder init --no-instructions` skips it |
 
@@ -300,6 +300,7 @@ What the user should know before agreeing:
 - **Permission prompts (Claude Code, hook mode only).** The hook approves nothing. Once the project has a binding with a credential behind it, Claude Code asks about each wrapped command, and an `allow` rule for the command alone no longer covers it: [the three rules that let one run](claude-code.md#what-happens-under-the-hood). A project whose bindings all point at nothing is left alone: commands run unwrapped, with the usual prompts. The user's `deny` and `ask` rules apply to the original command.
 - **Without the hook, output of other tools is not scrubbed.** `aquaman-coder exec` redacts the output of the command it runs. The hook additionally redacts secret-shaped strings in every tool's output on Claude Code; `--no-hooks` gives that up.
 - **A sandboxed command must be able to reach the daemon's socket.** On macOS the hook setup allowlists it for Claude Code's sandbox; with `--no-hooks` the user does that themselves (`aquaman coder doctor` says how) or runs without the sandbox.
+- **In the sandbox of Antigravity and of the Grok Build app a command cannot reach the daemon.** It stops with a message that says so. Run it again outside the sandbox (in Antigravity with `BypassSandbox: true`); the user is asked. Do not add that to commands that need no credential.
 - **Codex needs its sandbox opened to reach the daemon.** `init` does not do this; it returns it in `human_steps`.
 
 **Vault backend.** A new config gets the macOS Keychain on macOS; on Linux the keyring if libsecret is present, otherwise systemd-creds, otherwise an encrypted file. The encrypted file needs a password from a person: `AQUAMAN_ENCRYPTION_PASSWORD`, 12 characters or more, set where the daemon starts. `init` stops with that instruction in `fix` and `human_steps`. Do not make up a password: the user needs it to open the vault later. To use 1Password, Bitwarden, HashiCorp Vault, KeePassXC or Keeper, the user runs `aquaman setup` first, in their own terminal: it asks questions.
@@ -307,7 +308,7 @@ What the user should know before agreeing:
 **Undo.**
 
 ```bash
-aquaman coder setup claude-code --uninstall    # or: codex. Removes the hooks
+aquaman coder setup claude-code --uninstall    # or: codex, grok-build, antigravity. Removes the hooks
 aquaman coder project remove <name>            # forgets the project and its bindings
 aquaman stop                                   # stops the daemon
 ```

@@ -20,7 +20,7 @@ The other packages are adapters that connect one kind of host to the daemon.
 | | Forward and inject | Resolve | Hand to the host |
 |---|---|---|---|
 | What happens | aquaman adds the key to the outgoing request | one command, or a host at startup, gets the key in its environment | the host asks for the key and injects it at its own egress |
-| Used by | [OpenClaw](https://aquaman.sh/docs/openclaw/) model keys and Telegram, [Hermes](https://aquaman.sh/docs/hermes/) model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | [Claude Code](https://aquaman.sh/docs/claude-code/) and [Codex](https://aquaman.sh/docs/codex/), Hermes project secrets | [OpenShell](https://aquaman.sh/docs/openshell/), [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) |
+| Used by | [OpenClaw](https://aquaman.sh/docs/openclaw/) model keys and Telegram, [Hermes](https://aquaman.sh/docs/hermes/) model keys (Anthropic and OpenAI providers), [your own app](https://aquaman.sh/docs/app-through-proxy/) | [Claude Code](https://aquaman.sh/docs/claude-code/), [Codex](https://aquaman.sh/docs/codex/), [Grok Build](https://aquaman.sh/docs/grok-build/) and [Antigravity](https://aquaman.sh/docs/antigravity/), Hermes project secrets | [OpenShell](https://aquaman.sh/docs/openshell/), [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/) |
 | Who holds the key | aquaman only | that one process | the host, outside its sandbox |
 | Your vault as the source | yes | yes | yes |
 | Only what you set up for it | proxied services, or a service you routed an app to | references you approved | references you approved |
@@ -33,7 +33,7 @@ The agent or app sends its request to aquaman on your machine with a local token
 
 ### Resolve
 
-Some hosts leave no way to route a request, and many commands (`git`, `terraform`, a test runner) expect the key in their environment. For these, aquaman gives the value to that one process. With Claude Code and Codex, the command's output is redacted before it reaches the conversation. The process itself holds the key while it runs, so this guards against the key ending up in a transcript or a file, not against the command.
+Some hosts leave no way to route a request, and many commands (`git`, `terraform`, a test runner) expect the key in their environment. For these, aquaman gives the value to that one process. With the coding agents, the command's output is redacted before it reaches the conversation. The process itself holds the key while it runs, so this guards against the key ending up in a transcript or a file, not against the command.
 
 ### Hand to the host
 

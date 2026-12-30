@@ -16,7 +16,7 @@ Requires aquaman 1.0.0 or later, and an app that reads its API base URL from the
 ## Set up
 
 ```bash
-aquaman init --agent claude-code --no-hooks --loopback        # or: --agent codex
+aquaman init --agent claude-code --no-hooks --loopback        # or: codex, grok-build, antigravity
 aquaman request aquaman://stripe/secret_key --env STRIPE_SECRET_KEY --via-proxy STRIPE_API_BASE
 aquaman-coder exec -- npm start
 ```

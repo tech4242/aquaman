@@ -403,7 +403,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       const out = r.stdout;
       for (const heading of [
         'Vault & core (agent-agnostic)', 'Vault management', 'OpenClaw Gateway integration',
-        'AI coding-agent integration (Claude Code, Codex)', 'Hermes integration', 'OpenShell integration', 'Other',
+        'AI coding-agent integration (Claude Code, Codex, Grok Build, Antigravity)', 'Hermes integration', 'OpenShell integration', 'Other',
       ]) expect(out).toContain(heading);
       expect(out).toContain('Usage: aquaman [options] [command]');
       expect(out).toMatch(/-V, --version\s+output the version number/);

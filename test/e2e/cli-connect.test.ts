@@ -150,12 +150,12 @@ describe('aquaman agents connect', () => {
     expect(plugin()).toBe(false);
   }, 60_000);
 
-  it.each([['claude-code', 'claude', '.claude/settings.json'], ['codex', 'codex', '.codex/hooks.json']])('%s gets its hook from aquaman-coder, and other settings stay', async (name, command, file) => {
+  it.each([['claude-code', 'claude', '.claude/settings.json'], ['codex', 'codex', '.codex/hooks.json'], ['grok-build', 'grok', '.grok/hooks/aquaman.json'], ['antigravity', 'agy', '.gemini/config/hooks.json']])('%s gets its hook from aquaman-coder, and other settings stay', async (name, command, file) => {
     expect((await run('agents', 'connect', name, '--json')).json.code).toBe('agent_missing');
     program(command, '2.1.358');
     expect((await run('agents', 'connect', name, '--json')).json.code).toBe('coder_missing');
     coder();
-    expect((await run('agents', 'connect', name, '--preview', '--json')).json.after).toEqual([expect.stringContaining(name === 'codex' ? 'trust the aquaman hooks' : 'Start Claude Code')]);
+    expect((await run('agents', 'connect', name, '--preview', '--json')).json.after).toEqual([expect.stringMatching(name === 'codex' ? /trust the aquaman hooks/ : /^Start (Claude Code|Grok Build|Antigravity) again/)]);
     expect(fs.existsSync(path.join(home, file))).toBe(false);
     if (name === 'claude-code') fs.writeFileSync(path.join(home, file), '{"model":"mine"}');
     const r = await run('agents', 'connect', name, '--json');
@@ -163,7 +163,12 @@ describe('aquaman agents connect', () => {
     const text = fs.readFileSync(path.join(home, file), 'utf-8');
     expect(text).toContain('coder hook');
     if (name === 'claude-code') expect(JSON.parse(text).model).toBe('mine');
-    expect((await run('agents', '--json')).json.agents).toEqual([expect.objectContaining({ name, connected: true })]);
+    expect((await run('agents', '--json')).json.agents).toEqual([expect.objectContaining({ name, connected: true, wrote: [{ file: path.join(home, file), lines: expect.arrayContaining([expect.stringMatching(/PreToolUse: aquaman-coder hook/)]) }] })]);
+    const back = await run('agents', 'disconnect', name, '--json');
+    expect([back.code, back.json]).toEqual([0, { v: 1, status: 'disconnected', agent: name, note: expect.stringContaining('stay as they are') }]);
+    expect((await run('agents', '--json')).json.agents).toEqual([expect.objectContaining({ name, connected: false, wrote: [] })]);
+    if (name === 'claude-code') expect(JSON.parse(fs.readFileSync(path.join(home, file), 'utf-8'))).toEqual({ model: 'mine' });
+    expect((await run('agents', 'disconnect', 'hermes', '--json')).json).toMatchObject({ status: 'failed', code: 'has_switch', fix: 'Run: aquaman agents off hermes' });
   }, 60_000);
 
   it('a hook that cannot be written is not called connected', async () => {

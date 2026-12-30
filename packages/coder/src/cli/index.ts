@@ -4,12 +4,12 @@
  *
  * Subcommands:
  *   setup <agent>      Install hook configuration for a coding agent
- *                      (claude-code, codex)
+ *                      (claude-code, codex, grok-build, antigravity)
  *   project list       List configured projects
  *   project add        Add a project (interactive or flags)
  *   project remove     Remove a project
  *   exec <cmd...>      Run a command with the matching project env injected
- *   hook               Stdio hook handler (invoked by Claude Code or Codex)
+ *   hook               Stdio hook handler (invoked by the agent)
  *   doctor             Diagnostics
  */
 
@@ -51,7 +51,27 @@ import {
   defaultCodexHooksPath,
   codexHome,
 } from '../adapters/codex/setup.js';
-import { writeAgentsBlock, installSkill, type CodingAgent, type RunMode } from '../agent-setup.js';
+import { grokHookPaths, grokHookStatus, grokUsed, installGrokHooks, uninstallGrokHooks } from '../adapters/grok-build/setup.js';
+import { antigravityHookInstalled, antigravityHooksPath, antigravitySandboxOn, antigravitySettingsPath, installAntigravityHooks, uninstallAntigravityHooks } from '../adapters/antigravity/setup.js';
+import { CODING_AGENTS, isCodingAgent, writeAgentsBlock, installSkill, type RunMode } from '../agent-setup.js';
+
+const AGENT_LIST = CODING_AGENTS.join(', ');
+
+/** What differs between the coding agents where the commands below treat them alike. */
+const HOOKS = {
+  'claude-code': { title: 'Claude Code', install: () => [installClaudeCodeHooks()], installed: () => claudeCodeHooksInstalled(defaultSettingsPath()), paths: () => [defaultSettingsPath()] },
+  codex: { title: 'Codex', install: () => [installCodexHooks()], installed: () => codexHookStatus().installed, paths: () => [defaultCodexHooksPath()] },
+  'grok-build': {
+    title: 'Grok Build', install: () => installGrokHooks(), uninstall: () => uninstallGrokHooks(),
+    installed: () => grokHookStatus().complete,
+    paths: () => { const p = grokHookPaths(), used = grokUsed(p); return [...(used.terminal ? [p.terminal] : []), ...(used.app ? [p.app] : [])]; },
+  },
+  antigravity: { title: 'Antigravity', install: () => [installAntigravityHooks()], uninstall: () => [uninstallAntigravityHooks()], installed: () => antigravityHookInstalled(), paths: () => [antigravityHooksPath()] },
+} as const;
+
+/** Said by setup and doctor for the two whose sandbox has no setting that opens one socket. */
+const SANDBOX_ASKS = (title: string): string =>
+  `A command that ${title} runs in its sandbox cannot reach aquaman and stops with a message that says so. The agent can then run it outside the sandbox, which you are asked about.`;
 
 /** Claude Code's managed (enterprise) settings file for this platform. */
 function managedSettingsPath(): string {
@@ -112,7 +132,7 @@ program
 
 program
   .command('setup <agent>')
-  .description('Install hook configuration for a coding agent (claude-code, codex)')
+  .description(`Install hook configuration for a coding agent (${AGENT_LIST})`)
   .option('--uninstall', 'Remove aquaman hooks from the agent config', false)
   .option('--fail-closed', `claude-code: block the tool call when the hook cannot run (Claude Code >= ${ON_FAILURE_MIN_VERSION})`)
   .option('--no-fail-closed', 'claude-code: let the tool call run when the hook cannot run (the default)')
@@ -128,8 +148,16 @@ program
       }
       return;
     }
+    if (agent === 'grok-build' || agent === 'antigravity') {
+      const host = HOOKS[agent];
+      for (const r of opts.uninstall ? host.uninstall() : host.install()) {
+        console.log(r.changed ? `${opts.uninstall ? 'Removed' : 'Installed'} aquaman-coder hook -> ${r.path}` : `No changes needed (${r.path})`);
+      }
+      if (!opts.uninstall) console.log(`\nStart ${host.title} again if it is running.\n${SANDBOX_ASKS(host.title)}`);
+      return;
+    }
     if (agent !== 'claude-code') {
-      console.error(`Unsupported agent "${agent}". Supported: claude-code, codex`);
+      console.error(`Unsupported agent "${agent}". Supported: ${AGENT_LIST}`);
       process.exit(1);
     }
 
@@ -474,7 +502,7 @@ program
   .command('init')
   .description('Set up a coding agent for the current directory: project, hooks, skill, instructions block. Never prompts')
   .option('--no-hooks', 'Install no hooks; commands that need credentials are then run as `aquaman-coder exec -- <command>`')
-  .requiredOption('--agent <agent>', 'claude-code or codex')
+  .requiredOption('--agent <agent>', AGENT_LIST)
   .option('--json', 'Print one JSON object and nothing else')
   .option('--no-instructions', 'Do not write the aquaman block into CLAUDE.md / AGENTS.md')
   .option('--no-skill', 'Do not install the aquaman-credentials skill')
@@ -494,12 +522,12 @@ program
       }
       process.exit(code);
     };
-    if (opts.agent !== 'claude-code' && opts.agent !== 'codex') {
-      result.error = `Unsupported agent "${opts.agent}". Supported: claude-code, codex`;
-      result.fix = 'aquaman-coder init --agent claude-code   (or: --agent codex)';
-      finish(1);
+    const agent = opts.agent;
+    if (!isCodingAgent(agent)) {
+      result.error = `Unsupported agent "${agent}". Supported: ${AGENT_LIST}`;
+      result.fix = 'aquaman-coder init --agent claude-code   (or another of them)';
+      return finish(1);
     }
-    const agent = opts.agent as CodingAgent;
     const cwd = fs.realpathSync(process.cwd());
     try {
       const project = ensureProjectForCwd(cwd);
@@ -508,17 +536,13 @@ program
       if (!opts.hooks) {
         // Nothing is written to the host's settings. Hooks someone installed
         // earlier are user-level and still wrap commands here, so say so.
-        const hooksPath = agent === 'claude-code' ? defaultSettingsPath() : defaultCodexHooksPath();
-        const installed = agent === 'claude-code' ? claudeCodeHooksInstalled(hooksPath) : codexHookStatus(hooksPath).installed;
-        result.hooks = { path: hooksPath, installed, changed: false };
-      } else if (agent === 'claude-code') {
-        const hooks = installClaudeCodeHooks();
-        result.hooks = { path: hooks.path, installed: true, changed: hooks.changed };
-        if (hooks.changed) result.human_steps.push('restart Claude Code (or start a new session) so it loads the hooks');
+        result.hooks = { path: HOOKS[agent].paths()[0], installed: HOOKS[agent].installed(), changed: false };
       } else {
-        const hooks = installCodexHooks();
-        result.hooks = { path: hooks.path, installed: true, changed: hooks.changed };
-        if (!codexHookStatus(hooks.path).trusted) {
+        const changed = HOOKS[agent].install().some((r) => r.changed);
+        result.hooks = { path: HOOKS[agent].paths()[0], installed: true, changed };
+        if (agent !== 'codex') {
+          if (changed) result.human_steps.push(`restart ${HOOKS[agent].title} (or start a new session) so it loads the hooks`);
+        } else if (!codexHookStatus().trusted) {
           result.human_steps.push('start `codex` and trust the aquaman hooks in the startup hook review');
         }
       }
@@ -609,10 +633,10 @@ program
 
 program
   .command('hook')
-  .description('Stdio hook handler (invoked by Claude Code or Codex, not directly)')
-  .option('--host <host>', 'Which agent invoked the hook: claude-code or codex', 'claude-code')
+  .description('Stdio hook handler (invoked by the coding agent, not directly)')
+  .option('--host <host>', `Which agent invoked the hook: ${AGENT_LIST}`, 'claude-code')
   .action(async (opts: { host: string }) => {
-    if (opts.host !== 'claude-code' && opts.host !== 'codex') {
+    if (!isCodingAgent(opts.host)) {
       process.stderr.write(`aquaman-coder: unknown --host ${opts.host}\n`);
       process.exit(2);
     }
@@ -704,12 +728,13 @@ program
     const claudeInstalled = claudeCodeHooksInstalled(settingsPath);
     const codexHooksPath = defaultCodexHooksPath();
     const codex = codexHookStatus(codexHooksPath);
-    if (!claudeInstalled && !codex.installed) {
+    const grok = grokHookStatus();
+    if (!claudeInstalled && !codex.installed && !grok.terminal && !grok.app && !antigravityHookInstalled()) {
       checks.push({
         name: 'agent hooks',
         ok: false,
         detail: 'no coding agent is wired to aquaman',
-        fix: 'aquaman coder setup claude-code   (or: aquaman coder setup codex)',
+        fix: 'aquaman coder setup claude-code   (or: codex, grok-build, antigravity)',
       });
     }
     if (claudeInstalled) {
@@ -734,6 +759,25 @@ program
         ok: codexSandbox.ok,
         detail: codexSandbox.detail,
         fix: codexSandbox.ok ? undefined : codexSandboxNote(),
+      });
+    }
+
+    if (grok.terminal || grok.app) {
+      checks.push({
+        name: 'Grok Build hooks',
+        ok: grok.complete,
+        detail: grok.complete ? `${HOOKS['grok-build'].paths().join(', ')}. ${SANDBOX_ASKS('the Grok Build app')}` : `missing for the ${grok.terminal ? 'app' : 'terminal program'}`,
+        fix: grok.complete ? undefined : 'aquaman coder setup grok-build',
+      });
+    }
+    if (antigravityHookInstalled()) {
+      checks.push({ name: 'Antigravity hooks', ok: true, detail: antigravityHooksPath() });
+      const on = antigravitySandboxOn();
+      checks.push({
+        name: 'Antigravity sandbox',
+        ok: !on,
+        detail: on ? `enableTerminalSandbox is on in ${antigravitySettingsPath()}, and commands in it cannot reach aquaman` : `not switched on in the terminal program's settings. Its auto mode and the app can use it all the same. ${SANDBOX_ASKS('Antigravity')}`,
+        fix: on ? `Allow the agent to run a project's commands outside the sandbox when it asks, or switch enableTerminalSandbox off` : undefined,
       });
     }
 
@@ -840,6 +884,8 @@ program
         hooks: {
           claude_code: { installed: claudeInstalled, path: settingsPath },
           codex: { installed: codexStatus.installed, trusted: codexStatus.trusted, path: defaultCodexHooksPath() },
+          grok_build: { installed: HOOKS['grok-build'].installed(), paths: HOOKS['grok-build'].paths() },
+          antigravity: { installed: antigravityHookInstalled(), path: antigravityHooksPath() },
         },
         broker: { ...broker, socket: socketPath },
       }, null, 2));
@@ -863,6 +909,10 @@ program
     console.log(`    ${settingsPath}`);
     console.log(`  Codex hooks: ${codexStatus.installed ? (codexStatus.trusted ? 'installed, trusted' : 'installed, not yet trusted') : 'not configured'}`);
     if (codexStatus.installed) console.log(`    ${defaultCodexHooksPath()}`);
+    for (const host of [HOOKS['grok-build'], HOOKS.antigravity]) {
+      console.log(`  ${host.title} hooks: ${host.installed() ? 'installed' : 'not configured'}`);
+      if (host.installed()) for (const p of host.paths()) console.log(`    ${p}`);
+    }
     console.log('');
     console.log(broker.reachable ? `  Broker: reachable (proxy v${broker.version ?? '?'})` : `  Broker: unreachable (${broker.error})`);
     console.log('');

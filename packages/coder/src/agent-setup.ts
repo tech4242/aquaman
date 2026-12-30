@@ -9,13 +9,17 @@
  *   - Codex 0.169: `AGENTS.md` in the project; skills in
  *     `~/.agents/skills/<name>/SKILL.md`, frontmatter `name` (64 characters at
  *     most) and `description` both required.
+ *   - Grok Build and Antigravity read the same two places as Codex (their
+ *     documentation, 2026-12-30).
  */
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-export type CodingAgent = 'claude-code' | 'codex';
+export const CODING_AGENTS = ['claude-code', 'codex', 'grok-build', 'antigravity'] as const;
+export type CodingAgent = (typeof CODING_AGENTS)[number];
+export const isCodingAgent = (name: string): name is CodingAgent => (CODING_AGENTS as readonly string[]).includes(name);
 
 export const SKILL_NAME = 'aquaman-credentials';
 const BLOCK_START = '<!-- aquaman:start -->';
@@ -89,7 +93,7 @@ If you do not know which applies, \`aquaman-coder exec -- <command>\` works in b
 ## Setup, once per project
 
 \`\`\`bash
-aquaman init --agent claude-code --no-hooks --json    # or: --agent codex
+aquaman init --agent claude-code --no-hooks --json    # or: codex, grok-build, antigravity
 \`\`\`
 
 If the project is not set up yet, ask the user before you run this, and say what it does. With \`--no-hooks\` this registers the project, starts the aquaman daemon, installs this skill and adds a short block to the project's instructions file. It changes no setting of the agent host and no permission prompt, so it is the form to use unless the user has asked for more.

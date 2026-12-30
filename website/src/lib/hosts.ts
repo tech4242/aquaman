@@ -54,6 +54,28 @@ cd ~/code/my-app && aquaman init --agent codex --no-hooks`,
     agentPrompt: true,
   },
   {
+    id: 'grok-build',
+    group: 'coding',
+    name: 'Grok Build',
+    how: 'Grok Build asks for a key, you type it into a dialog, and each command that needs it gets it for as long as it runs. Output is redacted.',
+    commands: `npm install -g aquaman-proxy aquaman-coder
+cd ~/code/my-app && aquaman init --agent grok-build --no-hooks`,
+    guide: 'grok-build',
+    note: "Formerly Cursor. In the app's sandbox a command cannot reach aquaman; the guide says what happens then.",
+    agentPrompt: true,
+  },
+  {
+    id: 'antigravity',
+    group: 'coding',
+    name: 'Antigravity',
+    how: 'Antigravity asks for a key, you type it into a dialog, and each command that needs it gets it for as long as it runs. Output is redacted.',
+    commands: `npm install -g aquaman-proxy aquaman-coder
+cd ~/code/my-app && aquaman init --agent antigravity --no-hooks`,
+    guide: 'antigravity',
+    note: "In its sandbox a command cannot reach aquaman; the guide says what happens then.",
+    agentPrompt: true,
+  },
+  {
     id: 'openclaw',
     group: 'personal',
     name: 'OpenClaw',

@@ -35,7 +35,7 @@ const TOOL_PREFIXES: Record<VaultCli, readonly string[]> = {
 };
 
 /** What the hosts and helpers read for themselves. A name here that looks like a secret is still left out (`looksSecret()`). */
-const HELPER_PREFIXES: readonly string[] = ['AQUAMAN_', 'OPENCLAW_', 'HERMES_', 'CLAWHUB_', 'CODEX_', 'CLAUDE_', 'npm_config_', 'NPM_CONFIG_', 'NVM_', 'UV_', 'PIP_', 'VIRTUAL_ENV', 'SUDO_USER'];
+const HELPER_PREFIXES: readonly string[] = ['AQUAMAN_', 'OPENCLAW_', 'HERMES_', 'CLAWHUB_', 'CODEX_', 'CLAUDE_', 'GROK_', 'npm_config_', 'NPM_CONFIG_', 'NVM_', 'UV_', 'PIP_', 'VIRTUAL_ENV', 'SUDO_USER'];
 
 /** Variables that make a program load code or change what it runs, whatever list they would otherwise be on. */
 export function isLoaderName(name: string): boolean {

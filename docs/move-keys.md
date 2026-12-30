@@ -27,7 +27,7 @@ aquaman move .env     # in a project: move the keys that can be moved
 
 ## Find them
 
-`aquaman scan` looks through the `.env` files of your projects, your shell's start-up files and the settings of Claude Code, Codex, Cursor, Claude Desktop, Hermes and OpenClaw. It needs no daemon, changes nothing, sends nothing anywhere and never prints a key, only its last four characters.
+`aquaman scan` looks through the `.env` files of your projects, your shell's start-up files and the settings of Claude Code, Codex, Grok Build, Antigravity, Claude Desktop, Hermes and OpenClaw. It needs no daemon, changes nothing, sends nothing anywhere and never prints a key, only its last four characters.
 
 - `aquaman scan ~/code/shop` looks only there; a `.env` file can be named too.
 - `aquaman scan --chats` also looks at the messages you typed to Claude Code and Codex. It is off unless you ask for it.
