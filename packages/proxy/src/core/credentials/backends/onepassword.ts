@@ -14,6 +14,8 @@ import type { ParsedLocator } from '../links.js';
 export interface OnePasswordStoreOptions {
   vault?: string;
   account?: string;
+  /** For `open()`, which asks whether `op` is signed in without holding the process up. */
+  later?: boolean;
 }
 
 const DEFAULT_VAULT = 'aquaman';
@@ -67,11 +69,23 @@ export class OnePasswordStore implements CredentialStore {
   constructor(options?: OnePasswordStoreOptions) {
     this.vault = options?.vault || DEFAULT_VAULT;
     this.account = options?.account;
-    this.validateOpCli();
+    this.findOp();
+    if (options?.later) return;
+    let result: { status: number | null; stdout: unknown; stderr: unknown } = { status: null, stdout: '', stderr: '' };
+    try {
+      result = spawnSync(this.opPath!, this.signInCheck(), { encoding: 'utf-8', env: vaultCliEnv('op'), maxBuffer: 10 * 1024 * 1024 });
+    } catch { /* it did not start */ }
+    this.requireSignIn(result);
   }
 
-  private validateOpCli(): void {
-    // Check if op CLI is installed
+  /** A store for a process that serves already: the same check, with nothing else held up while `op` runs. */
+  static async open(options: OnePasswordStoreOptions): Promise<OnePasswordStore> {
+    const store = new OnePasswordStore({ ...options, later: true });
+    store.requireSignIn(await store.tools.run(() => runTool(store.opPath!, store.signInCheck(), { env: vaultCliEnv('op'), ownGroup: false })));
+    return store;
+  }
+
+  private findOp(): void {
     try {
       const result = spawnSync('which', ['op'], { encoding: 'utf-8', env: vaultCliEnv('op') });
       this.opPath = result.status === 0 ? pinnedPath(result.stdout) : null;
@@ -81,19 +95,17 @@ export class OnePasswordStore implements CredentialStore {
     } catch {
       throw new Error('1Password CLI (op) not found. Install from: https://1password.com/downloads/command-line/');
     }
+  }
 
-    // Check if signed in. Asked before this process serves anything, so it may wait for the answer.
-    try {
-      const accountArgs = this.account ? ['--account', this.account] : [];
-      const result = spawnSync(this.opPath, ['account', 'get', ...accountArgs], { encoding: 'utf-8', env: vaultCliEnv('op'), maxBuffer: 10 * 1024 * 1024 });
-      if (result.status !== 0) {
-        throw new Error(isPromptDismissed(`${result.stderr ?? ''}${result.stdout ?? ''}`)
-          ? `1Password asked a person to approve the read, and the prompt was dismissed or not answered. ${OP_PROMPT_FIX}`
-          : 'Not signed in to 1Password. Run: op signin');
-      }
-    } catch (err) {
-      throw err instanceof Error && err.message.startsWith('1Password asked') ? err : new Error('Not signed in to 1Password. Run: op signin');
-    }
+  private signInCheck(): string[] {
+    return ['account', 'get', ...(this.account ? ['--account', this.account] : [])];
+  }
+
+  private requireSignIn(result: { status: number | null; stdout: unknown; stderr: unknown }): void {
+    if (result.status === 0) return;
+    throw new Error(isPromptDismissed(`${result.stderr ?? ''}${result.stdout ?? ''}`)
+      ? `1Password asked a person to approve the read, and the prompt was dismissed or not answered. ${OP_PROMPT_FIX}`
+      : 'Not signed in to 1Password. Run: op signin');
   }
 
   /** One `op` at a time, and a bound on how many reads wait for it. */

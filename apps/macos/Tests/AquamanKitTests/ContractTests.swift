@@ -5,14 +5,11 @@ import XCTest
 /// The app reads what the commands print: the files are written from real output, and the engine's tests hold its output to them.
 final class ContractTests: XCTestCase {
   private func answer<T: Decodable>(_ type: T.Type, _ name: String) async throws -> T {
-    let root = (1...5).reduce(URL(fileURLWithPath: #filePath)) { at, _ in
-      at.deletingLastPathComponent()
-    }
     let script = Script()
     script.answers["x"] = (
       0,
       try String(
-        contentsOf: root.appendingPathComponent("test/fixtures/app-contract/\(name).json"),
+        contentsOf: Script.fixtures.appendingPathComponent("\(name).json"),
         encoding: .utf8)
     )
     return try await script.ask(type, ["x"])

@@ -45,6 +45,7 @@ public struct Notice: Equatable {
   /// What the vault holds; nil until it was read.
   @Published public private(set) var held: VaultReply?
   @Published private(set) var readingVault = false
+  @Published private(set) var readingAgents = false
   /// What connecting an agent will change, while the person decides.
   @Published public private(set) var plan: ConnectPlan?
   @Published public var page: Page = .overview {
@@ -68,6 +69,8 @@ public struct Notice: Equatable {
   public var openAtLogin: (Bool) -> Void = { _ in }
 
   private var refreshing: Task<Void, Never>?
+  /// How often something was changed, so that a reading begun before is known to be out of date.
+  private var changes = 0
   /// Something changed while a scan was under way, so what it finds is out of date.
   private var again = false
   private let tool: Tool
@@ -118,6 +121,8 @@ public struct Notice: Equatable {
   }
 
   func readAgents() async {
+    readingAgents = true
+    defer { readingAgents = false }
     do { agents = try await tool.ask(AgentsReply.self, ["agents", "--json"]).agents } catch {
       if notice == nil { show(error) }
     }
@@ -138,14 +143,22 @@ public struct Notice: Equatable {
     guard running, !readingVault, wanted || vault?.vaultAsks == false else { return }
     readingVault = true
     defer { readingVault = false }
-    do {
-      let now = try await tool.ask(VaultReply.self, ["vault", "--json"])
-      if now.error == nil {
-        held = now
-      } else {
-        notice = Notice(.problem, now.error!, fix: now.fix)
-      }
-    } catch { show(error) }
+    var asked: Int
+    repeat {
+      asked = changes
+      var problem: Notice?
+      do {
+        let now = try await tool.ask(VaultReply.self, ["vault", "--json"])
+        if let e = now.error {
+          problem = Notice(.problem, e, fix: now.fix)
+        } else if asked == changes {
+          held = now
+        }
+      } catch { problem = Self.notice(for: error) }
+      // The answer to what the person just did stays; this reading comes by itself.
+      if let problem, wanted || notice == nil { notice = problem }
+      // Something was changed meanwhile, so the answer is out of date.
+    } while asked != changes
   }
 
   /// Adds a vault, or has new keys stored in one. A person says yes in aquaman's own window.
@@ -153,6 +166,7 @@ public struct Notice: Equatable {
     await change(v, "add", "added") { r in
       let found = r.found ?? 0
       let left = r.left ?? 0
+      if vault(named: v.name)?.locked == true { return "\(v.title) is added, and is locked." }
       return "\(v.title) is added."
         + (found > 0
           ? " \(plural(found, "key")) that aquaman stored there before can be used again." : "")
@@ -177,12 +191,13 @@ public struct Notice: Equatable {
       guard try await started() else { return }
       let (r, not) = try await act(
         ["vault", what, v.name] + (asks ? ["--timeout", Self.waits] : []), done: word)
+      // Whether an added one is locked is in the list.
+      if not == nil { await refresh() }
       notice = not ?? Notice(.done, said(r))
-      // What it holds is another list now, also for a vault that asks before it is read.
-      if not == nil { held = nil }
     }
     if asks { attention() }
     await readVault()
+    await readAgents()
   }
 
   /// Asks what connecting would change. Nothing is changed by that.
@@ -329,6 +344,10 @@ public struct Notice: Equatable {
 
   /// Runs what changes something. Only the word given here, from a command that ended well, counts as done.
   private func act(_ args: [String], done: String...) async throws -> (Outcome, Notice?) {
+    defer {
+      changes += 1
+      held = nil
+    }
     let (r, code) = try await tool.answer(Outcome.self, args + ["--json"])
     return (
       r,
@@ -541,8 +560,9 @@ public struct Notice: Equatable {
     }
   }
 
-  private func show(_ error: Error) {
-    notice = Notice(.problem, error.localizedDescription, fix: (error as? ToolError)?.fix)
+  private func show(_ error: Error) { notice = Self.notice(for: error) }
+  private static func notice(for error: Error) -> Notice {
+    Notice(.problem, error.localizedDescription, fix: (error as? ToolError)?.fix)
   }
 }
 
@@ -569,9 +589,7 @@ func plural(_ n: Int, _ one: String) -> String { "\(n) \(one)\(n == 1 ? "" : "s"
 /// "used 3 times today", "last used yesterday", "no use recorded".
 func usage(_ last: String?, _ today: Int, now: Date = Date()) -> String {
   if today > 0 { return "used \(plural(today, "time")) today" }
-  let f = ISO8601DateFormatter()
-  f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-  guard let at = last.flatMap(f.date(from:)) else { return "no use recorded" }
+  guard let at = last.flatMap(moment) else { return "no use recorded" }
   let days =
     Calendar.current.dateComponents(
       [.day], from: Calendar.current.startOfDay(for: at), to: Calendar.current.startOfDay(for: now)

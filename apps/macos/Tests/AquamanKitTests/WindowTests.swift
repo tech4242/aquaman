@@ -412,7 +412,7 @@ import XCTest
     try await screen.expect(
       "Not connected", "aquaman gives it nothing yet.",
       "You see what will change before anything is changed.",
-      "Start aquaman to see or change whether OpenClaw may use your keys.",
+      "Whether OpenClaw may use your keys could not be read.",
       "No request under its own name yet.", "What connecting does", "aquaman adds the key.")
     try await screen.press("Hermes")
     try await screen.expect(
@@ -521,16 +521,6 @@ import XCTest
 
     try await screen.press("Grok Build")
     try await screen.expect("Check connection", "Connect…")
-  }
-
-  func testEveryAgentTheAppKnowsHasAMarkAndAPlaceToGetIt() throws {
-    let file = Script.fixtures.appendingPathComponent("agents.json")
-    let agents = try JSONDecoder().decode(AgentsReply.self, from: Data(contentsOf: file)).agents
-    XCTAssertEqual(agents.count, 6)
-    for a in agents {
-      XCTAssertNotNil(Mark.all[a.name], a.name)
-      XCTAssertEqual(a.site?.scheme, "https", a.name)
-    }
   }
 
   func testFeedbackOpensGitHubWithTheVersionsAndNothingElse() async throws {
@@ -818,6 +808,40 @@ import XCTest
     XCTAssertFalse(screen.has("Bitwarden"))
   }
 
+  func testALockedVaultSaysWhatOpensItAndHoldsUpNoOther() async throws {
+    script.answers["keys --json"] = Say.keys(
+      vaults: [
+        Say.vault("keychain", main: true, fresh: true),
+        Say.vault("bitwarden", added: true).replacingOccurrences(
+          of: #""added":true"#, with: #""added":true,"locked":true"#),
+      ].joined(separator: ","))
+    await store.lookAround()
+    try await screen.expect("Bitwarden is locked", "Mac Keychain")
+    store.page = .vault("bitwarden")
+    try await screen.expect("aquaman unlock")
+    store.page = .vault("keychain")
+    try await screen.gone("aquaman unlock")
+  }
+
+  func testAnAnswerInAFormTheAppCannotReadSaysWhatToUpdate() async throws {
+    script.answers["keys --json"] = (0, #"{"v":1,"version":"2.0.0","keys":"none"}"#)
+    await store.refresh()
+    XCTAssertEqual(store.notice?.fix, "brew upgrade aquaman")
+  }
+
+  func testWhatAVaultHoldsIsReadAgainAfterAChange() async throws {
+    script.answers["keys --json"] = several()
+    script.answers["vault --json"] = (0, Self.two)
+    script.answers["vault use keychain --timeout 120 --json"] = (
+      0, #"{"status":"used","vault":"keychain"}"#
+    )
+    await store.lookAround()
+    await store.readVault(wanted: true)
+    XCTAssertNotNil(store.held)
+    await store.useForNewKeys(store.vault(named: "keychain")!)
+    XCTAssertNil(store.held, "one that asks is not read by itself, and the old list is not shown")
+  }
+
   func testAVaultThatCannotBeAddedSaysWhat() async throws {
     script.answers["keys --json"] = several()
     script.answers["vault add keeper --timeout 120 --json"] = (
@@ -848,12 +872,15 @@ import XCTest
     XCTAssertEqual(menu.nameless, [])
   }
 
-  func testEveryAgentAndVaultHasAMarkOfItsOwn() {
-    let names = [
-      "openclaw", "hermes", "claude-code", "codex", "grok-build", "antigravity", "keychain",
-      "1password", "bitwarden", "keepassxc", "keeper", "vault", "encrypted-file",
-    ]
-    XCTAssertEqual(Set(Mark.all.keys), Set(names))
+  func testEveryAgentAndVaultHasAMarkOfItsOwn() throws {
+    func read<T: Decodable>(_ type: T.Type, _ name: String) throws -> T {
+      try JSONDecoder.answers.decode(
+        type, from: Data(contentsOf: Script.fixtures.appendingPathComponent("\(name).json")))
+    }
+    let agents = try read(AgentsReply.self, "agents").agents
+    let vaults = try read(KeysReply.self, "keys").vaults
+    XCTAssertEqual(Set(Mark.all.keys), Set(agents.map(\.name) + vaults.map(\.name)))
+    for a in agents { XCTAssertEqual(a.site?.scheme, "https", a.name) }
     for (name, mark) in Mark.all {
       XCTAssertEqual(mark.rows.map(\.count), Array(repeating: 16, count: 16), name)
       let used = Set(mark.rows.joined()).subtracting(["."])
@@ -955,7 +982,10 @@ import XCTest
   }
 
   func testEveryControlHasANameOnEveryPage() async throws {
-    script.answers["keys --json"] = Say.keys(Say.kept("a1", "shop"))
+    script.answers["keys --json"] = Say.keys(
+      Say.kept("a1", "shop"),
+      vaults: [Say.vault("keychain", main: true, fresh: true), Say.vault("bitwarden")].joined(
+        separator: ","))
     script.answers["scan --json"] = Say.scan(Say.found("shop", "move"))
     script.answers["agents --json"] = Say.agents(
       Say.agent("openclaw", "OpenClaw", #""connected":true,"access":"on""#))
@@ -963,6 +993,8 @@ import XCTest
     for (page, title) in [
       (Page.overview, "Overview"), (.keys, "Search"), (.activity, "Every request"),
       (.agent("openclaw"), "May use your keys"), (.settings, "Start at login"),
+      (.feedback, "Report it"), (.vault("keychain"), "What it holds"),
+      (.vault("bitwarden"), "Add Bitwarden"),
     ] {
       store.page = page
       if page == .keys { store.selected = store.entries.first?.id }

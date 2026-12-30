@@ -328,6 +328,19 @@ describe('scanForKeys', () => {
     });
   });
 
+  it('an address of the person\'s own on this machine is not taken for aquaman\'s', () => {
+    project('app', `OPENAI_API_KEY=${key.openai()}\nOPENAI_BASE_URL=http://127.0.0.1:4000/openai/v1\n`, { 'index.js': 'process.env.OPENAI_API_KEY' });
+    expect(scan().keys[0]).toMatchObject({ action: 'stays', why: expect.stringContaining('address of your own') });
+  });
+
+  it('OPENCLAW_STATE_DIR: settings and chats kept elsewhere are read there', () => {
+    const elsewhere = path.join(home, 'elsewhere'), one = key.anthropic(), two = key.anthropic();
+    put('elsewhere/openclaw.json', JSON.stringify({ models: { providers: { anthropic: { apiKey: one } } } }));
+    put('elsewhere/agents/main/sessions/s.jsonl', `${JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: `use ${two}` }] } })}\n`);
+    process.env['OPENCLAW_STATE_DIR'] = elsewhere;
+    try { expect(scan(true).keys.map((k) => k.tail).sort()).toEqual([one.slice(-4), two.slice(-4)].sort()); } finally { delete process.env['OPENCLAW_STATE_DIR']; }
+  });
+
   it('says what it could not read', () => {
     fs.mkdirSync(path.join(home, 'dev/closed'), { recursive: true });
     fs.chmodSync(path.join(home, 'dev/closed'), 0o000);

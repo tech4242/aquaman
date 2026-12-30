@@ -17,6 +17,8 @@ export const runsAquaman = (h: unknown): boolean => {
   return typeof command === 'string' && HOOK_MARKS.some((m) => command.includes(m));
 };
 
+const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+
 export function readSettings(file: string): Json | null {
   if (!fs.existsSync(file)) return null;
   let data: unknown;
@@ -25,13 +27,25 @@ export function readSettings(file: string): Json | null {
   } catch (err) {
     throw new Error(`Existing ${file} is not valid JSON: ${(err as Error).message}`);
   }
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error(`Existing ${file} does not hold a JSON object`);
+  if (!isObject(data)) throw new Error(`Existing ${file} does not hold a JSON object`);
   return data as Json;
 }
 
+/** The file behind a link, also one that is not there yet. */
+function targetOf(file: string): string {
+  let at = file;
+  for (let hops = 0; hops < 40; hops++) {
+    let next: string;
+    try { next = fs.readlinkSync(at); } catch { break; }
+    at = path.resolve(path.dirname(at), next);
+  }
+  try { return fs.realpathSync(at); } catch { return at; }
+}
+
+const isLink = (file: string): boolean => { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } };
+
 export function writeSettings(file: string, data: unknown): void {
-  let target = file;
-  try { target = fs.realpathSync(file); } catch { /* a new file */ }
+  const target = targetOf(file);
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const tmp = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
@@ -46,13 +60,15 @@ export function changeSettings(file: string, change: (data: Json) => void, whole
   const data: Json = before ? structuredClone(before) : {};
   change(data);
   if (JSON.stringify(before ?? {}) === JSON.stringify(data)) return { path: file, changed: false };
-  if (whole && Object.keys(data).length === 0) fs.rmSync(file);
+  // Behind a link is a file the person keeps elsewhere, so it is emptied and not taken away.
+  if (whole && Object.keys(data).length === 0 && !isLink(file)) fs.rmSync(file);
   else writeSettings(file, data);
   return { path: file, changed: true };
 }
 
 /** Adds aquaman's entry to an event unless it is there, whatever stands beside it. */
 export function addHook(events: Json, event: string, entry: object): void {
+  if (!isObject(events) || !Array.isArray(events[event] ?? [])) throw new Error('Its hooks are not in the form the agent reads, so they were left as they are');
   if (!hasAquaman(events[event])) (events[event] ??= []).push(entry);
 }
 

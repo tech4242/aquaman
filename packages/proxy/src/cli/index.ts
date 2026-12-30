@@ -91,7 +91,7 @@ import { KEYS_PATH } from '../caller.js';
 import { registerPolkitCommands, startTerminalAgent } from './polkit.js';
 import { polkitStatus } from '../polkit.js';
 import { SERVICE_CONSENT_PATH } from '../service-consent.js';
-import { registerServiceCommands, loginItemForInit, loginItemPresent, type ServiceCliHelpers } from './service.js';
+import { backendsInUse, registerServiceCommands, loginItemForInit, loginItemPresent, type ServiceCliHelpers } from './service.js';
 import { loadPolicyFromConfig, validatePolicyConfig, lintPolicyConfig, getDefaultPolicyPresets, matchPolicy, type ServicePolicy } from '../request-policy.js';
 import { stringify as yamlStringify, parse as yamlParse } from 'yaml';
 
@@ -126,7 +126,7 @@ function validateCredName(label: string, value: string): void {
  * anchor) are stored there too, and are not credentials: they are not
  * listed, counted, or taken as a sign that a credential has been stored.
  */
-async function listCredentials(store: { list(): Promise<Array<{ service: string; key: string }>> }): Promise<Array<{ service: string; key: string }>> {
+async function listCredentials<T extends { service: string }>(store: { list(): Promise<T[]> }): Promise<T[]> {
   return (await store.list()).filter((cred) => !isReservedService(cred.service));
 }
 
@@ -365,8 +365,7 @@ async function updateBrokerAllowedRefs(refs: string[], mode: 'allow' | 'revoke')
       // always works: a program can use up the daemon's drops for the minute.
       if (removed) {
         const dropped = await proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/_cache/drop', {}, 5000);
-        const backend = loadConfig().credentials.backend;
-        const keptInMemory = backend === 'keepassxc';
+        const keptInMemory = backendsInUse().includes('keepassxc');
         const running = !('error' in dropped) || dropped.code !== 'proxy_unreachable';
         const forgot = !('error' in dropped) && dropped.status === 200 && (dropped.json?.status === 'dropped' || !keptInMemory);
         if (running && !forgot) {
@@ -777,6 +776,10 @@ program
         const store = await createCredentialStore(storeOptionsFromConfig(config));
         const creds = await listCredentials(store);
         console.log(`    \u2713 ${config.credentials.backend} backend (${creds.length} credential${creds.length !== 1 ? 's' : ''})`);
+        for (const name of await store.vaults?.names().then((n) => n.added) ?? []) {
+          const mine = creds.filter((c) => c.vault === name).length;
+          console.log(`    \u2022 and ${name}, added (${mine} of these)`);
+        }
         printOnePasswordModeHint(config);
         issues += reportLinks(config.credentials.backend);
       } catch (err) {
@@ -1977,8 +1980,9 @@ hermes
 async function approvalLines(config: ReturnType<typeof loadConfig>, refs: string[]): Promise<Array<{ text: string; issue: boolean }>> {
   const asked = refs.map((ref) => parseAquamanRef(ref)).filter((r): r is NonNullable<typeof r> => r !== null);
   if (asked.length === 0 || config.broker?.enabled === false) return [];
-  if (VAULT_READ_CAN_PROMPT.has(config.credentials.backend)) {
-    return [{ text: `\u2022 Approvals not checked here (reading them can prompt on ${config.credentials.backend}). To see them: aquaman broker list --approvals`, issue: false }];
+  const asks = backendsInUse().find((b) => VAULT_READ_CAN_PROMPT.has(b));
+  if (asks !== undefined) {
+    return [{ text: `\u2022 Approvals not checked here (reading them can prompt on ${asks}). To see them: aquaman broker list --approvals`, issue: false }];
   }
   const waiting: string[] = [];
   for (let i = 0; i < asked.length; i += 64) {
@@ -3738,25 +3742,15 @@ credentials
     const config = loadConfig();
     const backend = options.backend || config.credentials.backend;
 
+    if (options.backend && options.backend !== config.credentials.backend && backendsInUse().includes(options.backend)) {
+      console.error(`${options.backend} is a vault you added, and aquaman records which keys are in it. Make it the one new keys go to, then run this without --backend.`);
+      console.error(`Fix: aquaman vault use ${options.backend}`);
+      process.exit(1);
+    }
+
     let store;
     try {
-      store = await createCredentialStore({
-        backend,
-        encryptionPassword: config.credentials.encryptionPassword,
-        vaultAddress: config.credentials.vaultAddress,
-        vaultToken: config.credentials.vaultToken,
-        vaultNamespace: config.credentials.vaultNamespace,
-        vaultMountPath: config.credentials.vaultMountPath,
-        onePasswordVault: config.credentials.onePasswordVault,
-        onePasswordAccount: config.credentials.onePasswordAccount,
-        keepassxcDatabasePath: config.credentials.keepassxcDatabasePath,
-        keepassxcKeyFilePath: config.credentials.keepassxcKeyFilePath,
-        bitwardenFolder: config.credentials.bitwardenFolder,
-        bitwardenOrganizationId: config.credentials.bitwardenOrganizationId,
-        bitwardenCollectionId: config.credentials.bitwardenCollectionId,
-        keeperFolderUid: config.credentials.keeperFolderUid,
-        keeperConfigPath: config.credentials.keeperConfigPath
-      });
+      store = await createCredentialStore(storeOptionsFromConfig({ ...config, credentials: { ...config.credentials, backend } }));
     } catch (error) {
       console.error('Credential store not available:', error instanceof Error ? error.message : error);
       process.exit(1);
@@ -3778,9 +3772,17 @@ credentials
       process.exit(1);
     }
 
-    await store!.set(service, key, value);
+    await store!.set(service, key, value).catch(vaultRefused);
     console.log(`Credential stored: ${service}/${key}`);
   });
+
+/** What a vault answered instead of doing it, with its fix. */
+function vaultRefused(err: unknown): never {
+  console.error(err instanceof Error ? err.message : String(err));
+  const fix = (err as { fix?: string } | null)?.fix;
+  if (fix) console.error(`Fix: ${fix.replace(/^Run: /, '')}`);
+  process.exit(1);
+}
 
 async function readAllStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -3862,6 +3864,11 @@ Exit codes:
       process.exit(4);
     }
     if (response.json.status === 'dropped') {
+      if (loadConfig().credentials.backend !== 'keepassxc' && backendsInUse().includes('keepassxc')) {
+        console.log('The daemon dropped its cached credential values, except those of KeePassXC, which it keeps in memory.');
+        console.log('Fix: restart the daemon to make it read that vault again (aquaman stop, then aquaman daemon).');
+        process.exit(4);
+      }
       console.log('The daemon dropped its cached credential values. The next use of each reads the vault.');
       return;
     }
@@ -3891,27 +3898,13 @@ credentials
     const config = loadConfig();
     let store;
     try {
-      store = await createCredentialStore({
-        backend: config.credentials.backend,
-        encryptionPassword: config.credentials.encryptionPassword,
-        vaultAddress: config.credentials.vaultAddress,
-        vaultToken: config.credentials.vaultToken,
-        onePasswordVault: config.credentials.onePasswordVault,
-        onePasswordAccount: config.credentials.onePasswordAccount,
-        keepassxcDatabasePath: config.credentials.keepassxcDatabasePath,
-        keepassxcKeyFilePath: config.credentials.keepassxcKeyFilePath,
-        bitwardenFolder: config.credentials.bitwardenFolder,
-        bitwardenOrganizationId: config.credentials.bitwardenOrganizationId,
-        bitwardenCollectionId: config.credentials.bitwardenCollectionId,
-        keeperFolderUid: config.credentials.keeperFolderUid,
-        keeperConfigPath: config.credentials.keeperConfigPath
-      });
+      store = await createCredentialStore(storeOptionsFromConfig(config));
     } catch {
       console.error('Credential store not available.');
       process.exit(1);
     }
 
-    const deleted = await store.delete(service, key);
+    const deleted = await store.delete(service, key).catch(vaultRefused);
     if (deleted) {
       console.log(`Credential deleted: ${service}/${key}`);
     } else {

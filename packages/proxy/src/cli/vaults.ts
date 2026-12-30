@@ -16,6 +16,8 @@ export interface VaultLine {
   found: boolean;
   /** Reading it can make it ask the person. */
   asks: boolean;
+  /** An added vault that a person has to unlock first; known only while aquaman runs. */
+  locked?: boolean;
   /** What has to be there first, for one that is not found. */
   needs?: string;
 }

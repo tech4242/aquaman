@@ -95,6 +95,16 @@ describe('their settings files', () => {
     }
     expect(claudeHookFailsClosed(files[0]!)).toBe(true);
   });
+  it('a linked file that held nothing else is emptied, and the link stays; a link to a file that is not there yet makes it', () => {
+    const link = agyFile, kept = path.join(dir, 'dotfiles/hooks.json');
+    fs.mkdirSync(path.dirname(link), { recursive: true }); fs.mkdirSync(path.dirname(kept));
+    fs.symlinkSync(kept, link);
+    installAntigravityHooks(link);
+    expect(antigravityHookInstalled(kept)).toBe(true);
+    uninstallAntigravityHooks(link);
+    expect([fs.lstatSync(link).isSymbolicLink(), JSON.parse(fs.readFileSync(kept, 'utf-8'))]).toEqual([true, {}]);
+  });
+
   it('knows a sandbox that is switched on, and says what to do in one', () => {
     const settings = path.join(dir, 's.json');
     expect(antigravitySandboxOn(settings)).toBe(false);

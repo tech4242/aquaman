@@ -14,7 +14,7 @@ import { isVaultName, VAULT_TITLE } from '../core/credentials/vaults.js';
 import { vaultLines } from './vaults.js';
 import { bindings } from './agents.js';
 import { activityIn, usage } from './activity.js';
-import { listed, stored, type KeyCliHelpers } from './keys.js';
+import { listed, noAnswer, stored, type KeyCliHelpers } from './keys.js';
 
 const plural = (n: number): string => `${n} key${n === 1 ? '' : 's'}`;
 
@@ -35,12 +35,15 @@ export function registerVaultCommand(program: Command, helpers: KeyCliHelpers): 
       const [moved, activity] = await Promise.all([listed(helpers), helpers.readLog().then(activityIn, () => [])]);
       // A key that a command was given is a use of it, as a request is.
       const uses = activity.map((a) => (a.kind === 'read' && a.result === 'ok' ? { ...a, sent: true } : a));
+      const bound = bindings();
+      // The log names the service a value was read for, not the key, so a read is counted only where there is one it can have been.
+      const only = (service: string): boolean => r.stored.filter((c) => c.service === service).length === 1;
       const held = r.stored.map((c) => {
         const own = moved.filter((k) => k.service === c.service && k.key === c.key).map((k) => k.project);
-        const named = bindings().filter((b) => b.service === c.service && b.key === c.key).map((b) => b.project);
+        const named = bound.filter((b) => b.service === c.service && b.key === c.key).map((b) => b.project);
         const projects = [...new Set([...own, ...named])];
         const callers = new Set(own.map((p) => `project:${p}`));
-        return { ...c, vault: c.vault ?? backend, projects, ...usage(uses, (u) => u.service === c.service && (own.length ? callers.has(u.caller) : c.shared && !u.caller.startsWith('project:'))) };
+        return { ...c, vault: c.vault ?? backend, projects, ...usage(uses, (u) => u.service === c.service && (u.kind !== 'read' || only(c.service)) && (own.length ? callers.has(u.caller) : c.shared && !u.caller.startsWith('project:'))) };
       }).sort((a, b) => a.service.localeCompare(b.service) || a.key.localeCompare(b.key));
       if (opts.json) printJson({ backend, vaults, held });
       else {
@@ -69,7 +72,7 @@ export function registerVaultCommand(program: Command, helpers: KeyCliHelpers): 
     const waits = clampPromptTimeout(Number(opts.timeout ?? PROMPT_TIMEOUT_SECONDS));
     if (asks && !json) console.log('A window is asking you to confirm.');
     const r = await helpers.proxyPost(path.join(getConfigDir(), 'proxy.sock'), KEYS_PATH, { action, vault: name, ...(asks ? { timeout_seconds: waits } : {}) }, (waits + 180) * 1000);
-    if ('error' in r) return end({ status: 'failed', error: 'aquaman is not running', code: r.code, fix: 'aquaman start' }, 4);
+    if ('error' in r) { const why = noAnswer(r); return end({ status: 'failed', ...why }, why.code === 'not_running' ? 4 : 1); }
     const status = r.json?.status;
     const needs = r.json?.code === 'vault_not_ready' ? vaultLines().find((v) => v.name === name)?.needs : undefined;
     return end({ ...r.json, status: status ?? 'failed', ...(needs ? { fix: `It needs: ${needs}` } : {}) }, ({ added: 0, used: 0, removed: 0, declined: 2, pending: 3 } as Record<string, number>)[status] ?? 1);

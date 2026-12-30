@@ -151,6 +151,33 @@ describe('aquaman agents connect', () => {
     expect(fs.readFileSync(path.join(home, '.hermes/.env'), 'utf-8')).toBe(line);
   }, 60_000);
 
+  it.each(['hermes', 'openclaw'])('%s with a gateway of the person\'s own on this machine: it is not called ours, and stays', async (host) => {
+    const gateway = 'http://127.0.0.1:4000/anthropic';
+    if (host === 'hermes') { installFakeHermes(bin); fs.writeFileSync(path.join(home, '.hermes/.env'), `ANTHROPIC_BASE_URL=${gateway}\n`); }
+    else { installFakeOpenClaw(bin); openclaw({ models: { providers: { anthropic: { baseUrl: gateway } } } }); }
+    const before = (await here()).find((a) => a.name === host);
+    expect([before.connected, before.routes, before.wrote]).toEqual([false, [], []]);
+    expect((await run('agents', 'connect', host, '--json')).json).toMatchObject({ status: 'failed', code: 'host_has_own' });
+    expect([fs.readFileSync(host === 'hermes' ? path.join(home, '.hermes/.env') : settings(), 'utf-8').includes(gateway), plugin()]).toEqual([true, false]);
+  });
+
+  it('OpenClaw with aquaman\'s plugin switched off is not called fine, and the preview says it is switched on again', async () => {
+    installFakeOpenClaw(bin, { version: '2026.12.23' });
+    expect((await run('agents', 'connect', 'openclaw', '--accept-capabilities', '--json')).code).toBe(0);
+    const config = JSON.parse(fs.readFileSync(settings(), 'utf-8'));
+    config.plugins.entries['aquaman-plugin'].enabled = false;
+    openclaw(config);
+    expect((await here())[0]).toMatchObject({ connected: true, problem: { text: expect.stringContaining('switched off') } });
+    expect((await run('agents', 'connect', 'openclaw', '--preview', '--json')).json.changes).toContainEqual(expect.stringContaining('switched on again'));
+  });
+
+  it('a Hermes that hangs does not hold the list up for good', async () => {
+    fs.writeFileSync(path.join(bin, 'hermes'), '#!/bin/sh\nexec /bin/sleep 60\n', { mode: 0o755 });
+    const began = Date.now();
+    expect((await here()).find((a) => a.name === 'hermes')).toMatchObject({ program: 'does_not_start' });
+    expect(Date.now() - began).toBeLessThan(45_000);
+  }, 60_000);
+
   it('a vault without a key for it, and a daemon that does not run, are said before anything is changed', async () => {
     installFakeOpenClaw(bin, { version: '2026.12.23' });
     await store.delete('anthropic', 'api_key');
@@ -227,6 +254,28 @@ describe('aquaman agents connect', () => {
     }
   });
 
+  it.each([['a skill that is a link', 'link'], ['hooks that are a list', 'list']])('Claude Code with %s: refused before anything is written', async (_what, how) => {
+    coder(); program('claude', '2.1.358');
+    const file = path.join(home, '.claude/settings.json');
+    const text = JSON.stringify(how === 'list' ? { hooks: [] } : { model: 'x' });
+    fs.writeFileSync(file, text);
+    if (how === 'link') { fs.mkdirSync(path.join(home, '.claude/skills/aquaman-credentials'), { recursive: true }); fs.symlinkSync(path.join(home, 'elsewhere'), path.join(home, '.claude/skills/aquaman-credentials/SKILL.md')); }
+    expect((await run('agents', 'connect', 'claude-code', '--json')).json).toMatchObject({ status: 'failed', code: 'hook_not_installed' });
+    expect(fs.readFileSync(file, 'utf-8')).toBe(text);
+  }, 60_000);
+
+  it('disconnecting one agent leaves the instructions a project still uses', async () => {
+    coder(); program('grok', '2.0.31');
+    const skill = path.join(home, '.agents/skills/aquaman-credentials/SKILL.md');
+    await run('agents', 'connect', 'grok-build', '--json');
+    fs.writeFileSync(path.join(home, 'projects.yaml'), `version: 1\nprojects:\n  p:\n    paths: [${home}/p]\n    env: {}\n`);
+    expect((await run('agents', 'disconnect', 'grok-build', '--json')).code).toBe(0);
+    expect(fs.existsSync(skill)).toBe(true);
+    fs.rmSync(path.join(home, 'projects.yaml'));
+    await run('agents', 'disconnect', 'grok-build', '--json');
+    expect(fs.existsSync(skill)).toBe(false);
+  }, 60_000);
+
   it('a hook that cannot be written is not called connected', async () => {
     program('claude', '2.1.358');
     coder();
@@ -243,6 +292,16 @@ describe('aquaman agents connect', () => {
     expect(Object.keys(manifest.secretProviderIntegrations)).toEqual(['aquaman']);
     expect(PLUGIN_MAY.join('\n')).toMatch(/start together[^]*aquaman_status[^]*needs a key/);
   });
+
+  it('with a vault that can ask the person among the added ones, the list asks the daemon about no key', async () => {
+    coder(); program('claude', '2.1.358');
+    await run('agents', 'connect', 'claude-code', '--json');
+    fs.writeFileSync(path.join(home, 'projects.yaml'), `version: 1\nprojects:\n  p:\n    paths: [${home}/p]\n    env: { KEY: 'aquaman://github/token' }\n`);
+    const binding = async () => (await here()).find((a) => a.name === 'claude-code').projects[0];
+    expect((await binding()).state).toBeDefined();
+    fs.writeFileSync(path.join(home, 'vaults.json'), JSON.stringify({ main: 'encrypted-file', added: ['1password'], new_keys: 'encrypted-file' }));
+    expect((await binding()).state).toBeUndefined();
+  }, 60_000);
 
   it('aquaman vault names what is held and for whom, and never a value', async () => {
     await store.set('github', 'token', 'made-up-github');

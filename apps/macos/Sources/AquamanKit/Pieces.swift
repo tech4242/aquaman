@@ -86,25 +86,70 @@ struct Row: View {
   let open: (() -> Void)?
   @State private var over = false
   var body: some View {
-    Button {
-      open?()
-    } label: {
-      HStack(spacing: 10) {
-        Dot(dot)
-        VStack(alignment: .leading, spacing: 1) {
-          Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(
-            .middle)
-          Small(detail).lineLimit(1).truncationMode(.middle)
-        }
-        Spacer(minLength: 4)
-        if let note { Text(note).foregroundStyle(.secondary) }
-        if open != nil {
-          Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.tertiary)
-        }
-      }.padding(.horizontal, 11).padding(.vertical, 7).contentShape(Rectangle()).background(
-        over && open != nil ? Color.primary.opacity(0.05) : .clear)
-    }.buttonStyle(.plain).onHover { over = $0 }
+    if let open {
+      Button(action: open) { line }.buttonStyle(.plain).onHover { over = $0 }
+    } else {
+      line.accessibilityElement(children: .combine)
+    }
+  }
+  private var line: some View {
+    HStack(spacing: 10) {
+      Dot(dot)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+        Small(detail).lineLimit(1).truncationMode(.middle)
+      }
+      Spacer(minLength: 4)
+      if let note { Text(note).foregroundStyle(.secondary) }
+      if open != nil {
+        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(.tertiary)
+      }
+    }.padding(.horizontal, 11).padding(.vertical, 7).contentShape(Rectangle()).background(
+      over ? Color.primary.opacity(0.05) : .clear)
+  }
+}
+
+/// A line with a title in bold, a word on it, and what can be done at its end.
+struct Line<C: View>: View {
+  let title: String, detail: String, dot: Color?
+  @ViewBuilder let end: C
+  init(_ title: String, _ detail: String, dot: Color? = nil, @ViewBuilder end: () -> C) {
+    self.title = title
+    self.detail = detail
+    self.dot = dot
+    self.end = end()
+  }
+  var body: some View {
+    HStack(spacing: 11) {
+      if let dot { Dot(dot) }
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title).font(.system(size: 13, weight: .semibold)).fixedSize(
+          horizontal: false, vertical: true)
+        Small(detail)
+      }
+      Spacer(minLength: 8)
+      end
+    }
+  }
+}
+
+/// A switch with a word on what it does.
+struct Switch: View {
+  let title: String, detail: String
+  @Binding var isOn: Bool
+  init(_ title: String, _ detail: String, isOn: Binding<Bool>) {
+    self.title = title
+    self.detail = detail
+    _isOn = isOn
+  }
+  var body: some View {
+    Toggle(isOn: $isOn) {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title)
+        Small(detail)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }.toggleStyle(.switch).accessibilityLabel(title)
   }
 }
 
@@ -219,15 +264,11 @@ struct CopyButton: View {
 struct ChatSwitch: View {
   @ObservedObject var store: Store
   var body: some View {
-    Toggle(isOn: $store.chats) {
-      VStack(alignment: .leading, spacing: 1) {
-        Text("Look in AI chats too")
-        Small("For keys you typed to an agent on this Mac.")
-      }.frame(maxWidth: .infinity, alignment: .leading)
-    }.toggleStyle(.switch).help("Claude Code, Codex, OpenClaw and Antigravity")
-      .accessibilityLabel("Look in AI chats too").onChange(of: store.chats) {
-        if store.scan != nil { Task { await store.look() } }
-      }
+    Switch(
+      "Look in AI chats too", "For keys you typed to an agent on this Mac.", isOn: $store.chats
+    ).help("Claude Code, Codex, OpenClaw and Antigravity").onChange(of: store.chats) {
+      if store.scan != nil { Task { await store.look() } }
+    }
   }
 }
 

@@ -17,7 +17,7 @@ import { getHermesEnvPath, isHermesProfileName } from '../hermes/config-writer.j
 import { isOpenClawProfileName, openclawPaths } from '../openclaw/config-file.js';
 import type { ProjectKeyItem } from '../credential-prompt.js';
 import { assignment } from './env-file.js';
-import { LOCAL_ADDRESS, isVendorAddress, openclawRoutable } from './openclaw-routes.js';
+import { isOurAddress, isVendorAddress, openclawRoutable } from './openclaw-routes.js';
 import { fresh, type CredentialStore } from '../core/credentials/store.js';
 import { KeyError, openOwn } from './keys.js';
 
@@ -53,7 +53,7 @@ export async function hostKeys(host: AgentHost, profile: string | undefined, exp
     // An address of the person's own stays theirs, and so does one that cannot be read with certainty.
     routable = (service) => {
       const at = assignment(text, `${service.toUpperCase()}_BASE_URL`);
-      return at.ok ? isVendorAddress(service, at.line.value) || LOCAL_ADDRESS.test(at.line.value) : at.reason === 'missing';
+      return at.ok ? isVendorAddress(service, at.line.value) || isOurAddress(at.line.value, read(`${service.toUpperCase()}_API_KEY`)) : at.reason === 'missing';
     };
   } else {
     let config: any;

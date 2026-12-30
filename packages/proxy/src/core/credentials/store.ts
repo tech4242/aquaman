@@ -452,7 +452,7 @@ export async function createCredentialStore(options: CredentialStoreOptions): Pr
     main: options.backend,
     configDir: getConfigDir(),
     services: options.services ?? [],
-    open: async (backend) => wrapWithCache(await createBackendStore({ ...options, backend }), options.serving ? options.cacheTtl?.(backend) ?? 0 : 0),
+    open: async (backend) => wrapWithCache(await createBackendStore({ ...options, backend }, true), options.serving ? options.cacheTtl?.(backend) ?? 0 : 0),
   }) : main;
   if (options.links === false) return store;
   const links = createLinkSource(options.linksConfigPath ?? getConfigPath(), options.onLinkChange);
@@ -460,7 +460,8 @@ export async function createCredentialStore(options: CredentialStoreOptions): Pr
   return new LinkedStore(store, options.backend, links);
 }
 
-async function createBackendStore(options: CredentialStoreOptions): Promise<CredentialStore> {
+/** `added`: a further vault, opened while the process may be serving already. */
+async function createBackendStore(options: CredentialStoreOptions, added = false): Promise<CredentialStore> {
   switch (options.backend) {
     case 'keychain':
       return new KeychainStore();
@@ -482,10 +483,8 @@ async function createBackendStore(options: CredentialStoreOptions): Promise<Cred
 
     case '1password': {
       const { OnePasswordStore } = await import('./backends/onepassword.js');
-      return new OnePasswordStore({
-        vault: options.onePasswordVault,
-        account: options.onePasswordAccount
-      });
+      const op = { vault: options.onePasswordVault, account: options.onePasswordAccount };
+      return added && options.serving ? OnePasswordStore.open(op) : new OnePasswordStore(op);
     }
 
     case 'vault': {
@@ -522,12 +521,8 @@ async function createBackendStore(options: CredentialStoreOptions): Promise<Cred
     case 'bitwarden': {
       // Dynamically import to avoid loading if not used
       const { BitwardenStore } = await import('./backends/bitwarden.js');
-      return new BitwardenStore({
-        folder: options.bitwardenFolder,
-        organizationId: options.bitwardenOrganizationId,
-        collectionId: options.bitwardenCollectionId,
-        serving: options.serving
-      });
+      const bw = { folder: options.bitwardenFolder, organizationId: options.bitwardenOrganizationId, collectionId: options.bitwardenCollectionId, serving: options.serving };
+      return added && options.serving ? BitwardenStore.open(bw) : new BitwardenStore(bw);
     }
 
     case 'keeper': {

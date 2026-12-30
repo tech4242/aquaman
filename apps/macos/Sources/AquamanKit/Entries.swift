@@ -148,6 +148,13 @@ extension Store {
           ) { s in Task { await s.start() } })
       }
     }
+    for v in vaults where v.added && v.locked == true {
+      out.append(
+        Todo(
+          title: "\(v.title) is locked",
+          detail: "Keys in it cannot be used. Open the Terminal app and paste: aquaman unlock",
+          copies: "aquaman unlock", urgent: true))
+    }
     for k in keys("host") {
       let who = k.host.map(hostTitle) ?? "An agent"
       let movable = Self.hostArguments(k) != nil
@@ -327,11 +334,12 @@ extension Store {
     if !v.daemon.running { return ("Not known while aquaman is off", .secondary) }
     return v.error == nil ? ("Open", .green) : ("Needs a look", .red)
   }
-  /// One of them. Only the main one is opened by every look, so of another it is said that it is used, not how it is.
+  /// One of them. Only the main one is opened by every look, so of another it is said that it is used, not how it
+  /// is. Which keys are in it is known through the main one, so it is no better off than that.
   func state(_ v: Vault) -> (text: String, dot: Color) {
-    v.main
-      ? vaultState
-      : !v.added ? ("Not added", .secondary) : running ? ("In use", .green) : vaultState
+    if !v.main && !v.added { return ("Not added", .secondary) }
+    if v.locked == true { return ("Locked", .orange) }
+    return v.main || !running || vault?.error != nil ? vaultState : ("In use", .green)
   }
   /// The projects whose keys are in the vault.
   var projects: [String] {
@@ -375,11 +383,14 @@ extension Store {
   }
 }
 
+/// A time as the commands write it.
+func moment(_ at: String) -> Date? {
+  try? Date(at, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+}
+
 /// "14:02" today, "28 Dec 14:02" before.
 func clock(_ at: String) -> String {
-  let f = ISO8601DateFormatter()
-  f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-  guard let d = f.date(from: at) else { return at }
+  guard let d = moment(at) else { return at }
   return Calendar.current.isDateInToday(d)
     ? d.formatted(date: .omitted, time: .shortened)
     : d.formatted(.dateTime.day().month(.abbreviated).hour().minute())

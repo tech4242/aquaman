@@ -39,15 +39,20 @@ export interface KeyCliHelpers {
 
 const home = os.homedir();
 /** A path as a person reads it, with nothing in it that a terminal acts on. */
-const short = (file: string): string => (file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file).replace(/[\p{Cc}\p{Cf}]/gu, '?');
+const plain = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]/gu, '?');
+const short = (file: string): string => plain(file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file);
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const socketPath = (): string => path.join(getConfigDir(), 'proxy.sock');
+
+/** Why a request to the daemon got no answer. Only one nobody took means that aquaman is not running. */
+export const noAnswer = (r: { error: string; code: string }): { error: string; code: string; fix?: string } =>
+  r.code === 'proxy_unreachable' ? { error: 'aquaman is not running', code: 'not_running', fix: 'aquaman start' } : { error: r.error, code: r.code };
 
 /** What the vault holds, by name, as the daemon reads it; on some vaults that asks the person. */
 export interface Stored { service: string; key: string; linked: boolean; shared: boolean; vault?: string }
 export async function stored(helpers: KeyCliHelpers): Promise<{ stored: Stored[] } | { error: string; code: string; fix?: string }> {
   const r = await helpers.proxyPost(socketPath(), KEYS_PATH, { action: 'stored' }, 180_000);
-  if ('error' in r) return { error: 'aquaman is not running', code: 'not_running', fix: 'aquaman start' };
+  if ('error' in r) return noAnswer(r);
   return Array.isArray(r.json?.stored) ? r.json : { error: r.json?.error ?? 'The daemon did not answer', code: r.json?.code ?? 'no_answer', ...(r.json?.fix ? { fix: r.json.fix } : {}) };
 }
 /** The keys that were moved out of projects; none when nobody answers. */
@@ -65,7 +70,7 @@ export function renderScan(r: ScanResult, chats: boolean): string[] {
   const out: string[] = [];
   const line = (k: FoundKey): string => {
     const p = k.places[0]!;
-    return `  ${(p.name ?? k.label).padEnd(28)} ${k.label}${k.tail ? ` …${k.tail}` : ''}\n${' '.repeat(31)}${short(p.file)}${p.line ? `:${p.line}` : ''}`;
+    return `  ${plain(p.name ?? k.label).padEnd(28)} ${k.label}${k.tail ? ` …${k.tail}` : ''}\n${' '.repeat(31)}${short(p.file)}${p.line ? `:${p.line}` : ''}`;
   };
   const group = (action: FoundKey['action'], title: string, note: (k: FoundKey) => string | undefined): void => {
     const mine = r.keys.filter((k) => k.action === action);
@@ -347,7 +352,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         : answer?.keys === undefined ? { error: answer?.error ?? 'The daemon did not answer', code: answer?.code, fix: answer?.fix }
         : answer.origin === null ? { error: 'The address apps send their requests to is not switched on', fix: 'aquaman start' } : null;
       if (json) {
-        printJson({ version: helpers.version, daemon, backend, vault_asks: VAULT_READ_CAN_PROMPT.has(backend), vaults: vaultLines(), ...(problem ?? {}), keys: list, agents });
+        printJson({ version: helpers.version, daemon, backend, vault_asks: VAULT_READ_CAN_PROMPT.has(backend), vaults: vaultLines().map((v) => (answer?.locked?.includes(v.name) ? { ...v, locked: true } : v)), ...(problem ?? {}), keys: list, agents });
         process.exit(0);
       }
       if (problem) { console.error(problem.error); if (problem.fix) console.error(`Fix: ${command(problem.fix)}`); if (list.length === 0) process.exit(4); }

@@ -1,6 +1,19 @@
 import AppKit
 import SwiftUI
 
+/// Draws a picture given as lines of letters, one square for each letter that has a colour.
+private func squares(
+  _ rows: [String], _ pixel: CGFloat, _ color: (Character, Int) -> NSColor?
+) {
+  for (y, row) in rows.enumerated() {
+    for (x, c) in row.enumerated() {
+      guard let color = color(c, y) else { continue }
+      color.setFill()
+      NSRect(x: CGFloat(x) * pixel, y: CGFloat(y) * pixel, width: pixel, height: pixel).fill()
+    }
+  }
+}
+
 /// A mark for each agent and vault: what its own icon looks like, drawn again in squares, 16 by 16.
 enum Mark {
   static let all: [String: (colors: [Character: UInt32], rows: [String])] = [
@@ -281,19 +294,20 @@ enum Mark {
       ]
     ),
   ]
-  static func image(_ name: String, pixel: CGFloat = 1) -> NSImage {
-    NSImage(size: NSSize(width: 16 * pixel, height: 16 * pixel), flipped: true) { _ in
-      guard let mark = all[name] else { return true }
-      for (y, row) in mark.rows.enumerated() {
-        for (x, c) in row.enumerated() {
-          guard let rgb = mark.colors[c] else { continue }
-          let part = { (shift: UInt32) in CGFloat(rgb >> shift & 0xFF) / 255 }
-          NSColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1).setFill()
-          NSRect(x: CGFloat(x) * pixel, y: CGFloat(y) * pixel, width: pixel, height: pixel).fill()
-        }
-      }
+  @MainActor private static var drawn: [String: NSImage] = [:]
+  @MainActor static func image(_ name: String, pixel: CGFloat = 1) -> NSImage {
+    if let have = drawn["\(name) \(pixel)"] { return have }
+    let mark = all[name] ?? ([:], [])
+    let colors = mark.colors.mapValues { rgb in
+      let part = { (shift: UInt32) in CGFloat(rgb >> shift & 0xFF) / 255 }
+      return NSColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1)
+    }
+    let image = NSImage(size: NSSize(width: 16 * pixel, height: 16 * pixel), flipped: true) { _ in
+      squares(mark.rows, pixel) { c, _ in colors[c] }
       return true
     }
+    drawn["\(name) \(pixel)"] = image
+    return image
   }
 }
 
@@ -320,15 +334,12 @@ public enum Mascot {
   ) -> NSImage {
     let size = NSSize(width: 12 * pixel, height: CGFloat(rows.count) * pixel)
     let image = NSImage(size: size, flipped: true) { _ in
-      for (y, row) in rows.enumerated() {
-        for (x, c) in row.enumerated() {
-          // Closed eyes are the skin with a line under it.
-          let c: Character = asleep && (c == "w" || c == "k") ? (y == 5 ? "s" : "o") : c
-          guard let color = colors[c], !((template || mark) && c == "k") else { continue }
-          (template || mark
-            ? (dark ? NSColor.white : .black).withAlphaComponent(faded ? 0.4 : 1) : color).setFill()
-          NSRect(x: CGFloat(x) * pixel, y: CGFloat(y) * pixel, width: pixel, height: pixel).fill()
-        }
+      squares(rows, pixel) { c, y in
+        // Closed eyes are the skin with a line under it.
+        let c: Character = asleep && (c == "w" || c == "k") ? (y == 5 ? "s" : "o") : c
+        guard let color = colors[c], !((template || mark) && c == "k") else { return nil }
+        return template || mark
+          ? (dark ? NSColor.white : .black).withAlphaComponent(faded ? 0.4 : 1) : color
       }
       if mark {
         let d = 5 * pixel

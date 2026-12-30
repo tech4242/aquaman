@@ -105,6 +105,8 @@ public struct Vault: Codable, Hashable, Identifiable {
   public var asks: Bool
   /// What has to be there first.
   public var needs: String?
+  /// An added one that a person has to unlock before its keys can be used.
+  public var locked: Bool?
   public var id: String { name }
   var used: Bool { main || added }
   /// Where what is in it is kept. One with an account keeps a copy elsewhere, and that is said.

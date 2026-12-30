@@ -7,7 +7,7 @@ public struct MainWindow: View {
   @State private var slow = false
   public init(store: Store) { self.store = store }
 
-  private var waiting: Bool { store.scanning || (store.agents == nil && store.notice == nil) }
+  private var waiting: Bool { store.scanning || (store.agents == nil && store.readingAgents) }
 
   public var body: some View {
     HStack(spacing: 0) {
@@ -38,7 +38,7 @@ public struct MainWindow: View {
         try? await Task.sleep(for: .seconds(Patience.seconds))
         if !Task.isCancelled { slow = true }
       }
-    }.frame(minWidth: 860, minHeight: 520)
+    }.frame(minWidth: 960, minHeight: 520)
   }
 
   @ViewBuilder private var page: some View {
@@ -71,19 +71,22 @@ struct Sidebar: View {
       place(.overview, "Overview", "water.waves", count: store.todos.count)
       place(.keys, "Keys", "key", count: store.entries.count)
       place(.activity, "Activity", "list.bullet.rectangle", count: 0)
-      if !store.vaults.isEmpty {
-        HStack {
-          heading("Vaults")
-          Spacer()
-          AddVault(store: store)
-        }.padding(.top, 12)
-        ForEach(store.vaults) { vault($0) }
-      }
-      if let agents = store.agents, !agents.isEmpty {
-        heading("Agents").padding(.top, 15)
-        ForEach(agents) { agent($0) }
-      }
-      Spacer()
+      ScrollView {
+        VStack(alignment: .leading, spacing: 1) {
+          if !store.vaults.isEmpty {
+            HStack {
+              heading("Vaults")
+              Spacer()
+              AddVault(store: store)
+            }.padding(.top, 12)
+            ForEach(store.vaults) { vault($0) }
+          }
+          if let agents = store.agents, !agents.isEmpty {
+            heading("Agents").padding(.top, 15)
+            ForEach(agents) { agent($0) }
+          }
+        }
+      }.scrollBounceBehavior(.basedOnSize)
       Divider().padding(.bottom, 6)
       place(.feedback, "Feedback", "bubble.left", count: 0)
       place(.settings, "Settings", "gearshape", count: 0)
@@ -117,15 +120,17 @@ struct Sidebar: View {
   }
   private func vault(_ v: Vault) -> some View {
     let state = store.state(v)
+    let takesNew = v.newKeys && store.vaults.count > 1
     return line(.vault(v.name)) { on in
       Image(nsImage: Mark.image(v.name)).interpolation(.none).frame(width: 18)
       Text(v.title)
       Spacer(minLength: 4)
-      if v.newKeys, store.vaults.count > 1 {
+      if takesNew {
         Text("new keys").font(.system(size: 11)).foregroundStyle(on ? Color.white : .secondary)
       }
       Dot(state.dot)
-    }.accessibilityLabel(v.title).accessibilityValue(state.text)
+    }.accessibilityLabel(v.title).accessibilityValue(
+      takesNew ? "\(state.text), new keys go here" : state.text)
   }
   /// An agent aquaman supports, also one that is not on this Mac: a dot says how it is, a word what is missing.
   private func agent(_ a: Agent) -> some View {
@@ -344,7 +349,10 @@ struct Connections: View {
           ForEach(agents) { a in
             let s = store.state(a)
             HStack(spacing: 0) {
-              user(a.title, s.text, s.dot) { store.page = .agent(a.name) }
+              // The button says that it is not connected.
+              user(a.title, store.canConnect(a) ? nil : s.text, s.dot) {
+                store.page = .agent(a.name)
+              }
               if store.canConnect(a) {
                 Button("Connect") {
                   store.page = .agent(a.name)
@@ -427,14 +435,14 @@ struct Connections: View {
     }.buttonStyle(.plain)
   }
   private func user(
-    _ title: String, _ state: String, _ dot: Color, open: @escaping () -> Void
+    _ title: String, _ state: String?, _ dot: Color, open: @escaping () -> Void
   ) -> some View {
     Button(action: open) {
       HStack(spacing: 9) {
         Dot(dot)
-        Text(title).font(.system(size: 12.5, weight: .medium))
+        Text(title).font(.system(size: 12.5, weight: .medium)).layoutPriority(1)
         Spacer(minLength: 4)
-        Small(state)
+        if let state { Small(state) }
       }.lineLimit(1).padding(.horizontal, 10).frame(height: Self.row).contentShape(Rectangle())
     }.buttonStyle(.plain)
   }
@@ -470,14 +478,7 @@ struct TodoRow: View {
   let store: Store
   let todo: Todo
   var body: some View {
-    HStack(spacing: 11) {
-      Dot(todo.urgent ? .red : .orange)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(todo.title).font(.system(size: 13, weight: .semibold)).fixedSize(
-          horizontal: false, vertical: true)
-        Small(todo.detail)
-      }
-      Spacer(minLength: 8)
+    Line(todo.title, todo.detail, dot: todo.urgent ? .red : .orange) {
       if let c = todo.copies {
         CopyButton(todo.button, c)
       } else {
@@ -650,7 +651,7 @@ struct Keys: View {
                   VStack(spacing: 0) {
                     ForEach(g.entries) { e in
                       if e.id != g.entries.first?.id { Divider() }
-                      KeyLine(entry: e, on: store.selected == e.id) {
+                      KeyLine(entry: e, on: store.selected == e.id, short: store.selected != nil) {
                         store.selected = store.selected == e.id ? nil : e.id
                       }
                     }
@@ -687,7 +688,10 @@ struct Keys: View {
 }
 
 struct KeyLine: View {
-  let entry: Entry, on: Bool, open: () -> Void
+  let entry: Entry, on: Bool
+  /// Beside an open key there is no room for the detail, and the open one has it.
+  let short: Bool
+  let open: () -> Void
   @State private var over = false
   var body: some View {
     Button(action: open) {
@@ -698,8 +702,9 @@ struct KeyLine: View {
         ).layoutPriority(1)
         Text(entry.state).frame(width: 140, alignment: .leading).foregroundStyle(
           on ? Color.white : .secondary)
-        Text(entry.detail).frame(width: 128, alignment: .leading).foregroundStyle(
-          on ? Color.white : .secondary)
+        if !short {
+          Text(entry.detail).frame(width: 128, alignment: .leading).foregroundStyle(.secondary)
+        }
       }.lineLimit(1).truncationMode(.middle).padding(.horizontal, 13).padding(.vertical, 8)
         .contentShape(Rectangle())
         .foregroundStyle(on ? Color.white : .primary).background(
@@ -741,29 +746,21 @@ struct VaultPage: View {
     let state = store.state(vault)
     Card {
       VStack(spacing: 0) {
-        HStack(spacing: 11) {
-          Dot(state.dot)
-          VStack(alignment: .leading, spacing: 1) {
-            Text(state.text).font(.system(size: 13, weight: .semibold))
-            Small(vault.place)
-          }
-        }.padding(13).frame(maxWidth: .infinity, alignment: .leading)
-        if vault.main, store.running, let e = store.vault?.error {
+        Line(state.text, vault.place, dot: state.dot) {}.padding(13)
+        if vault.locked == true {
+          Divider()
+          Step("Keys in it cannot be used until you unlock it.", ["aquaman unlock"])
+        } else if vault.main, store.running, let e = store.vault?.error {
           Divider()
           let n = Notice(.problem, e, fix: store.vault?.fix)
           Step(e, n.fix.map { [$0] } ?? [])
         }
         if store.vaults.count > 1 {
           Divider()
-          HStack(spacing: 11) {
-            VStack(alignment: .leading, spacing: 1) {
-              Text(
-                vault.newKeys ? "New keys go here" : "New keys go to \(store.newKeys?.title ?? "")"
-              )
-              .font(.system(size: 13, weight: .semibold))
-              Small("Keys that are stored already stay where they are.")
-            }
-            Spacer()
+          Line(
+            vault.newKeys ? "New keys go here" : "New keys go to \(store.newKeys?.title ?? "")",
+            "Keys that are stored already stay where they are."
+          ) {
             if !vault.newKeys {
               Button("Use for new keys") { Task { await store.useForNewKeys(vault) } }.disabled(
                 store.busy != nil)
@@ -938,14 +935,7 @@ struct AgentPage: View {
       PageBody {
         Card {
           VStack(spacing: 0) {
-            HStack(spacing: 11) {
-              Dot(state.dot)
-              VStack(alignment: .leading, spacing: 1) {
-                Text(state.text).font(.system(size: 13, weight: .semibold))
-                Small(how)
-              }
-              Spacer()
-            }.padding(13)
+            Line(state.text, how, dot: state.dot) {}.padding(13)
             if let p = agent.problem {
               Divider()
               Step(p.text, p.fix.map { [$0] } ?? [])
@@ -964,24 +954,20 @@ struct AgentPage: View {
             }
             if agent.hasSwitch, agent.isHere, agent.access == nil {
               Divider()
-              Small("Start aquaman to see or change whether \(agent.title) may use your keys.")
-                .padding(13)
+              Small(
+                store.running
+                  ? "Whether \(agent.title) may use your keys could not be read. A locked vault can be the reason."
+                  : "Start aquaman to see or change whether \(agent.title) may use your keys."
+              ).padding(13)
             }
             if agent.hasSwitch, let access = agent.access {
               Divider()
-              Toggle(
+              Switch(
+                "May use your keys",
+                "Off takes effect at once, also for requests under way. Turning it on again asks you.",
                 isOn: Binding(
                   get: { access == "on" }, set: { on in Task { await store.setAccess(agent, on) } })
-              ) {
-                VStack(alignment: .leading, spacing: 1) {
-                  Text("May use your keys")
-                  Small(
-                    "Off takes effect at once, also for requests under way. Turning it on again asks you."
-                  )
-                }.frame(maxWidth: .infinity, alignment: .leading)
-              }.toggleStyle(.switch).accessibilityLabel("May use your keys").disabled(
-                store.busy != nil
-              ).padding(13)
+              ).disabled(store.busy != nil).padding(13)
             }
           }
         }
@@ -1293,12 +1279,7 @@ struct FeedbackPage: View {
     _ title: String, _ detail: String, _ button: String, symbol: String? = nil,
     act: @escaping () -> Void
   ) -> some View {
-    HStack(spacing: 12) {
-      VStack(alignment: .leading, spacing: 1) {
-        Text(title).font(.system(size: 13, weight: .semibold))
-        Small(detail)
-      }
-      Spacer(minLength: 8)
+    Line(title, detail) {
       Button(action: act) {
         HStack(spacing: 5) {
           if let symbol { Image(systemName: symbol) }
@@ -1319,28 +1300,23 @@ struct SettingsPage: View {
       PageBody {
         Card {
           VStack(spacing: 0) {
-            Toggle(
+            Switch(
+              "Start at login",
+              "Apps and agents whose keys are in your vault need aquaman running.",
               isOn: Binding(
                 get: { store.vault?.daemon.startsAtLogin ?? false },
                 set: { on in Task { await store.setLogin(on) } })
-            ) {
-              VStack(alignment: .leading, spacing: 1) {
-                Text("Start at login")
-                Small("Apps and agents whose keys are in your vault need aquaman running.")
-              }.frame(maxWidth: .infinity, alignment: .leading)
-            }.toggleStyle(.switch).accessibilityLabel("Start at login").disabled(
-              store.busy != nil || store.vault == nil
-            ).padding(13)
+            ).disabled(store.busy != nil || store.vault == nil).padding(13)
             Divider()
             ChatSwitch(store: store).padding(13)
           }
         }
         Card {
           VStack(spacing: 0) {
-            line("aquaman command", store.vault?.version ?? "not found", nil)
+            line("aquaman command", store.vault?.version ?? "not found")
             if let v = store.appVersion {
               Divider()
-              line("This app", v, nil)
+              line("This app", v)
             }
           }
         }
@@ -1352,12 +1328,9 @@ struct SettingsPage: View {
       }
     }
   }
-  private func line(_ a: String, _ b: String, _ note: String?) -> some View {
+  private func line(_ a: String, _ b: String) -> some View {
     HStack {
-      VStack(alignment: .leading, spacing: 1) {
-        Text(a)
-        if let note { Small(note) }
-      }
+      Text(a)
       Spacer()
       Text(b).foregroundStyle(.secondary).textSelection(.enabled)
     }.padding(13)

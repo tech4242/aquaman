@@ -131,7 +131,7 @@ export interface AgentsFileResult {
  * ordinary file where it says it is. A link would send the write somewhere
  * else, possibly outside the project.
  */
-function assertPlainFileOrAbsent(file: string): void {
+export function assertPlainFileOrAbsent(file: string): void {
   let st: fs.Stats;
   try {
     st = fs.lstatSync(file);

@@ -38,6 +38,8 @@ export interface BitwardenStoreOptions {
    * or `bw` is logged out, and accept a session later.
    */
   serving?: boolean;
+  /** For `open()`, which asks `bw` about the vault without holding the process up. */
+  later?: boolean;
 }
 
 const DEFAULT_FOLDER = 'aquaman';
@@ -123,11 +125,11 @@ export class BitwardenStore implements CredentialStore {
     this.organizationId = options?.organizationId;
     this.collectionId = options?.collectionId;
     this.serving = options?.serving === true;
-    this.validateBwCli();
+    this.findBw();
+    if (!options?.later) this.start();
   }
 
-  private validateBwCli(): void {
-    // Check if bw CLI is installed
+  private findBw(): void {
     try {
       const result = spawnSync('which', ['bw'], { encoding: 'utf-8', env: vaultCliEnv('bw') });
       this.bwPath = result.status === 0 ? pinnedPath(result.stdout) : null;
@@ -138,9 +140,10 @@ export class BitwardenStore implements CredentialStore {
       throw new Error('Bitwarden CLI (bw) not found. Install from: https://bitwarden.com/help/cli/');
     }
 
-    const envSession = process.env['BW_SESSION'] || null;
-    // A `bw` that fails or cannot be started says so in its own words.
-    const printed = this.runStatus(envSession);
+  }
+
+  /** Reads what `bw` said about the vault; true when this session has to be tried with a sync as well. */
+  private settle(printed: string, envSession: string | null): boolean {
     let status: BwStatus;
     try {
       status = this.parseStatus(printed);
@@ -148,28 +151,47 @@ export class BitwardenStore implements CredentialStore {
       throw new Error('Failed to check Bitwarden status. Is the CLI installed correctly?');
     }
     this.userId = status.userId;
-
     if (status.status === 'unlocked') {
       this.session = envSession;
-      return;
+      return false;
     }
-    if (status.status === 'locked' && envSession) {
-      // `bw status` did not open the vault with this session; a sync is the second opinion.
-      this.session = envSession;
-      try {
-        const synced = spawnSync(this.bwPath!, ['sync'], { encoding: 'utf-8', env: this.bwEnv(envSession), maxBuffer: 10 * 1024 * 1024 });
-        if (synced.status !== 0) throw new Error('bw sync failed');
-        return;
-      } catch {
-        this.session = null;
-        if (!this.serving) throw new VaultLockedError('Bitwarden vault is locked and BW_SESSION is invalid. Run: bw unlock', SHELL_UNLOCK_FIX);
-      }
-    }
+    // `bw status` did not open the vault with this session; a sync is the second opinion.
+    if (status.status === 'locked' && envSession) return true;
     if (!this.serving) {
       if (status.status === 'unauthenticated') throw new Error('Not logged in to Bitwarden. Run: bw login');
       throw new VaultLockedError('Bitwarden vault is locked. Run: bw unlock --raw and set BW_SESSION', SHELL_UNLOCK_FIX);
     }
     this.locked = true;
+    return false;
+  }
+
+  private afterSync(worked: boolean, session: string): void {
+    if (worked) { this.session = session; return; }
+    if (!this.serving) throw new VaultLockedError('Bitwarden vault is locked and BW_SESSION is invalid. Run: bw unlock', SHELL_UNLOCK_FIX);
+    this.locked = true;
+  }
+
+  private start(): void {
+    const envSession = process.env['BW_SESSION'] || null;
+    // A `bw` that fails or cannot be started says so in its own words.
+    if (!this.settle(this.runStatus(envSession), envSession)) return;
+    let status: number | null = null;
+    try {
+      status = spawnSync(this.bwPath!, ['sync'], { encoding: 'utf-8', env: this.bwEnv(envSession), maxBuffer: 10 * 1024 * 1024 }).status;
+    } catch { /* it did not work */ }
+    this.afterSync(status === 0, envSession!);
+  }
+
+  /** A store for a process that serves already: the same questions, with nothing else held up while `bw` runs. */
+  static async open(options: BitwardenStoreOptions): Promise<BitwardenStore> {
+    const store = new BitwardenStore({ ...options, serving: true, later: true });
+    const envSession = process.env['BW_SESSION'] || null;
+    const ask = (args: string[]): ReturnType<typeof runTool> => store.tools.run(() => runTool(store.bwPath!, args, { env: store.bwEnv(envSession) }));
+    const said = await ask(['status']);
+    if (said.error) throw new Error(`Failed to run bw command: ${said.error}`);
+    if (said.status !== 0) throw new Error(`bw command failed: ${said.stderr || said.stdout || 'Unknown error'}`);
+    if (store.settle(said.stdout, envSession)) store.afterSync((await ask(['sync'])).status === 0, envSession!);
+    return store;
   }
 
   /**

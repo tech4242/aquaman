@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { randomBytes, createHmac } from 'node:crypto';
 import { assignment, envLines, readPlain } from './env-file.js';
 import { projectLabel, PROJECT_TOKEN_PREFIX } from '../core/credentials/project-tokens.js';
-import { openclawRoutable } from './openclaw-routes.js';
+import { localPort, openclawRoutable } from './openclaw-routes.js';
 import { KEY_KINDS, SWAP_TARGETS, looksMadeUp, recognise, entropy, type KeyKind, type SwapTarget } from './kinds.js';
 
 export type PlaceKind = 'env' | 'shell' | 'agent' | 'chat';
@@ -293,9 +293,10 @@ export interface Judgement { action: Action; why?: string; service?: string; add
 
 const DEPLOYMENT = /^\.env\..*(?:prod|staging|preview)/i;
 
-/** The address aquaman writes for a service, whichever port it had then. */
-export function isOwnAddress(value: string, service: string): boolean {
-  return new RegExp(`^http://127\\.0\\.0\\.1:\\d+/${service}(?:/|$)`).test(value);
+/** Whether aquaman wrote this address: it has the form of one, and aquaman's port or a local token beside it. */
+export function isOwnAddress(value: string, service: string, token = false): boolean {
+  const port = new RegExp(`^http://127\\.0\\.0\\.1:(\\d+)/${service}(?:/|$)`).exec(value)?.[1];
+  return port !== undefined && (token || port === localPort());
 }
 
 function isVendorAddress(value: string, swap: SwapTarget): boolean {
@@ -384,7 +385,7 @@ function judgeAlone(file: string, name: string, kind: KeyKind | null, home: stri
   const dir = path.dirname(file);
   for (const sibling of envFilesOf(dir)) {
     const lines = envLines(readOr(path.join(dir, sibling))).filter((l) => l.name === swap.address);
-    if (lines.length === 0 || (lines.length === 1 && isOwnAddress(lines[0]!.value, swap.service))) continue;
+    if (lines.length === 0 || (lines.length === 1 && isOwnAddress(lines[0]!.value, swap.service, envFilesOf(dir).some((f) => envLines(readOr(path.join(dir, f))).some((l) => LOCAL_TOKEN.test(l.value)))))) continue;
     const vendors = lines.length === 1 && (lines[0]!.value === '' || isVendorAddress(lines[0]!.value, swap));
     if (vendors && path.join(dir, sibling) === file) continue;
     return stays(vendors ? `${swap.address} is set in ${sibling}, which is read together with this file. Take that line out first.`
@@ -444,6 +445,20 @@ function readHostFile(scan: Scan, { file, host, form }: HostFile): void {
   if (got) scan.seen.push(...keysOfHost(got.text, form, { where: 'agent', file, project: host, days: got.days }));
 }
 
+const listing = (scan: Scan) => (dir: string): fs.Dirent[] => (fs.existsSync(dir) ? scan.list(dir) : []);
+
+/** The folders OpenClaw keeps its settings and sessions in: one per profile, and one it was told to use instead. */
+function openclawFolders(scan: Scan): Array<{ dir: string; profile?: string }> {
+  const out: Array<{ dir: string; profile?: string }> = [];
+  for (const e of scan.list(scan.home)) {
+    const named = /^\.openclaw(?:-(.+))?$/.exec(e.name);
+    if (named && e.isDirectory()) out.push({ dir: path.join(scan.home, e.name), ...(named[1] ? { profile: named[1] } : {}) });
+  }
+  const moved = process.env['OPENCLAW_STATE_DIR'];
+  if (moved && path.isAbsolute(moved) && !out.some((o) => o.dir === path.resolve(moved))) out.push({ dir: path.resolve(moved) });
+  return out;
+}
+
 /**
  * Where agent hosts keep their settings. Read only, and only by a scan a
  * person started: whatever changes a host's settings goes through that host's
@@ -453,7 +468,7 @@ function hostFiles(scan: Scan): HostFile[] {
   const at = (...p: string[]): string => path.join(scan.home, ...p);
   // An agent can be told to keep its settings elsewhere.
   const moved = (name: string, usual: string): string => process.env[name] || at(usual);
-  const there = (dir: string): fs.Dirent[] => (fs.existsSync(dir) ? scan.list(dir) : []);
+  const there = listing(scan);
   const out: HostFile[] = [
     { file: at('.hermes', '.env'), host: 'Hermes', form: 'env' },
     { file: path.join(moved('CODEX_HOME', '.codex'), 'config.toml'), host: 'Codex', form: 'text' },
@@ -467,13 +482,11 @@ function hostFiles(scan: Scan): HostFile[] {
   for (const e of there(at('.hermes', 'profiles'))) {
     if (e.isDirectory()) out.push({ file: at('.hermes', 'profiles', e.name, '.env'), host: `Hermes (${e.name})`, form: 'env' });
   }
-  for (const e of scan.list(scan.home)) {
-    const profile = /^\.openclaw(?:-(.+))?$/.exec(e.name);
-    if (!profile || !e.isDirectory()) continue;
-    const host = profile[1] ? `OpenClaw (${profile[1]})` : 'OpenClaw';
-    out.push({ file: at(e.name, 'openclaw.json'), host, form: 'json' }, { file: at(e.name, '.env'), host, form: 'env' });
-    for (const agent of there(at(e.name, 'agents'))) {
-      if (agent.isDirectory()) out.push({ file: at(e.name, 'agents', agent.name, 'agent', 'auth-profiles.json'), host, form: 'json' });
+  for (const { dir, profile } of openclawFolders(scan)) {
+    const host = profile ? `OpenClaw (${profile})` : 'OpenClaw';
+    out.push({ file: path.join(dir, 'openclaw.json'), host, form: 'json' }, { file: path.join(dir, '.env'), host, form: 'env' });
+    for (const agent of there(path.join(dir, 'agents'))) {
+      if (agent.isDirectory()) out.push({ file: path.join(dir, 'agents', agent.name, 'agent', 'auth-profiles.json'), host, form: 'json' });
     }
   }
   return out;
@@ -576,7 +589,7 @@ export function typedText(line: string): string | null {
 
 function chatFiles(scan: Scan): string[] {
   const out: string[] = [];
-  const list = (dir: string): fs.Dirent[] => (fs.existsSync(dir) ? scan.list(dir) : []);
+  const list = listing(scan);
   const claude = path.join(process.env['CLAUDE_CONFIG_DIR'] || path.join(scan.home, '.claude'), 'projects');
   for (const project of scan.list(claude)) {
     if (!project.isDirectory()) continue;
@@ -590,9 +603,8 @@ function chatFiles(scan: Scan): string[] {
     }
   };
   codex(path.join(process.env['CODEX_HOME'] || path.join(scan.home, '.codex'), 'sessions'), 3);
-  for (const e of scan.list(scan.home)) {
-    if (!e.isDirectory() || !/^\.openclaw(?:-.+)?$/.test(e.name)) continue;
-    const agents = path.join(scan.home, e.name, 'agents');
+  for (const { dir } of openclawFolders(scan)) {
+    const agents = path.join(dir, 'agents');
     for (const agent of list(agents)) {
       const sessions = path.join(agents, agent.name, 'sessions');
       // A trajectory is a second record of the same session.

@@ -34,7 +34,7 @@ import {
 } from '../projects.js';
 import { BrokerClient, BrokerError, defaultSocketPath } from '../broker-client.js';
 import { runHook } from '../hook.js';
-import { writeAgentsBlock, installSkill, removeSkill, skillPath, type RunMode } from '../agent-setup.js';
+import { assertPlainFileOrAbsent, writeAgentsBlock, installSkill, removeSkill, skillPath, type RunMode } from '../agent-setup.js';
 import type { Check } from '../adapters/host.js';
 import { agentChecks, agentState, CODING_AGENTS, HOSTS, isCodingAgent, type CodingAgent } from '../hosts.js';
 
@@ -56,6 +56,11 @@ program
 
 // ---------------- setup ----------------
 
+/** Whether a project is set up; a file that cannot be read may hold one. */
+function anyProject(): boolean {
+  try { const { file, problems } = readProjects(); return Object.keys({ ...file.projects, ...problems }).length > 0; } catch { return true; }
+}
+
 program
   .command('setup <agent>')
   .description(`Install hook configuration for a coding agent (${AGENT_LIST})`)
@@ -73,11 +78,13 @@ program
     }
     const host = HOSTS[agent];
     const did = opts.uninstall ? 'Removed' : 'Installed';
+    // Looked at before the hook is written, so that a refusal leaves everything as it was.
+    if (!opts.uninstall) assertPlainFileOrAbsent(skillPath(agent));
     for (const r of opts.uninstall ? host.uninstall() : host.install({ failClosed: opts.failClosed })) {
       console.log(r.changed ? `${did} aquaman-coder hook -> ${r.path}` : `No changes needed (${r.path})`);
     }
-    // With the hook goes the skill that tells the agent how to ask for a key. Several agents read one file, so the last one takes it away.
-    if (!opts.uninstall || !CODING_AGENTS.some((a) => a !== agent && skillPath(a) === skillPath(agent) && HOSTS[a].installed())) {
+    // With the hook goes the skill that tells the agent how to ask for a key. Several agents read one file, and a project can use it without any hook, so the last one takes it away.
+    if (!opts.uninstall || (!anyProject() && !CODING_AGENTS.some((a) => a !== agent && skillPath(a) === skillPath(agent) && HOSTS[a].installed()))) {
       const r = opts.uninstall ? removeSkill(agent) : installSkill(agent);
       if (r.changed) console.log(`${did} aquaman's skill -> ${r.path}`);
     }

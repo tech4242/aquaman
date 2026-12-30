@@ -18,10 +18,10 @@ import { createHermesIntegration } from '../hermes/integration.js';
 import { openclawPaths } from '../openclaw/config-file.js';
 import { openclawVersion, pluginInstallNeedsCapabilityConsent } from '../openclaw/integration.js';
 import { isAquamanRef } from '../openclaw/secretref.js';
-import { isVendorAddress, LOCAL_ADDRESS, openclawRoutable } from '../move/openclaw-routes.js';
+import { isOurAddress, isVendorAddress, openclawRoutable } from '../move/openclaw-routes.js';
 import { hostReady, pluginInstall, pluginPresent, wireHost } from './hosts.js';
 import { stored, type KeyCliHelpers } from './keys.js';
-import { CODING, codingProgram, isCoding, type CodingAgent } from './agent-files.js';
+import { CODING, codingProgram, isCoding, pluginOff, valueOf, wroteForCoding, type CodingAgent } from './agent-files.js';
 
 type AgentName = AgentHost | CodingAgent;
 const titleOf = (agent: AgentName): string => (isAgentHost(agent) ? AGENT_TITLE[agent] : CODING[agent].title);
@@ -70,7 +70,7 @@ async function serviceable(host: AgentHost, held: Set<string>): Promise<{ servic
     const key = have[`${s.toUpperCase()}_API_KEY`]!, address = have[`${s.toUpperCase()}_BASE_URL`]!;
     // What Hermes did not answer about counts as its own.
     put(s, (key.state === 'unset' || (key.state === 'set' && (key.value === '' || isAquamanPlaceholder(key.value))))
-      && (address.state === 'unset' || (address.state === 'set' && (address.value === '' || LOCAL_ADDRESS.test(address.value) || isVendorAddress(s, address.value)))));
+      && (address.state === 'unset' || (address.state === 'set' && (address.value === '' || isOurAddress(address.value, valueOf(key)) || isVendorAddress(s, address.value)))));
   }
   return { services, own };
 }
@@ -90,10 +90,12 @@ async function planHost(host: AgentHost, helpers: KeyCliHelpers): Promise<Work |
   }
   const there = pluginPresent(host);
   const version = host === 'openclaw' ? openclawVersion() : null;
+  const off = host === 'openclaw' && pluginOff(JSON.parse(fs.readFileSync(openclawPaths().configPath, 'utf-8')));
   return {
     agent: host, services, install: there ? null : pluginInstall(host),
     changes: [
       ...(there ? [] : [`${title} installs aquaman's plugin from ${title}'s own catalog`]),
+      ...(there && off ? ['aquaman\'s plugin, which is switched off in OpenClaw\'s settings, is switched on again'] : []),
       `${title}'s requests to ${and(services)} go through aquaman, which adds the key from your vault`,
       `${title} stores a local token that works only on this machine. It does not get the key`,
     ],
@@ -120,9 +122,10 @@ function planCoding(agent: CodingAgent): Work | Refused {
       'It gets a skill, a page of instructions that tells it how to ask you for a key',
       'In a project that names keys, its commands get those keys, one command at a time',
       agent === 'grok-build' ? 'A key that a project gave a command is blacked out in what the command prints' : 'Keys that appear in what its commands print are blacked out before it reads them',
-      ...(agent === 'claude-code' ? ['Its sandbox, if you use it, is allowed to reach aquaman'] : []),
+      ...(agent === 'claude-code' && process.platform === 'darwin' ? ['Its sandbox, if you use it, is allowed to reach aquaman'] : []),
     ],
     left: [
+      ...(agent === 'claude-code' && process.platform !== 'darwin' ? ['Its sandbox stays closed to aquaman. If you use it, allow Unix sockets in Claude Code\'s settings: sandbox.network.allowAllUnixSockets'] : []),
       'No project gets a key by this. A project names the keys it needs, and aquaman asks you before a key is handed out for the first time',
       ...(boxed(agent) ? [`Its sandbox stays closed to aquaman. A command that runs in it gets no key and says so; ${title} can then run it outside, and asks you first`] : []),
     ],
@@ -163,6 +166,12 @@ async function connectHost(work: Work, host: AgentHost, accepts: boolean, termin
   return { note: [...work.after, ...notes].join('. ') };
 }
 
+const failing = (json: boolean) => (r: Refused): never => {
+  if (json) printJson({ status: 'failed', ...r });
+  else { console.error(r.error); if (r.fix) console.error(`Fix: ${r.fix.replace(/^Run: /, '')}`); }
+  process.exit(r.code === 'not_running' ? 4 : 1);
+};
+
 export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
   agents.command('connect <name>')
     .description('Connect an agent (openclaw, hermes, claude-code, codex, grok-build, antigravity) to the keys in your vault. Safe to repeat')
@@ -172,11 +181,7 @@ export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
     .addHelpText('after', '\nExit codes: 0 done, 1 not possible, 4 the daemon is not running (with --preview; without it, it is started).')
     .action(async (name: string, opts: { preview?: boolean; acceptCapabilities?: boolean; json?: boolean }) => {
       const json = Boolean(opts.json ?? agents.opts()['json']);
-      const fail = (r: Refused): never => {
-        if (json) printJson({ status: 'failed', ...r });
-        else { console.error(r.error); if (r.fix) console.error(`Fix: ${r.fix.replace(/^Run: /, '')}`); }
-        process.exit(r.code === 'not_running' ? 4 : 1);
-      };
+      const fail = failing(json);
       if (!isAgentHost(name) && !isCoding(name)) return fail({ error: 'Give an agent: openclaw, hermes, claude-code, codex, grok-build or antigravity', code: 'agent_invalid' });
       const agent: AgentName = name;
       // A hook without a running aquaman refuses commands, so it runs before anything is changed.
@@ -199,7 +204,8 @@ export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
       if (isAgentHost(agent)) r = await connectHost(work, agent, Boolean(opts.acceptCapabilities), !json && Boolean(process.stdin.isTTY));
       else {
         const done = await run(findOnPath('aquaman-coder')!, ['setup', agent], helperEnv());
-        r = done.ok ? { note: `${work.after.join('. ')}. To undo it: aquaman agents disconnect ${agent}` } : { error: `The hook was not installed: ${done.said || 'aquaman-coder did not start'}`, code: 'hook_not_installed', fix: `Run: aquaman coder setup ${agent}` };
+        const hooked = wroteForCoding(agent).some((w) => w.lines.some((l) => l.includes('hook')));
+        r = done.ok && !hooked ? { error: `aquaman-coder ran, and ${titleOf(agent)}'s settings hold no hook of aquaman's`, code: 'hook_not_installed', fix: `Run: aquaman coder setup ${agent}` } : done.ok ? { note: `${work.after.join('. ')}. To undo it: aquaman agents disconnect ${agent}` } : { error: `The hook was not installed: ${done.said || 'aquaman-coder did not start'}`, code: 'hook_not_installed', fix: `Run: aquaman coder setup ${agent}` };
       }
       if ('error' in r) return fail(r);
       if (json) printJson({ status: 'connected', agent, note: r.note });
@@ -212,11 +218,7 @@ export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (name: string, opts: { json?: boolean }) => {
       const json = Boolean(opts.json ?? agents.opts()['json']);
-      const fail = (r: Refused): never => {
-        if (json) printJson({ status: 'failed', ...r });
-        else { console.error(r.error); if (r.fix) console.error(`Fix: ${r.fix.replace(/^Run: /, '')}`); }
-        process.exit(1);
-      };
+      const fail = failing(json);
       if (isAgentHost(name)) return fail({ error: `${titleOf(name)} gets its keys through a token of its own, and that is what ends its access`, code: 'has_switch', fix: `Run: aquaman agents off ${name}` });
       if (!isCoding(name)) return fail({ error: 'Give an agent: claude-code, codex, grok-build or antigravity', code: 'agent_invalid' });
       const coder = findOnPath('aquaman-coder');

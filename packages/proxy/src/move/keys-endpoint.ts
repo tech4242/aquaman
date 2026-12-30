@@ -92,7 +92,7 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
   const tokens = ctx.tokens;
   try {
     switch (body['action']) {
-      case 'list': return reply(200, { v: 1, origin: ctx.origin(), keys: (await tokens.list()).map(shown), agents_off: (await ctx.access?.list()) ?? [] });
+      case 'list': return reply(200, { v: 1, origin: ctx.origin(), locked: ctx.store.vaults?.sessionState() === 'locked' ? ['bitwarden'] : [], keys: (await tokens.list()).map(shown), agents_off: (await ctx.access?.list()) ?? [] });
       // Names only, for the person's own view of the vault. On some vaults the reading asks them, so nothing does this by itself.
       case 'stored': return reply(200, {
         v: 1,
@@ -123,6 +123,17 @@ function failure(err: unknown): { code: string; error: string; fix?: string } {
   if (err instanceof KeyError || err instanceof VaultsError) return { code: err.code, error: err.message, ...(err.fix ? { fix: err.fix } : {}) };
   if (isVaultState(err)) return { code: (err as { code: string }).code, error: (err as Error).message, fix: (err as { fix?: string }).fix };
   return { code: 'vault_error', error: err instanceof Error ? err.message : 'The vault could not be used', fix: 'Run: aquaman doctor' };
+}
+
+/** Does what a person agreed to, with its entry first. One that then fails has an entry that says so: the first one alone would say it was done. */
+async function recorded(ctx: KeysContext, service: string, what: string, work: () => Promise<Record<string, unknown>>): Promise<Reply> {
+  if (!(await ctx.audit(service, what))) return NOT_RECORDED;
+  try {
+    return [200, await work()];
+  } catch (err) {
+    await ctx.audit(service, what, `failed: ${failure(err).code}`);
+    throw err;
+  }
 }
 
 const NOT_RECORDED: Reply = [500, { status: 'failed', error: 'The audit log could not be written, so nothing was changed', code: 'audit_unavailable', fix: 'Run: aquaman doctor' }];
@@ -330,9 +341,10 @@ async function replace(body: Record<string, unknown>, ctx: KeysContext, tokens: 
   // A key is one word of plain characters; anything else is a slip of the clipboard.
   if (!/^[\x21-\x7e]{8,8192}$/.test(value)) return [200, { status: 'failed', error: 'What was typed is not a key: it is too short or holds white space', code: 'value_invalid' }];
   if (value.startsWith('aqm_')) return [200, { status: 'failed', error: 'That is a local token of aquaman, not a key', code: 'value_invalid' }];
-  if (!(await ctx.audit(one.service, `replace ${one.key}`))) return NOT_RECORDED;
-  await changes.run(() => ctx.store.set(one.service, one.key, value));
-  return [200, { status: 'replaced', service: one.service, projects: [...new Set(sharing.map((t) => t.project))] }];
+  return recorded(ctx, one.service, `replace ${one.key}`, async () => {
+    await changes.run(() => ctx.store.set(one.service, one.key, value));
+    return { status: 'replaced', service: one.service, projects: [...new Set(sharing.map((t) => t.project))] };
+  });
 }
 
 async function revoke(body: Record<string, unknown>, ctx: KeysContext, tokens: ProjectTokens): Promise<Reply> {
@@ -360,9 +372,10 @@ async function vault(body: Record<string, unknown>, ctx: KeysContext, action: 'v
   }
   const { added, newKeys } = await vaults.names();
   if (action === 'vault_use' && newKeys === name) return [200, { status: 'used', vault: name }];
-  // Said before anybody is asked.
+  const add = (): Promise<Reply> => recorded(ctx, 'aquaman-vault', `${about} ${name}`, async () => ({ status: 'added', vault: name, ...await vaults.add(name) }));
+  // Said before anybody is asked. One that is added is looked through again: it may have been locked, or empty, the first time.
   if (name !== vaults.main && added.includes(name) === (action === 'vault_add')) {
-    return action === 'vault_add' ? [200, { status: 'added', vault: name, found: 0, left: 0 }] : [409, { status: 'failed', error: `${VAULT_TITLE[name]} was not added`, code: 'vault_not_added', fix: `aquaman vault add ${name}` }];
+    return action === 'vault_add' ? add() : [409, { status: 'failed', error: `${VAULT_TITLE[name]} was not added`, code: 'vault_not_added', fix: `aquaman vault add ${name}` }];
   }
   if (name === vaults.main && action === 'vault_add') return [200, { status: 'added', vault: name, found: 0, left: 0 }];
   if (action === 'vault_add') await vaults.check(name);
@@ -371,9 +384,7 @@ async function vault(body: Record<string, unknown>, ctx: KeysContext, action: 'v
     await ctx.audit('aquaman-vault', `${about} ${name}`, `${answer.reply[1]['status'] ?? 'refused'}: ${about}`);
     return answer.reply;
   }
-  if (!(await ctx.audit('aquaman-vault', `${about} ${name}`))) return NOT_RECORDED;
-  if (action === 'vault_use') { await vaults.use(name); return [200, { status: 'used', vault: name }]; }
-  return [200, { status: 'added', vault: name, ...await vaults.add(name) }];
+  return action === 'vault_add' ? add() : recorded(ctx, 'aquaman-vault', `${about} ${name}`, async () => { await vaults.use(name); return { status: 'used', vault: name }; });
 }
 
 async function agent(body: Record<string, unknown>, ctx: KeysContext, on: boolean): Promise<Reply> {
@@ -396,7 +407,5 @@ async function agent(body: Record<string, unknown>, ctx: KeysContext, on: boolea
     await ctx.audit('aquaman-proxy', `agent on ${host}`, `${answer.reply[1]['status'] ?? 'refused'}: agent on`);
     return answer.reply;
   }
-  if (!(await ctx.audit('aquaman-proxy', `agent on ${host}`))) return NOT_RECORDED;
-  await ctx.access.set(host, true);
-  return [200, { status: 'on', agent: host }];
+  return recorded(ctx, 'aquaman-proxy', `agent on ${host}`, async () => { await ctx.access!.set(host, true); return { status: 'on', agent: host }; });
 }

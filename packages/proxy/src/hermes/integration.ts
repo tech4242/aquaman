@@ -109,26 +109,10 @@ function runHermes(
  * Parses lines like "Hermes Agent v0.16.0 (2026.6.5)".
  */
 export async function detectHermes(binaryPath = 'hermes'): Promise<HermesInfo> {
-  return new Promise((resolve) => {
-    const proc = spawn(binaryPath, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], env: helperEnv(process.env, 'hermes') });
-    let stdout = '';
-
-    proc.stdout?.on('data', (d) => { stdout += d.toString(); });
-    proc.on('error', () => resolve({ installed: false }));
-    proc.on('close', (code) => {
-      if (code === 0 && stdout) {
-        const match = stdout.match(/Hermes(?:\s+Agent)?\s+v?(\d+\.\d+\.\d+)/i);
-        resolve({
-          installed: true,
-          ...(match ? { version: match[1] } : {}),
-          label: match ? `Hermes ${match[1]}` : 'Hermes (it does not say which version it is)',
-          path: binaryPath,
-        });
-      } else {
-        resolve({ installed: false });
-      }
-    });
-  });
+  const { code, stdout } = await runHermes(binaryPath, ['--version'], 20_000);
+  if (code !== 0 || !stdout) return { installed: false };
+  const version = stdout.match(/Hermes(?:\s+Agent)?\s+v?(\d+\.\d+\.\d+)/i)?.[1];
+  return { installed: true, ...(version ? { version } : {}), label: version ? `Hermes ${version}` : 'Hermes (it does not say which version it is)', path: binaryPath };
 }
 
 export class HermesIntegration {

@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import { getConfigDir, isAquamanPlaceholder } from '../core/index.js';
 import { findOnPath } from '../core/credentials/vault-cli.js';
 import type { HermesStoredValue } from '../hermes/config-writer.js';
-import { LOCAL_ADDRESS } from '../move/openclaw-routes.js';
+import { isOurAddress } from '../move/openclaw-routes.js';
 import { isAquamanRef, isAquamanSecretsProvider } from '../openclaw/secretref.js';
 
 export interface Wrote { file: string; lines: string[] }
@@ -73,17 +73,22 @@ export function wroteForOpenClaw(file: string, config: any): Wrote[] {
   const lines: string[] = [];
   const REF = 'a reference to aquaman, not the key';
   if (isAquamanSecretsProvider(config?.secrets?.providers?.aquaman)) lines.push('secrets › providers › aquaman: the program that answers those references');
-  if (config?.plugins?.entries?.['aquaman-plugin']) lines.push('plugins › entries › aquaman-plugin: ' + (config.plugins.entries['aquaman-plugin'].enabled === false ? 'switched off' : 'switched on'));
+  if (config?.plugins?.entries?.['aquaman-plugin']) lines.push('plugins › entries › aquaman-plugin: ' + (pluginOff(config) ? 'switched off' : 'switched on'));
   for (const s of ['anthropic', 'openai']) {
     const p = config?.models?.providers?.[s];
-    if (LOCAL_ADDRESS.test(String(p?.baseUrl))) lines.push(`models › providers › ${s} › baseUrl: ${p.baseUrl}`);
+    if (isOurAddress(p?.baseUrl, p?.apiKey)) lines.push(`models › providers › ${s} › baseUrl: ${p.baseUrl}`);
     if (isAquamanRef(p?.apiKey)) lines.push(`models › providers › ${s} › apiKey: ${REF}`);
   }
   const t = config?.channels?.telegram;
-  if (LOCAL_ADDRESS.test(String(t?.apiRoot))) lines.push(`channels › telegram › apiRoot: ${t.apiRoot}`);
+  if (isOurAddress(t?.apiRoot, t?.botToken)) lines.push(`channels › telegram › apiRoot: ${t.apiRoot}`);
   if (isAquamanRef(t?.botToken)) lines.push(`channels › telegram › botToken: ${REF}`);
   return lines.length ? [{ file, lines }] : [];
 }
+
+/** Whether the person's settings keep aquaman's plugin switched off. */
+export const pluginOff = (config: any): boolean => config?.plugins?.entries?.['aquaman-plugin']?.enabled === false;
+
+export const valueOf = (have: HermesStoredValue | undefined): string | undefined => (have?.state === 'set' ? have.value : undefined);
 
 /** The settings `aquaman hermes setup` can store. */
 export const HERMES_SETTINGS = ['AQUAMAN_LOOPBACK_URL', 'AQUAMAN_LOOPBACK_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY'] as const;
@@ -93,7 +98,7 @@ export function wroteForHermes(file: string, stored: Record<string, HermesStored
   const lines = HERMES_SETTINGS.flatMap((name) => {
     const have = stored[name];
     if (have?.state !== 'set') return [];
-    if (name.endsWith('_URL')) return LOCAL_ADDRESS.test(have.value) || /^http:\/\/127\.0\.0\.1:\d+$/.test(have.value) ? [`${name}: ${have.value}`] : [];
+    if (name.endsWith('_URL')) return isOurAddress(have.value, valueOf(stored[name.replace('_BASE_URL', '_API_KEY')])) || (name === 'AQUAMAN_LOOPBACK_URL' && /^http:\/\/127\.0\.0\.1:\d+$/.test(have.value)) ? [`${name}: ${have.value}`] : [];
     return isAquamanPlaceholder(have.value) ? [`${name}: a local token, not the key`] : [];
   });
   return lines.length ? [{ file, lines }] : [];

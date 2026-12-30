@@ -199,7 +199,8 @@ describe('when something fails half way', () => {
     expect(await store.add('bitwarden')).toEqual({ found: 1, left: 0 });
     await store.use('bitwarden');
     bitwarden.vaultState = () => 'locked';
-    expect(await store.lockedForNew()).toBe(true);
+    bitwarden.exists = async () => { throw new VaultLockedError(); };
+    await expect(store.checkRoom('github', 'token')).rejects.toMatchObject({ code: 'vault_locked' });
     bitwarden.broken = new VaultLockedError();
     await expect(store.get('stripe', 'api_key')).rejects.toMatchObject({ code: 'vault_locked' });
     expect((await store.list()).some((c) => c.vault === 'bitwarden')).toBe(true);

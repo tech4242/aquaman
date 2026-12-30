@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { getConfigDir, loadConfig } from '../core/index.js';
 import { AGENT_TITLE, isAgentHost, type AgentHost } from '../core/credentials/agent-access.js';
-import { findOnPath, helperEnv, VAULT_READ_CAN_PROMPT } from '../core/credentials/vault-cli.js';
+import { findOnPath, helperEnv } from '../core/credentials/vault-cli.js';
 import { displayText } from '../credential-prompt.js';
 import { KEYS_PATH } from '../caller.js';
 import { defaultProjectsPath } from '../broker-scope.js';
@@ -21,11 +21,12 @@ import { createHermesIntegration } from '../hermes/integration.js';
 import { openclawPaths } from '../openclaw/config-file.js';
 import { openclawTooOld, OPENCLAW_MIN } from '../openclaw/integration.js';
 import { backupsWithKeys } from '../move/hosts.js';
-import { LOCAL_ADDRESS } from '../move/openclaw-routes.js';
+import { isOurAddress } from '../move/openclaw-routes.js';
 import { registerConnect } from './connect.js';
 import { ownToken, pluginInstall } from './hosts.js';
-import { CODING, codingProgram, HERMES_SETTINGS, wroteForCoding, wroteForHermes, wroteForOpenClaw, type CodingAgent, type Wrote } from './agent-files.js';
-import { agentKeys, type KeyCliHelpers } from './keys.js';
+import { CODING, codingProgram, HERMES_SETTINGS, pluginOff, valueOf, wroteForCoding, wroteForHermes, wroteForOpenClaw, type CodingAgent, type Wrote } from './agent-files.js';
+import { vaultLines } from './vaults.js';
+import { agentKeys, noAnswer, type KeyCliHelpers } from './keys.js';
 
 /** What a program says to `--version`: the version it names, if any, and whether it ran at all. */
 function versionOf(program: string, env: NodeJS.ProcessEnv): Promise<{ version: string | null; starts: boolean }> {
@@ -41,10 +42,9 @@ const text = (file: string): string => { try { return fs.readFileSync(file, 'utf
 
 /** The services whose requests OpenClaw sends to the proxy, as its settings have it. */
 export function openclawRoutes(config: any): string[] {
-  const local = (url: unknown): boolean => typeof url === 'string' && LOCAL_ADDRESS.test(url);
   return [
-    ...Object.entries<any>(config?.models?.providers ?? {}).filter(([name, p]) => PLAIN.test(name) && local(p?.baseUrl)).map(([name]) => name),
-    ...(local(config?.channels?.telegram?.apiRoot) ? ['telegram'] : []),
+    ...Object.entries<any>(config?.models?.providers ?? {}).filter(([name, p]) => PLAIN.test(name) && isOurAddress(p?.baseUrl, p?.apiKey)).map(([name]) => name),
+    ...(isOurAddress(config?.channels?.telegram?.apiRoot, config?.channels?.telegram?.botToken) ? ['telegram'] : []),
   ];
 }
 
@@ -94,6 +94,8 @@ async function openclaw(): Promise<Agent> {
   if (openclawTooOld(version)) problem = { text: `OpenClaw ${version} is too old to work with aquaman. It needs ${OPENCLAW_MIN} or later` };
   else if (!problem && routes.length > 0 && !fs.existsSync(path.join(at.stateDir, 'extensions', 'aquaman-plugin'))) {
     problem = { text: 'aquaman\'s plugin is missing, so OpenClaw cannot reach your keys', fix: pluginInstall('openclaw').join(' ') };
+  } else if (!problem && routes.length > 0 && pluginOff(config)) {
+    problem = { text: 'aquaman\'s plugin is switched off in OpenClaw\'s settings, so OpenClaw cannot reach your keys', fix: 'openclaw plugins enable aquaman-plugin' };
   }
   const backups = backupsWithKeys(at.configPath);
   return { name: 'openclaw', title: 'OpenClaw', program: 'ready', version, ...(backups.length ? { backups } : {}), connected: problem && routes.length === 0 ? null : routes.length > 0, routes, wrote: wroteForOpenClaw(at.configPath, config), ...(problem ? { problem } : {}) };
@@ -109,7 +111,7 @@ async function hermes(): Promise<Agent> {
   if (!info.installed) return broken('hermes', 'Hermes', 'hermes');
   const [stored, file] = await Promise.all([integration.storedSettings([...HERMES_SETTINGS]), integration.resolveEnvPath()]);
   const answers = Object.entries(names).map(([name, service]) => ({ service, have: stored[name]! }));
-  const routes = answers.filter(({ have }) => have.state === 'set' && LOCAL_ADDRESS.test(have.value)).map((a) => a.service);
+  const routes = answers.filter(({ service, have }) => have.state === 'set' && isOurAddress(have.value, valueOf(stored[`${service.toUpperCase()}_API_KEY`]))).map((a) => a.service);
   return { name: 'hermes', title: 'Hermes', program: 'ready', version: info.version ?? null, connected: answers.some((a) => a.have.state === 'unknown') ? null : routes.length > 0, routes, wrote: wroteForHermes(file, stored) };
 }
 
@@ -138,7 +140,7 @@ async function askCoder(): Promise<CoderSays> {
 
 /** Whether each key would be handed out right now. Asked of the daemon; on a vault that can prompt nobody is asked. */
 async function withStates(list: Binding[], helpers: KeyCliHelpers): Promise<Binding[]> {
-  if (list.length === 0 || VAULT_READ_CAN_PROMPT.has(loadConfig().credentials.backend)) return list;
+  if (list.length === 0 || vaultLines().some((v) => (v.main || v.added) && v.asks)) return list;
   const out: Binding[] = [];
   for (let i = 0; i < list.length; i += 64) {
     const some = list.slice(i, i + 64);
@@ -205,7 +207,7 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
   const socket = (): string => path.join(getConfigDir(), 'proxy.sock');
   const ask = async (body: Record<string, unknown>, waits = 60): Promise<Record<string, any>> => {
     const r = await helpers.proxyPost(socket(), KEYS_PATH, body, (waits + 60) * 1000);
-    return 'error' in r ? { error: 'aquaman is not running', code: r.code, fix: 'aquaman start' } : r.json;
+    return 'error' in r ? noAnswer(r) : r.json;
   };
 
   const agents = program

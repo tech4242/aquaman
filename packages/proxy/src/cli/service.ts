@@ -34,7 +34,7 @@ export interface ServiceCliHelpers {
 }
 
 /** The vaults a daemon would open: the main one, as the file and as this shell has it, and the added ones. */
-function backendsInUse(): string[] {
+export function backendsInUse(): string[] {
   const main = loadConfig().credentials.backend;
   return [loadStoredConfig().credentials.backend, main, ...(shownVaults(getConfigDir(), main)?.added ?? [])];
 }

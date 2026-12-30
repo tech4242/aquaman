@@ -212,6 +212,8 @@ extension Tool {
       guard let v = form.v else { throw ToolError.old }
       if v > Form.known { throw ToolError.newer }
       if let value = try? JSONDecoder.answers.decode(T.self, from: r.out) { return (value, r.code) }
+      // It has the version this app knows and not the form, so one of the two is out of date.
+      throw ToolError.old
     }
     if r.err.contains("unknown command") || r.err.contains("unknown option") { throw ToolError.old }
     throw ToolError.unclear(r.err.trimmingCharacters(in: .whitespacesAndNewlines))

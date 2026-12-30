@@ -72,6 +72,17 @@ describe('aquaman vault add, use and remove', () => {
     expect(fs.existsSync(path.join(home, 'vaults.json'))).toBe(false);
   }, 60_000);
 
+  it('an added vault that is locked is named as locked in the list', async () => {
+    await json('add', 'bitwarden');
+    (other as { vaultState?: () => string }).vaultState = () => 'locked';
+    const listed = async (): Promise<any[]> => JSON.parse((await new Promise<string>((done) => {
+      const child = spawn(process.execPath, [CLI, 'keys', '--json'], { env: { PATH: '/usr/bin:/bin', HOME: home, AQUAMAN_CONFIG_DIR: home }, stdio: ['ignore', 'pipe', 'ignore'] });
+      let out = ''; child.stdout.on('data', (d) => { out += d; }); child.on('close', () => done(out));
+    }))).vaults;
+    await listed();
+    expect((await listed()).filter((v) => v.locked).map((v) => v.name)).toEqual(['bitwarden']);
+  }, 60_000);
+
   it('a vault that needs something first says what', async () => {
     expect((await json('add', 'keeper')).fix).toMatch(/Keeper's command line tool/);
   }, 60_000);

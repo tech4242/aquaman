@@ -53,6 +53,7 @@ import {
 } from './sigv4.js';
 import type { CredentialLinker } from './core/credentials/linked-store.js';
 import { linkRequestPlan, linkUnreadableReply } from './link-request.js';
+import { VaultsError } from './core/credentials/vaults.js';
 import { isVaultLocked as isLockedVault, VAULT_LOCKED_CODE, VAULT_UNLOCK_FIX } from './core/credentials/vault-lock.js';
 import { isVaultToolError } from './core/credentials/vault-cli.js';
 import { handleVaultUnlock, handleVaultLock, VAULT_UNLOCK_PATH, VAULT_LOCK_PATH } from './vault-session.js';
@@ -2812,7 +2813,7 @@ export class CredentialProxy {
     // A locked vault is answered before any dialog, from memory: the person
     // would be asked for a value or an approval that cannot be stored or
     // checked until they have unlocked it.
-    if (this.options.store.vaultState?.() === 'locked' || await this.options.store.vaults?.lockedForNew().catch(() => false)) {
+    if (this.options.store.vaultState?.() === 'locked') {
       reply(503, { error: 'The vault is locked, so nothing can be stored or approved yet', fix: VAULT_UNLOCK_FIX, code: VAULT_LOCKED_CODE });
       return;
     }
@@ -2913,6 +2914,22 @@ export class CredentialProxy {
       return;
     }
 
+    // What keeps a new value from being stored is said before a person types it.
+    if (!exists && linkFrom === undefined && this.options.store.vaults && !this.requestRefusedNow(ref)) {
+      this.requestChecking++;
+      try {
+        await this.options.store.vaults.checkRoom(service, key);
+      } catch (err) {
+        audit(`not stored: ${service}/${key}`);
+        if (vaultUnavailable(err)) reply(503, vaultUnavailableBody(err));
+        else if (err instanceof VaultsError) reply(409, { error: err.message, fix: err.fix, code: err.code });
+        else reply(500, { error: `The vault for new keys cannot be used: ${err instanceof Error ? err.message : String(err)}`, fix: 'Run: aquaman doctor' });
+        return;
+      } finally {
+        this.requestChecking--;
+      }
+    }
+
     const now = Date.now();
     // Asked again here, with no wait between this look and the dialog opening.
     const refusedNow = this.requestRefusedNow(ref);
@@ -2997,6 +3014,7 @@ export class CredentialProxy {
       audit(vaultUnavailable(err) ? `${vaultCode(err)}: ${service}/${key}` : message);
       // The vault locked while the dialog was open: nothing was stored.
       if (vaultUnavailable(err)) reply(503, vaultUnavailableBody(err));
+      else if (err instanceof VaultsError) reply(409, { error: err.message, fix: err.fix, code: err.code });
       else reply(500, { error: `Could not store ${service}/${key}: ${message}`, fix: 'Run: aquaman doctor' });
       return;
     }

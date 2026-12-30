@@ -150,7 +150,8 @@ async function storeKey({ store, tokens, credentialKey }: KeyDeps, plan: MovePla
     const key = n === 1 ? beside : `${beside}_${n}`;
     const there = await fresh(store, plan.service, key);
     if (there === plan.value) return { key, created: false };
-    if (there !== null) continue;
+    // Also a name that a token record has while the vault holds nothing under it (its vault was taken off): that token would open this key.
+    if (there !== null || used.includes(key)) continue;
     await store.set(plan.service, key, plan.value);
     if (await fresh(store, plan.service, key) !== plan.value) {
       throw new KeyError('vault_did_not_keep', 'The vault did not give back what was stored, so the file was left as it is', 'Run: aquaman doctor');
@@ -209,7 +210,7 @@ export async function restoreKey({ store, tokens }: KeyDeps, token: ProjectToken
   const { text, mode } = await tokenInFile(token);
   const address = assignment(text, token.address);
   // An address the person has changed since is theirs.
-  const ours = address.ok && isOwnAddress(address.line.value, token.service);
+  const ours = address.ok && isOwnAddress(address.line.value, token.service, true);
   let next: string;
   try {
     next = withValue(text, token.name, value);
