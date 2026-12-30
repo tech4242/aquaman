@@ -203,6 +203,7 @@ struct CopyButton: View {
   static var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
   static var quit: () -> Void = { NSApp.terminate(nil) }
   static var comeForward: () -> Void = { NSApp.activate(ignoringOtherApps: true) }
+  static var inDock: (Bool) -> Void = { NSApp.setActivationPolicy($0 ? .regular : .accessory) }
   /// Whether macOS really shows it depends on the menu bar being visible.
   static var showMenu: (NSPopover, NSView) -> Void = { menu, icon in
     menu.show(relativeTo: icon.bounds, of: icon, preferredEdge: .minY)

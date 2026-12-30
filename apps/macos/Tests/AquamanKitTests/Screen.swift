@@ -139,7 +139,7 @@ struct Stopped: Error {}
 /// Keeps what the app would have done outside its window.
 @MainActor final class Outer {
   var copied: [String] = [], revealed: [[String]] = [], opened: [String] = [], quits = 0, front = 0,
-    menus = 0, login: [Bool] = []
+    menus = 0, login: [Bool] = [], dock: [Bool] = []
   init() {
     Outside.copy = { self.copied.append($0) }
     Outside.reveal = { self.revealed.append($0) }
@@ -148,6 +148,8 @@ struct Stopped: Error {}
     Outside.showMenu = { _, _ in self.menus += 1 }
     Outside.comeForward = { self.front += 1 }
     Outside.openAtLogin = { self.login.append($0) }
+    // A test run that shows itself in the Dock leaves its icon there.
+    Outside.inDock = { self.dock.append($0) }
   }
 }
 

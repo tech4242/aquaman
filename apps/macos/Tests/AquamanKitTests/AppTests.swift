@@ -104,7 +104,9 @@ import XCTest
     XCTAssertEqual(
       outer.opened, ["https://aquaman.sh/docs", "https://github.com/tech4242/aquaman"])
     XCTAssertEqual(store.page, .feedback)
+    XCTAssertEqual(outer.dock.last, true)
     window.close()
+    XCTAssertEqual(outer.dock.last, false)
     XCTAssertFalse(app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
     XCTAssertTrue(window.isVisible)
     store.openAtLogin(true)

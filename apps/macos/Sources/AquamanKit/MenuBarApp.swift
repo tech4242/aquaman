@@ -132,7 +132,7 @@ public final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
       window = w
     }
     // With a window it is an app like others: in the Dock and among the open ones.
-    NSApp.setActivationPolicy(.regular)
+    Outside.inDock(true)
     let fresh = window?.isVisible != true
     window?.makeKeyAndOrderFront(nil)
     Outside.comeForward()
@@ -142,7 +142,7 @@ public final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
   }
   public func windowWillClose(_ note: Notification) {
-    NSApp.setActivationPolicy(.accessory)
+    Outside.inDock(false)
     watch(every: 300)
   }
 
