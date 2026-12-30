@@ -265,7 +265,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
     .command('scan')
     .description('Find API keys in plain text on this machine. Reads only, needs no daemon, sends nothing anywhere, prints no key')
     .argument('[folders...]', 'Look only in these folders or .env files (default: your home folder, shell files and agent settings)')
-    .option('--chats', 'Also look in Claude Code and Codex chats for keys you typed there')
+    .option('--chats', 'Also look in your chats with agents (Claude Code, Codex, OpenClaw, Antigravity) for keys you typed there')
     .option('--json', 'Print one JSON object and nothing else')
     .action((folders: string[], opts: { chats?: boolean; json?: boolean }) => {
       const roots: string[] = [];

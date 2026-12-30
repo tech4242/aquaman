@@ -4,7 +4,10 @@ import SwiftUI
 /// The window: a list of places on the left, the chosen one on the right.
 public struct MainWindow: View {
   @ObservedObject var store: Store
+  @State private var slow = false
   public init(store: Store) { self.store = store }
+
+  private var waiting: Bool { store.scanning || (store.agents == nil && store.notice == nil) }
 
   public var body: some View {
     HStack(spacing: 0) {
@@ -23,7 +26,18 @@ public struct MainWindow: View {
             Spacer()
           }.padding(.horizontal, 20).padding(.vertical, 8)
         }
-      }.background(Color(nsColor: .textBackgroundColor))
+        if slow && waiting {
+          Small(
+            "This takes longer than usual. macOS may be asking whether Aquaman may open a folder: look for its window, also at the edge of the screen."
+          ).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(
+            .vertical, 8)
+        }
+      }.background(Color(nsColor: .textBackgroundColor)).task(id: waiting) {
+        slow = false
+        guard waiting else { return }
+        try? await Task.sleep(for: .seconds(Patience.seconds))
+        if !Task.isCancelled { slow = true }
+      }
     }.frame(minWidth: 860, minHeight: 520)
   }
 

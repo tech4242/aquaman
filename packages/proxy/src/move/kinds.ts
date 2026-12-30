@@ -75,6 +75,7 @@ export const KEY_KINDS: readonly KeyKind[] = [
   { id: 'huggingface', label: 'Hugging Face', shape: new RegExp(`${B}hf_[A-Za-z0-9]{34}${E}`, 'g') },
   { id: 'groq', label: 'Groq', shape: new RegExp(`${B}gsk_[A-Za-z0-9]{52}${E}`, 'g') },
   { id: 'xai', label: 'xAI', shape: new RegExp(`${B}xai-[A-Za-z0-9]{70,}${E}`, 'g') },
+  { id: 'perplexity', label: 'Perplexity', shape: new RegExp(`${B}pplx-[A-Za-z0-9]{48,}${E}`, 'g') },
   { id: 'sendgrid', label: 'SendGrid', shape: new RegExp(`${B}SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}${E}`, 'g') },
 ];
 

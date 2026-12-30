@@ -222,17 +222,23 @@ struct ChatSwitch: View {
     Toggle(isOn: $store.chats) {
       VStack(alignment: .leading, spacing: 1) {
         Text("Look in AI chats too")
-        Small("Your messages to Claude Code and Codex on this Mac.")
+        Small("For keys you typed to an agent on this Mac.")
       }.frame(maxWidth: .infinity, alignment: .leading)
-    }.toggleStyle(.switch).accessibilityLabel("Look in AI chats too").onChange(of: store.chats) {
-      if store.scan != nil { Task { await store.look() } }
-    }
+    }.toggleStyle(.switch).help("Claude Code, Codex, OpenClaw and Antigravity")
+      .accessibilityLabel("Look in AI chats too").onChange(of: store.chats) {
+        if store.scan != nil { Task { await store.look() } }
+      }
   }
 }
 
 /// Whether anything moves. Off in tests and pictures, whose windows nobody watches.
 @MainActor enum Motion {
   static var on = true
+}
+
+/// How long the window waits in silence before it says what may be holding things up.
+@MainActor enum Patience {
+  static var seconds = 8.0
 }
 
 /// A part of the page that comes in when the page opens, one shortly after the other.

@@ -548,7 +548,7 @@ function keysInText(text: string, loose: boolean): Array<{ value: string; kind: 
 
 // ---- chats ----
 
-/** The text a person typed, from one line of a Claude Code or Codex session file; null for every other line. */
+/** The text a person typed, from one line of an agent's session file; null for every other line. */
 export function typedText(line: string): string | null {
   let entry: any;
   try { entry = JSON.parse(line); } catch { return null; }
@@ -564,13 +564,20 @@ export function typedText(line: string): string | null {
     if (entry.isMeta || entry.isSidechain || entry.isCompactSummary || entry.toolUseResult !== undefined || entry.message?.role !== 'user') return null;
     return parts(entry.message.content, 'text');
   }
+  // OpenClaw.
+  if (entry.type === 'message' && entry.message?.role === 'user') return parts(entry.message.content, 'text');
+  // Antigravity puts notes of its own after the request.
+  if (entry.type === 'USER_INPUT' && entry.source === 'USER_EXPLICIT' && typeof entry.content === 'string') {
+    return /^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>/.exec(entry.content)?.[1] ?? entry.content;
+  }
   if (entry.type === 'event_msg' && entry.payload?.type === 'user_message') return typeof entry.payload.message === 'string' ? entry.payload.message : null;
   return null;
 }
 
 function chatFiles(scan: Scan): string[] {
   const out: string[] = [];
-  const claude = path.join(scan.home, '.claude', 'projects');
+  const list = (dir: string): fs.Dirent[] => (fs.existsSync(dir) ? scan.list(dir) : []);
+  const claude = path.join(process.env['CLAUDE_CONFIG_DIR'] || path.join(scan.home, '.claude'), 'projects');
   for (const project of scan.list(claude)) {
     if (!project.isDirectory()) continue;
     // Only the sessions themselves: what a subagent or a workflow did is in folders below.
@@ -582,11 +589,25 @@ function chatFiles(scan: Scan): string[] {
       else if (e.isDirectory() && depth > 0) codex(path.join(dir, e.name), depth - 1);
     }
   };
-  codex(path.join(scan.home, '.codex', 'sessions'), 3);
+  codex(path.join(process.env['CODEX_HOME'] || path.join(scan.home, '.codex'), 'sessions'), 3);
+  for (const e of scan.list(scan.home)) {
+    if (!e.isDirectory() || !/^\.openclaw(?:-.+)?$/.test(e.name)) continue;
+    const agents = path.join(scan.home, e.name, 'agents');
+    for (const agent of list(agents)) {
+      const sessions = path.join(agents, agent.name, 'sessions');
+      // A trajectory is a second record of the same session.
+      for (const f of list(sessions)) if (f.isFile() && f.name.endsWith('.jsonl') && !f.name.endsWith('.trajectory.jsonl')) out.push(path.join(sessions, f.name));
+    }
+  }
+  const brain = path.join(scan.home, '.gemini', 'antigravity-cli', 'brain');
+  for (const e of list(brain)) {
+    const file = path.join(brain, e.name, '.system_generated', 'logs', 'transcript.jsonl');
+    if (e.isDirectory() && fs.existsSync(file)) out.push(file);
+  }
   return out;
 }
 
-const QUICK = /sk-|AIza|k_live_|k_test_|gh[pousr]_|github_pat_|xox[bpe]-|AKIA|:AA|npm_|hf_|gsk_|xai-|SG\./;
+const QUICK = /sk-|AIza|k_live_|k_test_|gh[pousr]_|github_pat_|xox[bpe]-|AKIA|:AA|npm_|hf_|gsk_|xai-|pplx-|SG\./;
 
 function scanChat(scan: Scan, file: string, known: ReadonlyMap<string, Sighting>): void {
   const got = scan.read(file, CHAT_MAX);
@@ -599,7 +620,7 @@ function scanChat(scan: Scan, file: string, known: ReadonlyMap<string, Sighting>
   }
   if (!QUICK.test(got.text)) return;
   for (const line of got.text.split('\n')) {
-    if (!line.includes('"user') || !QUICK.test(line)) continue;
+    if (!/"user|"USER_INPUT"/.test(line) || !QUICK.test(line)) continue;
     const typed = typedText(line);
     if (typed === null) continue;
     for (const { value, kind } of keysInText(typed, true)) scan.seen.push({ value, kind, label: kind.label, place });

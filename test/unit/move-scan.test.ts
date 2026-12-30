@@ -290,6 +290,37 @@ describe('scanForKeys', () => {
       expect(scan(true).keys).toEqual([]);
     });
 
+    // Forms as OpenClaw and `agy` 1.6.5 wrote them.
+    const claw = (role: string, text: string): unknown => ({ type: 'message', id: 'a', message: { role, content: [{ type: 'text', text }] } });
+    const agy = (source: string, type: string, content: string): unknown => ({ step_index: 0, source, type, status: 'DONE', content });
+    const request = (text: string): string => `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnotes\n</ADDITIONAL_METADATA>`;
+    const brain = '.gemini/antigravity-cli/brain/1/.system_generated/logs';
+    it.each<[string, string, unknown, number]>([
+      ['OpenClaw', '.openclaw/agents/main/sessions/s.jsonl', claw('user', 'KEY'), 1],
+      ['an OpenClaw profile', '.openclaw-work/agents/main/sessions/s.jsonl', claw('user', 'KEY'), 1],
+      ['OpenClaw, where the agent wrote it', '.openclaw/agents/main/sessions/s.jsonl', claw('assistant', 'KEY'), 0],
+      ['OpenClaw, in the second record of a session', '.openclaw/agents/main/sessions/s.trajectory.jsonl', claw('user', 'KEY'), 0],
+      ['Antigravity', `${brain}/transcript.jsonl`, agy('USER_EXPLICIT', 'USER_INPUT', request('KEY')), 1],
+      ['Antigravity, where the model wrote it', `${brain}/transcript.jsonl`, agy('MODEL', 'PLANNER_RESPONSE', 'KEY'), 0],
+      ['Antigravity, in a note of its own', `${brain}/transcript.jsonl`, agy('USER_EXPLICIT', 'USER_INPUT', request('hi').replace('notes', 'KEY')), 0],
+    ])('a key in a chat with %s', (_who, file, line, found) => {
+      put(file, JSON.stringify(line).replace('KEY', `use ${key.openai()} please`) + '\n');
+      expect(scan(true).keys).toHaveLength(found);
+      expect(scan(false).keys).toEqual([]);
+    });
+
+    it.each([['CLAUDE_CONFIG_DIR', 'projects/p/s.jsonl'], ['CODEX_HOME', 'sessions/2026/s.jsonl']])('%s: chats kept elsewhere are read there', (name, file) => {
+      put(`elsewhere/${file}`, JSON.stringify(typed(`my key is ${key.openai()}`)) + '\n');
+      const before = process.env[name];
+      process.env[name] = path.join(home, 'elsewhere');
+      try { expect(scan(true).chats).toBe(1); } finally { if (before === undefined) delete process.env[name]; else process.env[name] = before; }
+    });
+
+    it('a Perplexity key is known by its shape', () => {
+      chat(typed(`my key is ${'pp' + 'lx-' + rnd(48)}`));
+      expect(scan(true).keys).toMatchObject([{ kind: 'perplexity', replace: true }]);
+    });
+
     it('reads what Codex stores of a person\'s message', () => {
       expect(typedText(JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'hello' } }))).toBe('hello');
       expect(typedText('not json')).toBeNull();

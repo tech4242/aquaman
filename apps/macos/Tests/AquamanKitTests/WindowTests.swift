@@ -32,6 +32,21 @@ import XCTest
     script.asked.filter { $0.joined(separator: " ").hasPrefix(start) }
   }
 
+  func testALongWaitSaysWhatMayHoldItUp() async throws {
+    let usual = Patience.seconds
+    Patience.seconds = 0.05
+    defer { Patience.seconds = usual }
+    let hint = "This takes longer than usual"
+    screen.close()
+    screen = Screen(MainWindow(store: store))
+    script.held = ["agents"]
+    let reading = Task { await store.lookAround() }
+    try await screen.until("the hint") { screen.shows(hint) }
+    script.held = []
+    await reading.value
+    try await screen.until("the hint to go") { !screen.shows(hint) }
+  }
+
   // MARK: moving a key and back
 
   func testTheFirstLookThenAMoveThenBackIntoTheFile() async throws {
