@@ -42,7 +42,8 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
   private let given: String?
   private let bundled: String?
   private let lock = NSLock()
-  private var found: (tool: String, path: String)?
+  private var asks = 0
+  private var found: (tool: String, env: [String: String])?
 
   /// `path`: the only command to run, when a build from the repository names it.
   /// `bundled`: the one inside the app, for an app that brings its own; without
@@ -62,13 +63,17 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     }
   }
 
-  private func locate() throws -> (tool: String, path: String) {
+  private func locate() throws -> (tool: String, env: [String: String]) {
     lock.lock()
     defer { lock.unlock() }
     if let found, FileManager.default.isExecutableFile(atPath: found.tool) { return found }
     // An app is started with a bare PATH. Node, the vault's own tool and the
     // agents are found where the person's terminal finds them.
-    var path = Self.terminalPath()
+    var env = Self.terminal()
+    let answered = !env.isEmpty
+    var path = (env["PATH"] ?? "").split(separator: ":").map(String.init).filter {
+      $0.hasPrefix("/")
+    }
     for folder in Self.folders + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     where !path.contains(folder) { path.append(folder) }
     let tools =
@@ -77,46 +82,60 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     guard let tool = tools.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
       throw ToolError.missing
     }
-    let here = (tool: tool, path: path.joined(separator: ":"))
-    found = here
-    return here
+    env["PATH"] = path.joined(separator: ":")
+    // A shell that did not answer is asked once more, and then no command waits for it again.
+    asks += 1
+    if answered || asks > 1 { found = (tool, env) }
+    return (tool, env)
   }
 
-  static func terminalPath(
+  /// What the person's terminal says about where programs are and where agents
+  /// keep their settings, so that the app looks where their commands do.
+  static let asked = [
+    "PATH", "AQUAMAN_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "HERMES_HOME",
+    "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH",
+  ]
+
+  static func terminal(
     shell: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh",
     environment: [String: String]? = nil, limit: TimeInterval = 5
-  ) -> [String] {
-    guard ["/bin/zsh", "/bin/bash"].contains(shell) else { return [] }
+  ) -> [String: String] {
+    guard ["/bin/zsh", "/bin/bash"].contains(shell) else { return [:] }
     let p = Process()
     let out = Pipe()
     p.executableURL = URL(fileURLWithPath: shell)
-    p.arguments = ["-lic", "printf '\\n__PATH__%s\\n' \"$PATH\""]
+    let form = Self.asked.map { "__AQ__\($0)=%s\\n" }.joined()
+    let values = Self.asked.map { "\"$\($0)\"" }.joined(separator: " ")
+    p.arguments = ["-lic", "printf '\\n\(form)__AQ__END\\n' \(values)"]
     if let environment { p.environment = environment }
     p.standardInput = FileHandle.nullDevice
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
-    guard (try? p.run()) != nil else { return [] }
-    // Read up to the line that was asked for and no further: a start-up file
+    guard (try? p.run()) != nil else { return [:] }
+    // Read up to the last line that was asked for and no further: a start-up file
     // that waits, or leaves something running that keeps the pipe open, must
     // not hold up the app.
     let reader = out.fileHandleForReading
     let end = Date() + limit
     var text = ""
-    var line: Substring?
-    while line == nil, Date() < end {
+    var lines: [Substring] = []
+    while !lines.contains("__AQ__END"), Date() < end {
       var ready = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
       guard poll(&ready, 1, 200) > 0 else { continue }
       let more = reader.availableData
       if more.isEmpty { break }
       text += String(decoding: more, as: UTF8.self)
-      line = text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().last {
-        $0.hasPrefix("__PATH__")
-      }
+      lines = text.split(separator: "\n", omittingEmptySubsequences: false).dropLast()
     }
     try? reader.close()
     if p.isRunning { kill(p.processIdentifier, SIGKILL) }
-    guard let line else { return [] }
-    return line.dropFirst(8).split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+    guard lines.contains("__AQ__END") else { return [:] }
+    return lines.reduce(into: [:]) { out, line in
+      let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
+      guard parts.count == 2, let name = Self.asked.first(where: { "__AQ__\($0)" == parts[0] })
+      else { return }
+      if parts[1].hasPrefix("/") || name == "PATH" { out[name] = parts[1] }
+    }
   }
 
   /// How long a command may take. One that asks the person something waits two
@@ -134,7 +153,7 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     p.executableURL = URL(fileURLWithPath: here.tool)
     p.arguments = args
     var env = ProcessInfo.processInfo.environment
-    env["PATH"] = here.path
+    env.merge(here.env) { $1 }
     p.environment = env
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
     p.standardInput = FileHandle.nullDevice

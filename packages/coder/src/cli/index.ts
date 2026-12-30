@@ -16,103 +16,29 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { Command } from 'commander';
 import { VERSION } from '../index.js';
 import {
   defaultProjectsPath,
-  loadProjects,
-  saveProjects,
+  readProjects,
+  projectAt,
+  changeProjects,
   ROUTE_BASE_PATH,
   defaultRouteBasePath,
   isLoaderEnvName,
   type ProjectRoute,
-  findProjectForCwd,
   parseRef,
   type ProjectConfig,
+  type ProjectsFile,
 } from '../projects.js';
 import { BrokerClient, BrokerError, defaultSocketPath } from '../broker-client.js';
-import { runHookFromStdin } from '../adapters/claude-code/hook.js';
-import {
-  installClaudeCodeHooks,
-  claudeCodeHooksInstalled,
-  uninstallClaudeCodeHooks,
-  defaultSettingsPath,
-  sandboxSocketStatus,
-  claudeHookFailsClosed,
-  versionAtLeast,
-  ON_FAILURE_MIN_VERSION,
-} from '../adapters/claude-code/setup.js';
-import {
-  installCodexHooks,
-  uninstallCodexHooks,
-  codexHookStatus,
-  codexSandboxStatus,
-  defaultCodexHooksPath,
-  codexHome,
-} from '../adapters/codex/setup.js';
-import { grokHookPaths, grokHookStatus, grokUsed, installGrokHooks, uninstallGrokHooks } from '../adapters/grok-build/setup.js';
-import { antigravityHookInstalled, antigravityHooksPath, antigravitySandboxOn, antigravitySettingsPath, installAntigravityHooks, uninstallAntigravityHooks } from '../adapters/antigravity/setup.js';
-import { CODING_AGENTS, isCodingAgent, writeAgentsBlock, installSkill, type RunMode } from '../agent-setup.js';
+import { runHook } from '../hook.js';
+import { writeAgentsBlock, installSkill, removeSkill, skillPath, type RunMode } from '../agent-setup.js';
+import type { Check } from '../adapters/host.js';
+import { agentChecks, agentState, CODING_AGENTS, HOSTS, isCodingAgent, type CodingAgent } from '../hosts.js';
 
 const AGENT_LIST = CODING_AGENTS.join(', ');
-
-/** What differs between the coding agents where the commands below treat them alike. */
-const HOOKS = {
-  'claude-code': { title: 'Claude Code', install: () => [installClaudeCodeHooks()], installed: () => claudeCodeHooksInstalled(defaultSettingsPath()), paths: () => [defaultSettingsPath()] },
-  codex: { title: 'Codex', install: () => [installCodexHooks()], installed: () => codexHookStatus().installed, paths: () => [defaultCodexHooksPath()] },
-  'grok-build': {
-    title: 'Grok Build', install: () => installGrokHooks(), uninstall: () => uninstallGrokHooks(),
-    installed: () => grokHookStatus().complete,
-    paths: () => { const p = grokHookPaths(), used = grokUsed(p); return [...(used.terminal ? [p.terminal] : []), ...(used.app ? [p.app] : [])]; },
-  },
-  antigravity: { title: 'Antigravity', install: () => [installAntigravityHooks()], uninstall: () => [uninstallAntigravityHooks()], installed: () => antigravityHookInstalled(), paths: () => [antigravityHooksPath()] },
-} as const;
-
-/** Said by setup and doctor for the two whose sandbox has no setting that opens one socket. */
-const SANDBOX_ASKS = (title: string): string =>
-  `A command that ${title} runs in its sandbox cannot reach aquaman and stops with a message that says so. The agent can then run it outside the sandbox, which you are asked about.`;
-
-/** Claude Code's managed (enterprise) settings file for this platform. */
-function managedSettingsPath(): string {
-  return process.platform === 'darwin'
-    ? '/Library/Application Support/ClaudeCode/managed-settings.json'
-    : '/etc/claude-code/managed-settings.json';
-}
-
-/** One-line statement of the Linux/WSL2 sandbox limitation (README carries the same line). */
-const LINUX_SANDBOX_LIMITATION =
-  'On Linux/WSL2 Claude Code ignores sandbox.network.allowUnixSockets, so sandboxed commands can reach the broker only with sandbox.network.allowAllUnixSockets: true, which opens every Unix socket to them.';
-
-/**
- * Codex runs the rewritten command inside its own sandbox, which denies AF_UNIX
- * connects by default (verified with `codex sandbox`, 0.156.1 and 0.169.0:
- * EPERM). A permissions profile with `network.enabled = true` works;
- * `unix_sockets` alone stays EPERM. 0.156.1 also needed the socket listed, and
- * 0.169.0 ignores the list once network is enabled, so the snippet carries
- * both. Setup does not edit config.toml, so it prints this instead, and
- * doctor checks the file (`codexSandboxStatus`).
- */
-/** `claude --version`, or null when Claude Code is not on PATH. */
-function claudeCodeVersion(): string | null {
-  try {
-    const out = execFileSync('claude', ['--version'], { encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
-    return /\d+\.\d+\.\d+/.exec(out)?.[0] ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function codexSandboxNote(): string {
-  return `Codex's sandbox blocks the proxy socket by default. To allow it, add to ${path.join(codexHome(), 'config.toml')}:\n` +
-    `  default_permissions = "aquaman"\n` +
-    `  [permissions.aquaman]\n` +
-    `  extends = ":workspace"\n` +
-    `  [permissions.aquaman.network]\n` +
-    `  enabled = true\n` +
-    `  unix_sockets = { "${defaultSocketPath()}" = "allow" }\n` +
-    `Note: enabled = true also gives sandboxed commands outbound network access, and on Codex 0.169 and 0.172 every Unix socket, not only this one.`;
-}
 
 // ANSI color helpers: the aqua of the website and the banner. Mirrors packages/proxy/src/cli/index.ts
 // so `aquaman coder doctor` matches `aquaman openclaw doctor`.
@@ -134,67 +60,31 @@ program
   .command('setup <agent>')
   .description(`Install hook configuration for a coding agent (${AGENT_LIST})`)
   .option('--uninstall', 'Remove aquaman hooks from the agent config', false)
-  .option('--fail-closed', `claude-code: block the tool call when the hook cannot run (Claude Code >= ${ON_FAILURE_MIN_VERSION})`)
+  .option('--fail-closed', `claude-code: block the tool call when the hook cannot run`)
   .option('--no-fail-closed', 'claude-code: let the tool call run when the hook cannot run (the default)')
   .action((agent: string, opts: { uninstall?: boolean; failClosed?: boolean }) => {
-    if (agent === 'codex') {
-      const result = opts.uninstall ? uninstallCodexHooks() : installCodexHooks();
-      console.log(result.changed
-        ? `${opts.uninstall ? 'Removed' : 'Installed'} aquaman-coder hook -> ${result.path}`
-        : `No changes needed (${result.path})`);
-      if (!opts.uninstall) {
-        console.log('\nCodex runs a new hook only after you approve it: start `codex` and choose to trust the aquaman hooks in the startup hook review.');
-        console.log(`\n${codexSandboxNote()}`);
-      }
-      return;
-    }
-    if (agent === 'grok-build' || agent === 'antigravity') {
-      const host = HOOKS[agent];
-      for (const r of opts.uninstall ? host.uninstall() : host.install()) {
-        console.log(r.changed ? `${opts.uninstall ? 'Removed' : 'Installed'} aquaman-coder hook -> ${r.path}` : `No changes needed (${r.path})`);
-      }
-      if (!opts.uninstall) console.log(`\nStart ${host.title} again if it is running.\n${SANDBOX_ASKS(host.title)}`);
-      return;
-    }
-    if (agent !== 'claude-code') {
+    if (!isCodingAgent(agent)) {
       console.error(`Unsupported agent "${agent}". Supported: ${AGENT_LIST}`);
       process.exit(1);
     }
-
-    if (opts.failClosed && !opts.uninstall) {
-      const version = claudeCodeVersion();
-      if (version && !versionAtLeast(version, ON_FAILURE_MIN_VERSION)) {
-        console.error(`--fail-closed needs Claude Code ${ON_FAILURE_MIN_VERSION} or later (found ${version}). Update Claude Code and re-run.`);
-        process.exit(1);
-      }
-      if (!version) {
-        console.log(`Could not find \`claude\` to check its version; --fail-closed needs Claude Code ${ON_FAILURE_MIN_VERSION} or later.`);
-      }
+    if (opts.failClosed !== undefined && agent !== 'claude-code') {
+      console.error(`${HOSTS[agent].title} has no setting for a hook that cannot run`);
+      process.exit(1);
     }
-
-    const result = opts.uninstall
-      ? uninstallClaudeCodeHooks()
-      : installClaudeCodeHooks({ failClosed: opts.failClosed });
-
-    if (result.changed) {
-      console.log(`${opts.uninstall ? 'Removed' : 'Installed'} aquaman-coder hook -> ${result.path}`);
-    } else {
-      console.log(`No changes needed (${result.path})`);
+    const host = HOSTS[agent];
+    const did = opts.uninstall ? 'Removed' : 'Installed';
+    for (const r of opts.uninstall ? host.uninstall() : host.install({ failClosed: opts.failClosed })) {
+      console.log(r.changed ? `${did} aquaman-coder hook -> ${r.path}` : `No changes needed (${r.path})`);
     }
-    switch (result.sandboxSocket) {
-      case 'added':
-        console.log(`Allowed the proxy socket for Claude Code's sandbox (sandbox.network.allowUnixSockets: ${defaultSocketPath()})`);
-        break;
-      case 'present':
-        console.log('Claude Code sandbox: proxy socket already allowed');
-        break;
-      case 'removed':
-        console.log('Removed the proxy socket from sandbox.network.allowUnixSockets');
-        break;
-      case 'unsupported-platform':
-        if (!opts.uninstall) console.log(`Note: ${LINUX_SANDBOX_LIMITATION}`);
-        break;
+    // With the hook goes the skill that tells the agent how to ask for a key. Several agents read one file, so the last one takes it away.
+    if (!opts.uninstall || !CODING_AGENTS.some((a) => a !== agent && skillPath(a) === skillPath(agent) && HOSTS[a].installed())) {
+      const r = opts.uninstall ? removeSkill(agent) : installSkill(agent);
+      if (r.changed) console.log(`${did} aquaman's skill -> ${r.path}`);
     }
+    if (opts.uninstall) return;
+    for (const step of host.steps({ hook: true, fresh: true })) console.log(`A person needs to: ${step}`);
+    const note = host.note?.();
+    if (note) console.log(`\n${note}`);
   });
 
 // ---------------- project ----------------
@@ -205,9 +95,11 @@ project
   .command('list')
   .description('List configured projects')
   .action(() => {
-    const file = loadProjects();
+    const { file, problems } = readProjects();
     const names = Object.keys(file.projects);
-    if (names.length === 0) {
+    for (const problem of Object.values(problems)) console.error(`✗ ${problem}`);
+    if (Object.keys(problems).length > 0) process.exitCode = 1;
+    else if (names.length === 0) {
       console.log('No projects configured.');
       console.log('Add one with: aquaman-coder project add <name> --path . --env KEY=aquaman://service/key');
       return;
@@ -227,7 +119,6 @@ project
   .option('--env <name=ref>', 'Env binding (repeat for multiple)', collect, [])
   .option('--replace', 'Replace an existing project instead of merging into it', false)
   .action((name: string, opts: { path: string[]; env: string[]; replace?: boolean }) => {
-    const file = loadProjects();
     const env: Record<string, string> = {};
     for (const e of opts.env) {
       const idx = e.indexOf('=');
@@ -246,20 +137,18 @@ project
     // An existing project is merged into, never replaced, so its other
     // bindings survive (issue #67): new paths are appended, and an env name
     // that already exists takes the new ref. --replace opts out.
-    const existing = opts.replace ? undefined : file.projects[name];
-    if (existing) {
-      const paths = [...existing.paths];
-      for (const p of opts.path) if (!paths.includes(p)) paths.push(p);
-      file.projects[name] = { ...existing, paths, env: { ...existing.env, ...env } };
-      saveProjects(file);
-      console.log(`Updated project "${name}" -> ${defaultProjectsPath()}`);
-      return;
-    }
-    const paths = opts.path.length > 0 ? opts.path : [process.cwd()];
-    const cfg: ProjectConfig = { paths, env };
-    file.projects[name] = cfg;
-    saveProjects(file);
-    console.log(`${opts.replace ? 'Replaced' : 'Added'} project "${name}" -> ${defaultProjectsPath()}`);
+    const done = changeProjects((file) => {
+      const existing = opts.replace ? undefined : file.projects[name];
+      if (existing) {
+        const paths = [...existing.paths ?? []];
+        for (const p of opts.path) if (!paths.includes(p)) paths.push(p);
+        file.projects[name] = { ...existing, paths, env: { ...existing.env, ...env } };
+        return 'Updated';
+      }
+      file.projects[name] = { paths: opts.path.length > 0 ? opts.path : [process.cwd()], env };
+      return opts.replace ? 'Replaced' : 'Added';
+    });
+    console.log(`${done} project "${name}" -> ${defaultProjectsPath()}`);
   });
 
 project
@@ -267,27 +156,17 @@ project
   .description('Remove a project, or only some of its env bindings with --env')
   .option('--env <name>', 'Remove only this env binding (repeat for multiple)', collect, [])
   .action((name: string, opts: { env: string[] }) => {
-    const file = loadProjects();
-    if (!file.projects[name]) {
-      console.error(`Project "${name}" not found`);
-      process.exit(1);
-    }
-    if (opts.env.length > 0) {
-      const env = { ...file.projects[name].env };
-      const missing = opts.env.filter((e) => !(e in env));
-      if (missing.length > 0) {
-        console.error(`Project "${name}" has no env binding: ${missing.join(', ')}`);
-        process.exit(1);
-      }
-      for (const e of opts.env) delete env[e];
-      file.projects[name] = { ...file.projects[name], env };
-      saveProjects(file);
-      console.log(`Removed ${opts.env.join(', ')} from project "${name}"`);
-      return;
-    }
-    delete file.projects[name];
-    saveProjects(file);
-    console.log(`Removed project "${name}"`);
+    changeProjects((file) => {
+      const project = file.projects[name];
+      if (!project) throw new Error(`Project "${name}" not found`);
+      if (opts.env.length === 0) { delete file.projects[name]; return; }
+      const missing = opts.env.filter((e) => !Object.hasOwn(project.env, e) && !Object.hasOwn(project.routes ?? {}, e));
+      if (missing.length > 0) throw new Error(`Project "${name}" has no env binding: ${missing.join(', ')}`);
+      // A route is how its variable is delivered, so it goes with it.
+      for (const e of opts.env) { delete project.env[e]; delete project.routes?.[e]; }
+      if (project.routes && Object.keys(project.routes).length === 0) delete project.routes;
+    });
+    console.log(opts.env.length > 0 ? `Removed ${opts.env.join(', ')} from project "${name}"` : `Removed project "${name}"`);
   });
 
 // ---------------- exec ----------------
@@ -306,19 +185,19 @@ program
       process.exit(1);
     }
     const cwd = process.cwd();
-    const projects = loadProjects();
-    const match = findProjectForCwd(cwd, projects);
+    const match = projectAt(cwd);
     if (!match) {
       console.error(`No aquaman project covers ${cwd}.`);
-      console.error('Add one with: aquaman-coder project add <name>');
+      console.error('Add one, in the project directory, with: aquaman init --agent <agent> --no-hooks');
       process.exit(1);
     }
 
     const broker = new BrokerClient();
     const env: Record<string, string> = { ...process.env as Record<string, string> };
     const injectedValues: string[] = [];
+    let boxed = false;
     for (const [envName, ref] of Object.entries(match.config.env)) {
-      // loadProjects() refuses a file with a reference that does not parse.
+      // projectAt() refuses a project with a reference that does not parse.
       const parsed = parseRef(ref)!;
       const route = match.config.routes?.[envName];
       try {
@@ -354,6 +233,12 @@ program
           console.error(`aquaman: ${envName} is not set for this command: ${err.message}${route && err.fix ? `. ${err.fix}` : ''}`);
           continue;
         }
+        if (err instanceof BrokerError && err.code === 'socket_blocked') {
+          // The hook wraps every command of a project, and most need no key: `ls` in a sandbox still runs.
+          console.error(`aquaman: the sandbox keeps this command from aquaman, so ${Object.keys(match.config.env).join(', ')} ${Object.keys(match.config.env).length > 1 ? 'are' : 'is'} not set. If it needs that, run it outside the sandbox. More: aquaman coder doctor`);
+          boxed = true;
+          break;
+        }
         if (err instanceof BrokerError && err.code === 'vault_locked') {
           // Not one missing credential: nothing in the vault can be read
           // until a person unlocks it, so the command is not run half-equipped.
@@ -366,9 +251,8 @@ program
     }
 
     // Reached with nothing to inject only when the hook could not ask the
-    // proxy first. The hook's `allow` was for a command run with credentials,
-    // so this one is not run under it.
-    if (injectedValues.length === 0 && Object.keys(match.config.env).length > 0) {
+    // proxy first.
+    if (!boxed && injectedValues.length === 0 && Object.keys(match.config.env).length > 0) {
       console.error('aquaman: none of this project\'s credentials are available, so the command was not run. Add one (aquaman request <ref> --env <NAME>) or run the command without aquaman-coder exec.');
       process.exit(1);
     }
@@ -480,10 +364,9 @@ program
  * The project covering `cwd`, creating one named after the directory if none
  * does. Returns its name and whether it was created.
  */
-function ensureProjectForCwd(cwd: string): { name: string; created: boolean; file: ReturnType<typeof loadProjects> } {
-  const file = fs.existsSync(defaultProjectsPath()) ? loadProjects() : { version: 1, projects: {} };
-  const match = findProjectForCwd(cwd, file);
-  if (match) return { name: match.name, created: false, file };
+function ensureProjectForCwd(cwd: string): { name: string; root: string; created: boolean } {
+  const match = projectAt(cwd);
+  if (match) return { name: match.name, root: projectRoot(cwd, match.config), created: false };
   // A project's bindings reach every command under its paths. The home
   // directory, or anything above it, is never what someone meant by "this project".
   const home = fs.realpathSync(os.homedir());
@@ -491,11 +374,18 @@ function ensureProjectForCwd(cwd: string): { name: string; created: boolean; fil
     throw new Error(`${cwd} is your home directory or contains it. Run this from the project's own directory`);
   }
   const base = path.basename(cwd).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
-  let name = base;
-  for (let n = 2; file.projects[name]; n++) name = `${base}-${n}`;
-  file.projects[name] = { paths: [cwd], env: {} };
-  saveProjects(file);
-  return { name, created: true, file };
+  return changeProjects((file) => {
+    let name = base;
+    for (let n = 2; file.projects[name]; n++) name = `${base}-${n}`;
+    file.projects[name] = { paths: [cwd], env: {} };
+    return { name, root: cwd, created: true };
+  });
+}
+
+/** The project's own folder that holds `cwd`, where its instructions file belongs. */
+function projectRoot(cwd: string, config: ProjectConfig): string {
+  const real = (p: string): string => { try { return fs.realpathSync(p.replace(/^~(?=\/|$)/, os.homedir())); } catch { return p; } };
+  return config.paths.map(real).filter((p) => cwd === p || cwd.startsWith(p + path.sep)).sort((a, b) => b.length - a.length)[0] ?? cwd;
 }
 
 program
@@ -531,30 +421,22 @@ program
     const cwd = fs.realpathSync(process.cwd());
     try {
       const project = ensureProjectForCwd(cwd);
-      result.project = { name: project.name, path: cwd, created: project.created };
+      result.project = { name: project.name, path: project.root, created: project.created };
 
       if (!opts.hooks) {
         // Nothing is written to the host's settings. Hooks someone installed
         // earlier are user-level and still wrap commands here, so say so.
-        result.hooks = { path: HOOKS[agent].paths()[0], installed: HOOKS[agent].installed(), changed: false };
+        result.hooks = { path: HOSTS[agent].paths()[0], installed: HOSTS[agent].installed(), changed: false };
       } else {
-        const changed = HOOKS[agent].install().some((r) => r.changed);
-        result.hooks = { path: HOOKS[agent].paths()[0], installed: true, changed };
-        if (agent !== 'codex') {
-          if (changed) result.human_steps.push(`restart ${HOOKS[agent].title} (or start a new session) so it loads the hooks`);
-        } else if (!codexHookStatus().trusted) {
-          result.human_steps.push('start `codex` and trust the aquaman hooks in the startup hook review');
-        }
+        const changed = HOSTS[agent].install().some((r) => r.changed);
+        result.hooks = { path: HOSTS[agent].paths()[0], installed: true, changed };
       }
       const mode: RunMode = result.hooks.installed ? 'hook' : 'exec';
       result.mode = mode;
       if (mode === 'exec') result.run = 'aquaman-coder exec -- <command>';
-      if (agent === 'codex') {
-        const sandbox = codexSandboxStatus(defaultSocketPath());
-        if (!sandbox.ok) result.human_steps.push(`let Codex's sandbox reach the proxy socket: ${sandbox.detail}. The config.toml profile is in docs/codex.md (https://aquaman.sh/docs/codex/)`);
-      }
+      result.human_steps.push(...HOSTS[agent].steps({ hook: opts.hooks, fresh: result.hooks.changed }));
       if (opts.skill) result.skill = installSkill(agent);
-      if (opts.instructions) result.agents_file = writeAgentsBlock(agent, cwd, mode);
+      if (opts.instructions) result.agents_file = writeAgentsBlock(agent, project.root, mode);
       result.ok = true;
     } catch (err) {
       result.error = (err as Error).message;
@@ -597,8 +479,8 @@ program
     // the project is one somebody registered on purpose, never one made up
     // from wherever this happened to be run.
     const cwd = fs.realpathSync(process.cwd());
-    const file = fs.existsSync(defaultProjectsPath()) ? loadProjects() : { version: 1, projects: {} };
-    const match = findProjectForCwd(cwd, file);
+    let match: ReturnType<typeof projectAt> = null;
+    try { match = projectAt(cwd); } catch (err) { fail((err as Error).message, 'aquaman coder doctor'); }
     if (!match) {
       fail(
         `No aquaman project covers ${cwd}`,
@@ -611,18 +493,22 @@ program
       else console.log(`${name} -> ${ref} can be bound in project "${project.name}"`);
       return;
     }
-    const current = file.projects[project.name];
-    if (route && Object.hasOwn(current.env, route.url_env)) {
-      fail(`${route.url_env} is already bound to a credential in project "${project.name}"; pick another variable for the URL`);
-    }
-    // Binding a name again replaces how it is delivered: with a route, or without one.
-    const routes = { ...(current.routes ?? {}) };
-    if (route) routes[name] = route;
-    else delete routes[name];
-    file.projects[project.name] = { ...current, env: { ...current.env, [name]: ref } };
-    if (Object.keys(routes).length > 0) file.projects[project.name].routes = routes;
-    else delete file.projects[project.name].routes;
-    saveProjects(file);
+    try {
+      changeProjects((file) => {
+        const current = file.projects[project.name];
+        if (!current) throw new Error(`Project "${project.name}" was removed meanwhile`);
+        if (route && Object.hasOwn(current.env, route.url_env)) {
+          throw new Error(`${route.url_env} is already bound to a credential in project "${project.name}"; pick another variable for the URL`);
+        }
+        // Binding a name again replaces how it is delivered: with a route, or without one.
+        const routes = { ...(current.routes ?? {}) };
+        if (route) routes[name] = route;
+        else delete routes[name];
+        file.projects[project.name] = { ...current, env: { ...current.env, [name]: ref } };
+        if (Object.keys(routes).length > 0) file.projects[project.name].routes = routes;
+        else delete file.projects[project.name].routes;
+      });
+    } catch (err) { fail((err as Error).message); }
     if (opts.json) console.log(JSON.stringify({ ok: true, project: project.name, env: name, ref, ...(route ? { via_proxy: route } : {}) }, null, 2));
     else console.log(route
       ? `${name} -> ${ref} through the proxy in project "${project.name}" (${route.url_env} gets the proxy URL)`
@@ -640,7 +526,7 @@ program
       process.stderr.write(`aquaman-coder: unknown --host ${opts.host}\n`);
       process.exit(2);
     }
-    const code = await runHookFromStdin(process.argv, { host: opts.host });
+    const code = await runHook(opts.host);
     process.exit(code);
   });
 
@@ -649,33 +535,32 @@ program
 program
   .command('doctor')
   .description('Deep diagnostic for the coder integration (projects, broker, hooks, per-project vault checks)')
+  .option('--agent <agent>', `Look at one agent only (${AGENT_LIST})`)
   .option('--json', 'Print one JSON object and nothing else')
-  .action(async (doctorOpts: { json?: boolean }) => {
-    const checks: Array<{ name: string; ok: boolean; detail?: string; fix?: string }> = [];
+  .action(async (doctorOpts: { json?: boolean; agent?: string }) => {
+    const only = doctorOpts.agent;
+    if (only !== undefined && !isCodingAgent(only)) {
+      console.error(`Unsupported agent "${only}". Supported: ${AGENT_LIST}`);
+      process.exit(1);
+    }
+    const checks: Check[] = [];
 
-    // 1. projects.yaml exists
+    // Projects. None yet is where everyone starts, not something broken.
     const projectsPath = defaultProjectsPath();
-    const projectsOk = fs.existsSync(projectsPath);
-    checks.push({
-      name: 'projects.yaml',
-      ok: projectsOk,
-      detail: projectsPath,
-      fix: projectsOk ? undefined : 'aquaman-coder project add <name> --path <dir> --env NAME=aquaman://service/key',
-    });
-
-    // 2. projects.yaml parses
-    let projects: ReturnType<typeof loadProjects> | null = null;
-    if (projectsOk) {
-      try {
-        projects = loadProjects();
-        const count = Object.keys(projects.projects).length;
-        checks.push({ name: 'projects parsed', ok: true, detail: `${count} project(s)` });
-      } catch (err) {
-        checks.push({ name: 'projects parsed', ok: false, detail: (err as Error).message });
+    let projects: ProjectsFile | null = null;
+    try {
+      const read = readProjects(projectsPath);
+      projects = read.file;
+      const count = Object.keys(projects.projects).length;
+      for (const [name, problem] of Object.entries(read.problems)) {
+        checks.push({ name: `project ${name}`, ok: false, detail: problem, fix: `Correct it in ${projectsPath}, or take it out: aquaman coder project remove ${name}` });
       }
+      if (count > 0) checks.push({ name: 'projects', ok: true, detail: `${count} in ${projectsPath}` });
+      else if (Object.keys(read.problems).length === 0) checks.push({ name: 'projects', ok: true, detail: 'none yet. To set one up, tell your agent in its folder: Set this project up with aquaman' });
+    } catch (err) {
+      checks.push({ name: 'projects', ok: false, detail: `${projectsPath} cannot be read: ${(err as Error).message.split('\n')[0]}`, fix: 'Correct the file, or move it away to start again' });
     }
 
-    // 3. Proxy running on socket
     const socketPath = defaultSocketPath();
     const broker = new BrokerClient({ socketPath, timeoutMs: 2000 });
     let brokerOk = false;
@@ -688,128 +573,36 @@ program
         name: 'proxy running',
         ok: false,
         detail: (err as Error).message,
-        fix: 'aquaman init --agent <agent> --no-hooks   (or, in a terminal of your own: aquaman daemon)',
+        fix: 'aquaman start',
       });
     }
 
-    // 4. Per-project: every declared aquaman:// ref resolves
-    if (brokerOk && projects) {
-      for (const [name, cfg] of Object.entries(projects.projects)) {
-        for (const [envName, ref] of Object.entries(cfg.env)) {
-          // loadProjects() refuses a file with a reference that does not parse.
-          const parsed = parseRef(ref)!;
-          try {
-            await broker.resolve({ service: parsed.service, key: parsed.key, ttlSeconds: 1 });
-            checks.push({ name: `project ${name}: ${envName}`, ok: true, detail: ref });
-          } catch (err) {
-            const code = err instanceof BrokerError ? err.code : undefined;
-            const fix =
-              code === 'broker_disabled'
-                ? 'The proxy on this socket was started by the OpenClaw plugin, which never hands out credentials. Run `aquaman daemon` for coding agents.'
-                : code === 'vault_locked'
-                  ? 'aquaman unlock   (a person, in a terminal: the vault is locked)'
-                : code === 'broker_ref_not_declared'
-                  ? `aquaman broker list  (the daemon does not see this ref as declared — is it reading ${defaultProjectsPath()}?)`
-                  : `aquaman credentials add ${parsed.service} ${parsed.key}`;
-            checks.push({
-              name: `project ${name}: ${envName}`,
-              ok: false,
-              detail: `${ref} — ${(err as Error).message}`,
-              fix,
-            });
-          }
-        }
+    // Per project: whether each reference would be handed out. No value is asked for.
+    const bound = Object.entries(projects?.projects ?? {}).flatMap(([name, cfg]) => Object.entries(cfg.env).map(([env, ref]) => ({ name: `project ${name}: ${env}`, ref, ...parseRef(ref)! })));
+    const vault = new BrokerClient({ socketPath, timeoutMs: 120_000 });
+    for (let i = 0; brokerOk && i < bound.length; i += 64) {
+      const some = bound.slice(i, i + 64);
+      try {
+        const answer = await vault.availability(some.map(({ service, key }) => ({ service, key })));
+        some.forEach(({ name, ref }, n) => {
+          if (answer.available[n]) checks.push({ name, ok: true, detail: ref });
+          else if (answer.unapproved?.includes(ref)) checks.push({ name, ok: false, detail: `${ref} is not approved yet`, fix: `aquaman request ${ref}` });
+          else if (answer.locked) checks.push({ name, ok: false, detail: `${ref} cannot be read while the vault is locked`, fix: 'aquaman unlock' });
+          else checks.push({ name, ok: false, detail: `${ref} is not in the vault`, fix: `aquaman request ${ref}` });
+        });
+      } catch (err) {
+        const off = err instanceof BrokerError && err.code === 'broker_disabled';
+        checks.push({
+          name: 'keys of projects', ok: false, detail: (err as Error).message,
+          fix: off ? 'aquaman start' : (err instanceof BrokerError && err.fix) || 'aquaman doctor',
+        });
+        break;
       }
     }
 
-    // 5. Agent hooks installed. At least one host must be wired; each wired
-    // host is checked on its own terms.
-    const settingsPath = defaultSettingsPath();
-    const claudeInstalled = claudeCodeHooksInstalled(settingsPath);
-    const codexHooksPath = defaultCodexHooksPath();
-    const codex = codexHookStatus(codexHooksPath);
-    const grok = grokHookStatus();
-    if (!claudeInstalled && !codex.installed && !grok.terminal && !grok.app && !antigravityHookInstalled()) {
-      checks.push({
-        name: 'agent hooks',
-        ok: false,
-        detail: 'no coding agent is wired to aquaman',
-        fix: 'aquaman coder setup claude-code   (or: codex, grok-build, antigravity)',
-      });
-    }
-    if (claudeInstalled) {
-      checks.push({
-        name: 'Claude Code hooks',
-        ok: true,
-        detail: claudeHookFailsClosed(settingsPath)
-          ? `${settingsPath} (a hook that cannot run blocks the tool call)`
-          : `${settingsPath} (a hook that cannot run lets the command through without credentials; \`aquaman coder setup claude-code --fail-closed\` blocks instead)`,
-      });
-    }
-    if (codex.installed) {
-      checks.push({
-        name: 'Codex hooks',
-        ok: codex.trusted,
-        detail: codex.trusted ? codexHooksPath : `${codexHooksPath} (installed, not yet trusted, so Codex skips them)`,
-        fix: codex.trusted ? undefined : 'Start `codex` and trust the aquaman hooks in the startup hook review',
-      });
-      const codexSandbox = codexSandboxStatus(defaultSocketPath());
-      checks.push({
-        name: 'Codex sandbox',
-        ok: codexSandbox.ok,
-        detail: codexSandbox.detail,
-        fix: codexSandbox.ok ? undefined : codexSandboxNote(),
-      });
-    }
-
-    if (grok.terminal || grok.app) {
-      checks.push({
-        name: 'Grok Build hooks',
-        ok: grok.complete,
-        detail: grok.complete ? `${HOOKS['grok-build'].paths().join(', ')}. ${SANDBOX_ASKS('the Grok Build app')}` : `missing for the ${grok.terminal ? 'app' : 'terminal program'}`,
-        fix: grok.complete ? undefined : 'aquaman coder setup grok-build',
-      });
-    }
-    if (antigravityHookInstalled()) {
-      checks.push({ name: 'Antigravity hooks', ok: true, detail: antigravityHooksPath() });
-      const on = antigravitySandboxOn();
-      checks.push({
-        name: 'Antigravity sandbox',
-        ok: !on,
-        detail: on ? `enableTerminalSandbox is on in ${antigravitySettingsPath()}, and commands in it cannot reach aquaman` : `not switched on in the terminal program's settings. Its auto mode and the app can use it all the same. ${SANDBOX_ASKS('Antigravity')}`,
-        fix: on ? `Allow the agent to run a project's commands outside the sandbox when it asks, or switch enableTerminalSandbox off` : undefined,
-      });
-    }
-
-    // 6. Claude Code sandbox can reach the proxy socket. Merge user, managed,
-    // and each project's .claude/settings{,.local}.json the way Claude Code
-    // merges list settings.
-    const settingsFiles = [defaultSettingsPath(), managedSettingsPath()];
-    for (const cfg of Object.values(projects?.projects ?? {})) {
-      for (const p of cfg.paths ?? []) {
-        const dir = p.startsWith('~/') ? path.join(process.env['HOME'] ?? '', p.slice(2)) : p;
-        settingsFiles.push(path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'));
-      }
-    }
-    const sb = sandboxSocketStatus(settingsFiles);
-    if (!sb.sandboxEnabled) {
-      checks.push({
-        name: 'Claude Code sandbox',
-        ok: true,
-        detail: sb.socketAllowed || process.platform !== 'darwin'
-          ? 'not enabled'
-          : 'not enabled (proxy socket not allowlisted yet — run `aquaman coder setup claude-code` before enabling it)',
-      });
-    } else if (sb.socketAllowed) {
-      checks.push({ name: 'Claude Code sandbox', ok: true, detail: 'enabled; proxy socket allowed' });
-    } else {
-      checks.push({
-        name: 'Claude Code sandbox',
-        ok: false,
-        detail: 'enabled, but sandboxed commands cannot connect to the proxy socket (EPERM)',
-        fix: process.platform === 'darwin' ? 'aquaman coder setup claude-code' : LINUX_SANDBOX_LIMITATION,
-      });
-    }
+    // Each connected agent, on its own terms.
+    const folders = Object.values(projects?.projects ?? {}).flatMap((cfg) => cfg.paths ?? []).map((p) => p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
+    checks.push(...agentChecks(only ? [only] : CODING_AGENTS, folders));
 
     if (doctorOpts.json) {
       const failed = checks.filter((c) => !c.ok).length;
@@ -848,22 +641,17 @@ program
     const projectsPath = defaultProjectsPath();
     let projects: Array<{ name: string; paths: string[]; env: Record<string, string>; routes?: Record<string, ProjectRoute> }> = [];
     let projectsError: string | undefined;
-    if (fs.existsSync(projectsPath)) {
-      try {
-        const file = loadProjects();
-        projects = Object.entries(file.projects).map(([name, cfg]) => ({ name, paths: cfg.paths, env: cfg.env, ...(cfg.routes ? { routes: cfg.routes } : {}) }));
-      } catch (err) {
-        projectsError = (err as Error).message;
-      }
-    }
     let current: string | null = null;
     try {
-      current = findProjectForCwd(process.cwd(), loadProjects())?.name ?? null;
-    } catch { /* no projects file, or invalid */ }
+      const { file, problems } = readProjects(projectsPath);
+      projects = Object.entries(file.projects).map(([name, cfg]) => ({ name, paths: cfg.paths, env: cfg.env, ...(cfg.routes ? { routes: cfg.routes } : {}) }));
+      projectsError = Object.values(problems)[0];
+      current = projectAt(process.cwd(), projectsPath)?.name ?? null;
+    } catch (err) {
+      projectsError ??= (err as Error).message;
+    }
 
-    const settingsPath = defaultSettingsPath();
-    const claudeInstalled = claudeCodeHooksInstalled(settingsPath);
-    const codexStatus = codexHookStatus();
+    const agents = CODING_AGENTS.map(agentState);
 
     const socketPath = defaultSocketPath();
     let broker: { reachable: boolean; version?: string; error?: string };
@@ -881,12 +669,7 @@ program
         current_project: current,
         projects,
         projects_error: projectsError,
-        hooks: {
-          claude_code: { installed: claudeInstalled, path: settingsPath },
-          codex: { installed: codexStatus.installed, trusted: codexStatus.trusted, path: defaultCodexHooksPath() },
-          grok_build: { installed: HOOKS['grok-build'].installed(), paths: HOOKS['grok-build'].paths() },
-          antigravity: { installed: antigravityHookInstalled(), path: antigravityHooksPath() },
-        },
+        agents,
         broker: { ...broker, socket: socketPath },
       }, null, 2));
       return;
@@ -905,13 +688,10 @@ program
       }
     }
     console.log('');
-    console.log(`  Claude Code hooks: ${claudeInstalled ? 'installed' : 'not configured'}`);
-    console.log(`    ${settingsPath}`);
-    console.log(`  Codex hooks: ${codexStatus.installed ? (codexStatus.trusted ? 'installed, trusted' : 'installed, not yet trusted') : 'not configured'}`);
-    if (codexStatus.installed) console.log(`    ${defaultCodexHooksPath()}`);
-    for (const host of [HOOKS['grok-build'], HOOKS.antigravity]) {
-      console.log(`  ${host.title} hooks: ${host.installed() ? 'installed' : 'not configured'}`);
-      if (host.installed()) for (const p of host.paths()) console.log(`    ${p}`);
+    for (const a of agents) {
+      console.log(`  ${a.title}: ${a.connected === null ? 'unknown' : a.connected ? 'connected' : 'not connected'}`);
+      if (a.problem) console.log(`    ${a.problem.text}`);
+      if (a.connected !== false) for (const p of a.paths) console.log(`    ${p}`);
     }
     console.log('');
     console.log(broker.reachable ? `  Broker: reachable (proxy v${broker.version ?? '?'})` : `  Broker: unreachable (${broker.error})`);

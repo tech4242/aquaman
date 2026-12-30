@@ -32,7 +32,8 @@ export interface KeyCliHelpers {
   /** The newest entries of the audit log. */
   readLog(): Promise<LogEntry[]>;
   /** Config, daemon and the address programs use; ends the process with an error when that is not possible. */
-  bringUp(json: boolean): Promise<Record<string, any>>;
+  /** `address`: also switch on the local address that apps and agent hosts send their requests to. */
+  bringUp(json: boolean, address: boolean): Promise<Record<string, any>>;
 }
 
 const home = os.homedir();
@@ -254,7 +255,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (opts: { json?: boolean }) => {
       const json = Boolean(opts.json);
-      const result = await helpers.bringUp(json);
+      const result = await helpers.bringUp(json, true);
       if (json) printJson(result);
       else if (!helpers.loginItemPresent()) console.log('  • It stops when you log out. To start it at every login: aquaman service install');
       process.exit(0);

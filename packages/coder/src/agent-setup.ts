@@ -5,7 +5,7 @@
  *
  * Locations (verified against the hosts' own docs and source):
  *   - Claude Code: `CLAUDE.md` in the project; skills in
- *     `~/.claude/skills/<name>/SKILL.md`.
+ *     `~/.claude/skills/<name>/SKILL.md` (`$CLAUDE_CONFIG_DIR/skills/`).
  *   - Codex 0.169: `AGENTS.md` in the project; skills in
  *     `~/.agents/skills/<name>/SKILL.md`, frontmatter `name` (64 characters at
  *     most) and `description` both required.
@@ -16,10 +16,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-
-export const CODING_AGENTS = ['claude-code', 'codex', 'grok-build', 'antigravity'] as const;
-export type CodingAgent = (typeof CODING_AGENTS)[number];
-export const isCodingAgent = (name: string): name is CodingAgent => (CODING_AGENTS as readonly string[]).includes(name);
+import { HOSTS, type CodingAgent } from './hosts.js';
 
 export const SKILL_NAME = 'aquaman-credentials';
 const BLOCK_START = '<!-- aquaman:start -->';
@@ -53,7 +50,7 @@ export const AGENTS_BLOCK = agentsBlock('hook');
 
 export const SKILL_MD = `---
 name: ${SKILL_NAME}
-description: Use when a task needs an API key, access token, password or other secret, when you are about to create or edit a .env file, or when a command fails because a credential is missing. Gets the credential from the user's own vault through aquaman so the value never appears in the conversation, in files or in command output.
+description: Use when a task needs an API key, access token, password or other secret, when you are about to create or edit a .env file, when a command fails because a credential is missing, or when the user asks to set a project up with aquaman. Gets the credential from the user's own vault through aquaman so the value never appears in the conversation, in files or in command output.
 ---
 
 # Credentials through aquaman
@@ -96,9 +93,11 @@ If you do not know which applies, \`aquaman-coder exec -- <command>\` works in b
 aquaman init --agent claude-code --no-hooks --json    # or: codex, grok-build, antigravity
 \`\`\`
 
-If the project is not set up yet, ask the user before you run this, and say what it does. With \`--no-hooks\` this registers the project, starts the aquaman daemon, installs this skill and adds a short block to the project's instructions file. It changes no setting of the agent host and no permission prompt, so it is the form to use unless the user has asked for more.
+If the user asked you to set the project up, run it. Otherwise ask them first, and say what it does. With \`--no-hooks\` this registers the project, starts the aquaman daemon, installs this skill and adds a short block to the project's instructions file. It changes no setting of the agent host and no permission prompt, so it is the form to use unless the user has asked for more.
 
 Without \`--no-hooks\` it also installs a user-level hook that wraps every shell command in registered projects, so commands need no prefix. The user is still asked about each of those commands as their own permission settings have it. Ask the user before choosing it.
+
+After it, see which keys the project uses. For keys that already lie in its \`.env\` files offer \`aquaman move\` (see Rules); for others the code reads, ask for each with \`aquaman request\` as above.
 
 Either form never prompts and can be run again safely. If \`aquaman\` is not installed: \`npm install -g aquaman-proxy aquaman-coder\`. The output lists \`human_steps\` when the user has to do something; pass those on.
 
@@ -143,7 +142,7 @@ function assertPlainFileOrAbsent(file: string): void {
 }
 
 export function agentsFileName(agent: CodingAgent): string {
-  return agent === 'claude-code' ? 'CLAUDE.md' : 'AGENTS.md';
+  return HOSTS[agent].instructions;
 }
 
 /**
@@ -155,7 +154,10 @@ export function writeAgentsBlock(agent: CodingAgent, projectDir: string, mode: R
   const file = path.join(projectDir, agentsFileName(agent));
   assertPlainFileOrAbsent(file);
   if (!fs.existsSync(file)) {
-    fs.writeFileSync(file, block, { flag: 'wx' });
+    // Claude Code reads AGENTS.md only while there is no CLAUDE.md, so a new one brings it along.
+    const has = (name: string): boolean => fs.existsSync(path.join(projectDir, name));
+    const alone = HOSTS[agent].instructions === 'CLAUDE.md' && has('AGENTS.md') && !has('CLAUDE.local.md') && !has(path.join('.claude', 'CLAUDE.md'));
+    fs.writeFileSync(file, (alone ? '@AGENTS.md\n\n' : '') + block, { flag: 'wx' });
     return { path: file, action: 'created' };
   }
   const current = fs.readFileSync(file, 'utf-8');
@@ -177,8 +179,7 @@ export function writeAgentsBlock(agent: CodingAgent, projectDir: string, mode: R
 }
 
 export function skillPath(agent: CodingAgent, home: string = os.homedir()): string {
-  const root = agent === 'claude-code' ? path.join(home, '.claude', 'skills') : path.join(home, '.agents', 'skills');
-  return path.join(root, SKILL_NAME, 'SKILL.md');
+  return path.join(HOSTS[agent].skills(home), SKILL_NAME, 'SKILL.md');
 }
 
 export function installSkill(agent: CodingAgent, home: string = os.homedir()): { path: string; changed: boolean } {
@@ -187,5 +188,16 @@ export function installSkill(agent: CodingAgent, home: string = os.homedir()): {
   if (fs.existsSync(file) && fs.readFileSync(file, 'utf-8') === SKILL_MD) return { path: file, changed: false };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, SKILL_MD);
+  return { path: file, changed: true };
+}
+
+/** Takes the skill out again. One that is not aquaman's, or that was changed into something else, stays. */
+export function removeSkill(agent: CodingAgent, home: string = os.homedir()): { path: string; changed: boolean } {
+  const file = skillPath(agent, home);
+  let ours = false;
+  try { ours = fs.lstatSync(file).isFile() && fs.readFileSync(file, 'utf-8').startsWith(`---\nname: ${SKILL_NAME}\n`); } catch { /* not there */ }
+  if (!ours) return { path: file, changed: false };
+  fs.rmSync(file);
+  try { fs.rmdirSync(path.dirname(file)); } catch { /* something else is in it */ }
   return { path: file, changed: true };
 }

@@ -161,10 +161,9 @@ Claude Code / Codex
 
 The hook uses Claude Code's real protocol (verified against the live docs):
 
-- **PreToolUse** on Bash: emits `{ hookSpecificOutput: { permissionDecision: "allow", updatedInput: { command: "aquaman-coder exec -- sh -c '...'" } } }`. Claude Code runs the rewritten command in its child shell; the wrapper does the broker resolve. The rewritten text ends with `exit` and then your original command on its own lines. The shell stops at `exit` and never runs that tail; it is there because Claude Code (2.1.290+) matches your `deny` and `ask` permission rules against the rewritten command and does not look inside `sh -c`, so without it a rule like `Bash(git push *)` would stop applying inside an aquaman project.
-- **If the hook itself cannot run** (binary missing, timeout), Claude Code runs the command anyway, without credentials. `aquaman coder setup claude-code --fail-closed` (Claude Code 2.1.295+) makes it block the call instead; that also means an uninstalled `aquaman` blocks every tool call until you run `setup claude-code --uninstall`.
-- **Monitor commands are not wrapped.** Commands Claude starts with the Monitor tool run without injected credentials.
-- **PostToolUse**: runs the redactor over every tool's output and rewrites it via `updatedToolOutput` (v0.14.0+) before it reaches the transcript. That covers Read/Grep surfacing on-disk secrets, MCP tools, and unwrapped Bash. `aquaman-coder exec` still owns value-based redaction of what it injected. Set `AQUAMAN_DISABLE_OUTPUT_REWRITE=1` on Claude Code < 2.1.170 to fall back to a warning via `additionalContext`.
+- **PreToolUse** on Bash and Monitor: emits `{ hookSpecificOutput: { updatedInput: { command: "aquaman-coder exec -- sh -c '...'" } } }` and no permission decision. Claude Code runs the rewritten command in its child shell; the wrapper does the broker resolve. The rewritten text ends with `exit` and then your original command on its own lines. The shell stops at `exit` and never runs that tail; it is there because Claude Code matches your `deny` and `ask` permission rules against the rewritten command and does not look inside `sh -c`, so without it a rule like `Bash(git push *)` would stop applying inside an aquaman project. A command the agent wrapped in `aquaman-coder exec` itself gets the same tail.
+- **If the hook itself cannot run** (binary missing, timeout), Claude Code runs the command anyway, without credentials. `aquaman coder setup claude-code --fail-closed` makes it block the call instead; that also means an uninstalled `aquaman` blocks every tool call until you run `setup claude-code --uninstall`.
+- **PostToolUse**: runs the redactor over what a tool returned and rewrites it via `updatedToolOutput` before it reaches the transcript. That covers Read/Grep surfacing on-disk secrets, MCP tools, and unwrapped Bash. `aquaman-coder exec` still owns value-based redaction of what it injected.
 - Credentials are never passed through hook output. The hook contract has no env-injection field for PreToolUse, and we wouldn't use one: hook stdout transits Claude Code's process, which is what the broker + `exec` wrapper exists to avoid.
 
 ### Grok Build and Antigravity
@@ -175,14 +174,14 @@ The hook uses Claude Code's real protocol (verified against the live docs):
 | Output of other tools | rewritten | a warning | rewritten |
 | A `deny` rule on the original command | holds | not tried | holds |
 
-The commands run inside the agent's sandbox when it uses one. Those of Antigravity and of the Grok Build app do not let a command reach the proxy socket, and `exec` then stops and says so. Guides: [Grok Build](https://aquaman.sh/docs/grok-build/), [Antigravity](https://aquaman.sh/docs/antigravity/).
+The commands run inside the agent's sandbox when it uses one. Those of Antigravity and of the Grok Build app do not let a command reach the proxy socket; `exec` then runs it without its keys and says so. Guides: [Grok Build](https://aquaman.sh/docs/grok-build/), [Antigravity](https://aquaman.sh/docs/antigravity/).
 
 ### Codex
 
 `aquaman coder setup codex` writes `PreToolUse` and `PostToolUse` handlers for the shell tool (`matcher: "Bash"`) into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Codex's hook contract has the same shape as Claude Code's, with three differences that matter here:
 
 - **Codex runs a new hook only after you approve it.** Start `codex` after setup and trust the aquaman hooks in the startup hook review. `aquaman coder doctor` reports hooks that are installed but not yet trusted.
-- **Codex's sandbox blocks the proxy socket by default** (`EPERM`). The rewritten command runs inside it. Allow the socket with a permissions profile in `config.toml`; `unix_sockets` alone is not enough, the profile also needs `network.enabled = true`. Setup prints this snippet with your paths filled in and does not edit `config.toml` itself, and `aquaman coder doctor` reads `config.toml` and fails until a profile like it is the default:
+- **Codex's sandbox blocks the proxy socket by default** (`EPERM`). The rewritten command runs inside it. A permissions profile in `config.toml` with `network.enabled = true` lets it through. Setup prints this snippet and does not edit `config.toml` itself, and `aquaman coder doctor` reads `config.toml` and fails until a profile like it is the default:
 
   ```toml
   default_permissions = "aquaman"
@@ -192,11 +191,9 @@ The commands run inside the agent's sandbox when it uses one. Those of Antigravi
 
   [permissions.aquaman.network]
   enabled = true
-  unix_sockets = { "/Users/you/.aquaman/proxy.sock" = "allow" }
   ```
 
-  Older Codex needed the socket listed, so the snippet keeps `unix_sockets`.
-- **Output redaction happens inside the wrapper only.** Codex gives hooks no way to rewrite shell output, so `PostToolUse` only warns when it sees secret patterns. Commands run under `aquaman-coder exec` are still scrubbed before Codex sees them.
+- **Output is replaced, not rewritten.** When a shell command prints something that looks like a secret, `PostToolUse` answers with `decision: "block"` and the output with the secret taken out, which Codex gives the model in place of the original.
 
 Codex fails open on invalid hook output (the original command runs), so the rewrite sends only `permissionDecision` and `updatedInput.command`.
 

@@ -208,6 +208,12 @@ function walk(scan: Scan, dir: string, depth: number, each: (envs: string[]) => 
   const entries = scan.list(dir);
   if (entries.some((e) => PROJECT_MARK.has(e.name))) scan.projects += 1;
   each(entries.filter((e) => e.isFile() && (e.name === DIRENV || isEnvFile(e.name))).map((e) => path.join(dir, e.name)));
+  // An agent's settings for this project; keys in its MCP servers' entries, mostly. In the home folder they are the agent's own, read below.
+  if (dir !== scan.home) for (const e of entries) {
+    for (const [file, host, form] of PROJECT_SETTINGS) {
+      if (file.split('/')[0] === e.name) readHostFile(scan, { file: path.join(dir, file), host, form });
+    }
+  }
   if (depth === 0) return;
   for (const e of entries) {
     if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIR.has(e.name) && !e.name.endsWith('.app')) walk(scan, path.join(dir, e.name), depth - 1, each);
@@ -422,6 +428,22 @@ export function codeRequest(service: string, name: string, address: string, fold
 
 interface HostFile { file: string; host: string; form: 'env' | 'json' | 'text' }
 
+/** Where agents keep settings inside a project. */
+const PROJECT_SETTINGS: ReadonlyArray<[string, string, HostFile['form']]> = [
+  ['.mcp.json', 'Claude Code', 'json'],
+  ['.claude/settings.json', 'Claude Code', 'json'],
+  ['.claude/settings.local.json', 'Claude Code', 'json'],
+  ['.codex/config.toml', 'Codex', 'text'],
+  ['.cursor/mcp.json', 'Grok Build', 'json'],
+  ['.grok/config.toml', 'Grok Build', 'text'],
+  ['.agents/mcp_config.json', 'Antigravity', 'json'],
+];
+
+function readHostFile(scan: Scan, { file, host, form }: HostFile): void {
+  const got = fs.existsSync(file) ? scan.read(file, 64 * FILE_MAX) : null;
+  if (got) scan.seen.push(...keysOfHost(got.text, form, { where: 'agent', file, project: host, days: got.days }));
+}
+
 /**
  * Where agent hosts keep their settings. Read only, and only by a scan a
  * person started: whatever changes a host's settings goes through that host's
@@ -429,15 +451,17 @@ interface HostFile { file: string; host: string; form: 'env' | 'json' | 'text' }
  */
 function hostFiles(scan: Scan): HostFile[] {
   const at = (...p: string[]): string => path.join(scan.home, ...p);
+  // An agent can be told to keep its settings elsewhere.
+  const moved = (name: string, usual: string): string => process.env[name] || at(usual);
   const there = (dir: string): fs.Dirent[] => (fs.existsSync(dir) ? scan.list(dir) : []);
   const out: HostFile[] = [
     { file: at('.hermes', '.env'), host: 'Hermes', form: 'env' },
-    { file: at('.codex', 'config.toml'), host: 'Codex', form: 'text' },
-    { file: at('.claude', 'settings.json'), host: 'Claude Code', form: 'json' },
-    { file: at('.claude.json'), host: 'Claude Code', form: 'text' },
+    { file: path.join(moved('CODEX_HOME', '.codex'), 'config.toml'), host: 'Codex', form: 'text' },
+    { file: path.join(moved('CLAUDE_CONFIG_DIR', '.claude'), 'settings.json'), host: 'Claude Code', form: 'json' },
+    { file: path.join(process.env['CLAUDE_CONFIG_DIR'] || scan.home, '.claude.json'), host: 'Claude Code', form: 'text' },
     { file: at('.cursor', 'mcp.json'), host: 'Grok Build', form: 'json' },
     { file: at('.gemini', 'config', 'mcp_config.json'), host: 'Antigravity', form: 'json' },
-    { file: at('.grok', 'config.toml'), host: 'Grok Build', form: 'text' },
+    { file: path.join(moved('GROK_HOME', '.grok'), 'config.toml'), host: 'Grok Build', form: 'text' },
     { file: at('Library', 'Application Support', 'Claude', 'claude_desktop_config.json'), host: 'Claude Desktop', form: 'json' },
   ];
   for (const e of there(at('.hermes', 'profiles'))) {
@@ -615,11 +639,7 @@ export function scanForKeys(options: ScanOptions = {}): ScanResult {
       const got = fs.existsSync(file) ? scan.read(file, FILE_MAX, true) : null;
       if (got) scan.seen.push(...keysInSettings(got.text, { where: 'shell', file, days: got.days }));
     }
-    for (const { file, host, form } of hostFiles(scan)) {
-      const got = fs.existsSync(file) ? scan.read(file, 64 * FILE_MAX) : null;
-      if (!got) continue;
-      scan.seen.push(...keysOfHost(got.text, form, { where: 'agent', file, project: host, days: got.days }));
-    }
+    for (const file of hostFiles(scan)) readHostFile(scan, file);
     if (options.chats) {
       const known = new Map(scan.seen.map((s) => [s.value, s]));
       for (const file of chatFiles(scan)) { if (scan.over()) break; scanChat(scan, file, known); }

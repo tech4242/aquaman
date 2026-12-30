@@ -15,6 +15,7 @@ import { recordInAuditLog } from '../../packages/proxy/src/audit-record.js';
 import { AgentAccess } from '../../packages/proxy/src/core/credentials/agent-access.js';
 import { ProjectTokens } from '../../packages/proxy/src/core/credentials/project-tokens.js';
 import { agentTokensIn, generateLoopbackToken } from '../../packages/proxy/src/core/utils/config.js';
+import { RefApprovals } from '../../packages/proxy/src/core/credentials/ref-approvals.js';
 import { expectAppContract } from '../helpers/app-contract.js';
 import { MockUpstream, createMockUpstream } from '../helpers/mock-upstream.js';
 import { installFakeHermes } from '../helpers/fake-hermes.js';
@@ -28,7 +29,7 @@ describe('aquaman agents', () => {
   let home: string, bin: string, config: string, keptHome: string | undefined;
   let proxy: CredentialProxy, upstream: MockUpstream;
   let logger: ReturnType<typeof createAuditLogger>;
-  let outcome: 'approved' | 'declined';
+  let outcome: 'approved' | 'declined', approvals: RefApprovals, keys: MemoryStore;
 
   const program = (name: string, says: string): void => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${says}"\n`, { mode: 0o755 });
   const configText = (): string => fs.readFileSync(config, 'utf-8');
@@ -39,6 +40,8 @@ describe('aquaman agents', () => {
     bin = path.join(home, 'bin');
     config = path.join(home, 'config.yaml');
     for (const d of ['bin', '.hermes', '.openclaw', '.claude']) fs.mkdirSync(path.join(home, d));
+    // Node by itself: the folder it is installed in can hold the machine's own agents.
+    fs.symlinkSync(process.execPath, path.join(bin, 'node'));
     keptHome = process.env['HOME'];
     process.env['HOME'] = home;
     outcome = 'approved';
@@ -50,11 +53,13 @@ describe('aquaman agents', () => {
     await store.set('anthropic', 'api_key', 'sk-' + 'ant-agents-e2e');
     logger = createAuditLogger({ logDir: path.join(home, 'audit'), enabled: true });
     await logger.initialize();
+    approvals = new RefApprovals(store);
+    keys = store;
     const never = async (): Promise<never> => { throw new Error('not asked here'); };
     proxy = createCredentialProxy({
       role: 'daemon', socketPath: path.join(home, 'proxy.sock'), store, serviceRegistry: registry, allowedServices: ['anthropic'],
       projectTokens: new ProjectTokens(store), agentAccess: new AgentAccess(store),
-      broker: createBrokerScope({ configPath: '/nonexistent', projectsPath: '/nonexistent' }),
+      broker: createBrokerScope({ configPath: '/nonexistent', projectsPath: path.join(home, 'projects.yaml') }), refApprovals: approvals,
       credentialRequests: { declare() {}, prompter: { askValue: never, askApproval: never, askLoginItem: never, askService: never, askAuditAccept: never, askProjectKey: never, askAgent: async () => ({ outcome }) } },
       loopback: { port: 0, token: SHARED, host: '127.0.0.1', agentTokens: agentTokensIn(config) },
       onRequest: (info) => recordInAuditLog(logger, info),
@@ -64,6 +69,7 @@ describe('aquaman agents', () => {
     fs.writeFileSync(config, `credentials:\n  backend: encrypted-file\naudit:\n  enabled: true\n  logDir: ${home}/audit\nloopback:\n  enabled: true\n  port: ${port}\n  host: 127.0.0.1\n  token: ${SHARED}\n`, { mode: 0o600 });
     program('openclaw', 'OpenClaw 2026.12.23 (abc)');
     program('claude', '2.1.358 (Claude Code)');
+    fs.writeFileSync(path.join(bin, 'aquaman-coder'), `#!/bin/sh\nexec "${process.execPath}" "${path.resolve('packages/coder/dist/cli/index.js')}" "$@"\n`, { mode: 0o755 });
     installFakeHermes(bin);
     const origin = `http://127.0.0.1:${port}`;
     fs.writeFileSync(path.join(home, '.openclaw/openclaw.json'), JSON.stringify({ models: { providers: { anthropic: { baseUrl: `${origin}/anthropic` } } } }));
@@ -81,7 +87,7 @@ describe('aquaman agents', () => {
   });
 
   const run = (...args: string[]): Promise<{ code: number | null; out: string; json: any }> => new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, ...args], { env: { PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, AQUAMAN_CONFIG_DIR: home }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CLI, ...args], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, AQUAMAN_CONFIG_DIR: home }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
@@ -91,13 +97,20 @@ describe('aquaman agents', () => {
 
   it('lists the agents that are installed, how each is connected, and no token', async () => {
     fs.writeFileSync(path.join(home, '.claude/settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'aquaman-coder hook' }, { type: 'command', command: `KEY=${SECRET} /me/wrap aquaman-coder hook` }] }] }, env: { MINE: SECRET }, sandbox: { network: { allowUnixSockets: ['/mine.sock', `${home}/proxy.sock`] } } }));
-    fs.writeFileSync(path.join(home, 'projects.yaml'), `projects:\n  shop:\n    paths: [/x]\n    env:\n      GITHUB_TOKEN: aquaman://github/token\n`);
+    fs.writeFileSync(path.join(home, 'projects.yaml'), `projects:\n  shop:\n    paths: [/x]\n    env:\n      GITHUB_TOKEN: aquaman://github/token\n      NPM_TOKEN: aquaman://npm/token\n      WAITS: aquaman://linear/key\n`);
+    for (const [s, k] of [['github', 'token'], ['linear', 'key']] as const) await keys.set(s, k, 'made-up');
+    // An approved name with nothing behind it is what a deleted key leaves.
+    for (const s of ['github', 'npm']) await approvals.approve(s, 'token');
     const r = await run('agents', '--json');
     expect(r.code).toBe(0);
     expect(r.json.agents).toEqual([
       { name: 'openclaw', title: 'OpenClaw', version: '2026.12.23', connected: true, routes: ['anthropic'], access: 'on', wrote: [{ file: `${home}/.openclaw/openclaw.json`, lines: [`models › providers › anthropic › baseUrl: http://${proxy.getLoopbackAddress()}/anthropic`] }] },
       { name: 'hermes', title: 'Hermes', version: expect.any(String), connected: true, routes: ['anthropic'], access: 'on', wrote: [{ file: `${home}/.hermes/.env`, lines: ['AQUAMAN_LOOPBACK_TOKEN: a local token, not the key', `ANTHROPIC_BASE_URL: http://${proxy.getLoopbackAddress()}/anthropic`, 'ANTHROPIC_API_KEY: a local token, not the key'] }] },
-      { name: 'claude-code', title: 'Claude Code', version: '2.1.358', connected: true, projects: [{ project: 'shop', name: 'GITHUB_TOKEN', service: 'github', key: 'token', routed: false }], wrote: [{ file: `${home}/.claude/settings.json`, lines: ['hooks › PreToolUse: aquaman-coder hook', 'hooks › PreToolUse: a command that runs aquaman', `sandbox › network › allowUnixSockets: ${home}/proxy.sock`] }] },
+      { name: 'claude-code', title: 'Claude Code', version: '2.1.358', connected: true, projects: [
+        { project: 'shop', name: 'GITHUB_TOKEN', service: 'github', key: 'token', routed: false, state: 'ready' },
+        { project: 'shop', name: 'NPM_TOKEN', service: 'npm', key: 'token', routed: false, state: 'missing' },
+        { project: 'shop', name: 'WAITS', service: 'linear', key: 'key', routed: false, state: 'needs_approval' },
+      ], wrote: [{ file: `${home}/.claude/settings.json`, lines: ['hooks › PreToolUse: aquaman-coder hook', 'hooks › PreToolUse: a command that runs aquaman', `sandbox › network › allowUnixSockets: ${home}/proxy.sock`] }] },
     ]);
     for (const never of [SHARED, SECRET, '/mine.sock']) expect(r.out).not.toContain(never);
     expectAppContract('agents', r.json, home);

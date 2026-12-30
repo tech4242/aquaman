@@ -73,7 +73,7 @@ export function sandboxSocketHint(socketPath: string): string {
     `in sandbox.network.allowUnixSockets); on Linux/WSL2 its sandbox can only allow it with ` +
     `sandbox.network.allowAllUnixSockets: true, which opens every Unix socket to sandboxed commands. ` +
     `Under Codex, the sandbox blocks the socket unless a permissions profile allows it ` +
-    `(network.enabled = true plus unix_sockets); run \`aquaman coder setup codex\` for the snippet. ` +
+    `(network.enabled = true); run \`aquaman coder setup codex\` for the snippet. ` +
     `Under Antigravity and Grok Build no setting opens a single socket: run the command again outside ` +
     `the sandbox (in Antigravity, BypassSandbox: true), which the user is asked about.`
   );

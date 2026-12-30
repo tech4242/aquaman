@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   installClaudeCodeHooks, uninstallClaudeCodeHooks, socketAllowedByEntry, sandboxSocketStatus,
-  claudeHookFailsClosed, versionAtLeast, ON_FAILURE_MIN_VERSION,
+  claudeHookFailsClosed,
 } from 'aquaman-coder';
 
 describe('aquaman-coder / claude-code setup', () => {
@@ -59,14 +59,6 @@ describe('aquaman-coder / claude-code setup', () => {
     expect(installClaudeCodeHooks({ settingsPath }).changed).toBe(false);
     installClaudeCodeHooks({ settingsPath, failClosed: false });
     expect(claudeHookFailsClosed(settingsPath)).toBe(false);
-  });
-
-  it('versionAtLeast compares dotted versions numerically', () => {
-    expect(versionAtLeast('2.1.325', ON_FAILURE_MIN_VERSION)).toBe(true);
-    expect(versionAtLeast('2.1.295', ON_FAILURE_MIN_VERSION)).toBe(true);
-    expect(versionAtLeast('2.1.99', ON_FAILURE_MIN_VERSION)).toBe(false);
-    expect(versionAtLeast('2.2.0', ON_FAILURE_MIN_VERSION)).toBe(true);
-    expect(versionAtLeast('garbage', ON_FAILURE_MIN_VERSION)).toBe(false);
   });
 
   it('preserves unrelated settings keys', () => {

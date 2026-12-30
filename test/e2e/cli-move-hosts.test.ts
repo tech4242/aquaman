@@ -31,6 +31,7 @@ describe('aquaman move hermes', () => {
     home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aq-mh-')));
     bin = path.join(home, 'bin');
     fs.mkdirSync(bin);
+    fs.symlinkSync(process.execPath, path.join(bin, 'node'));
     fs.mkdirSync(path.join(home, '.hermes'));
     env = path.join(home, '.hermes/.env');
     fs.writeFileSync(env, `# mine\nANTHROPIC_API_KEY=${KEY}\nWEATHER_TOKEN=stays-as-it-is\n`, { mode: 0o600 });
@@ -56,7 +57,7 @@ describe('aquaman move hermes', () => {
   });
 
   const run = (...args: string[]): Promise<{ code: number | null; out: string }> => new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, 'move', 'hermes', ...args], { env: { PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, AQUAMAN_CONFIG_DIR: home }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CLI, 'move', 'hermes', ...args], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, AQUAMAN_CONFIG_DIR: home }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });

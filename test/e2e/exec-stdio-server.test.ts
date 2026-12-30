@@ -160,13 +160,13 @@ describe('aquaman-coder exec around a stdio server', () => {
     await s.exited;
   }, T);
 
-  it('stopping the wrapper stops the server', async () => {
+  it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('%s to the wrapper stops the server', async (signal) => {
     const s = start();
     s.send({ jsonrpc: '2.0', id: 1, method: 'initialize' });
     await s.next();
     const pid = Number(fs.readFileSync(path.join(base, 'server.pid'), 'utf-8'));
     expect(alive(pid)).toBe(true);
-    child!.kill('SIGTERM');
+    child!.kill(signal);
     await s.exited;
     for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 100));
     expect(alive(pid)).toBe(false);

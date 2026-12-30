@@ -20,7 +20,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { changeSettings, hasAquaman, readSettings, withoutAquaman, type FileChange } from '../settings-file.js';
+import { addHook, changeSettings, hasAquaman, readSettings, withoutAquaman, type FileChange } from '../settings-file.js';
 
 export const GROK_HOOK_COMMAND = 'aquaman-coder hook --host grok-build';
 const TIMEOUT = 30;
@@ -50,16 +50,14 @@ export function installGrokHooks(paths: GrokPaths = grokHookPaths()): FileChange
     ...(used.terminal ? [changeSettings(paths.terminal, (data) => {
       data['hooks'] ??= {};
       for (const [event, matcher] of [['PreToolUse', 'Bash'], ['PostToolUse', '*']] as const) {
-        if (hasAquaman(data['hooks'][event])) continue;
-        (data['hooks'][event] ??= []).push({ matcher, hooks: [{ type: 'command', command: GROK_HOOK_COMMAND, timeout: TIMEOUT }] });
+        addHook(data['hooks'], event, { matcher, hooks: [{ type: 'command', command: GROK_HOOK_COMMAND, timeout: TIMEOUT }] });
       }
     })] : []),
     ...(used.app ? [changeSettings(paths.app, (data) => {
       data['version'] ??= 1;
       data['hooks'] ??= {};
       for (const event of ['preToolUse', 'postToolUse']) {
-        if (hasAquaman(data['hooks'][event])) continue;
-        (data['hooks'][event] ??= []).push({ command: GROK_HOOK_COMMAND, matcher: 'Shell', timeout: TIMEOUT });
+        addHook(data['hooks'], event, { command: GROK_HOOK_COMMAND, matcher: 'Shell', timeout: TIMEOUT });
       }
     })] : []),
   ];

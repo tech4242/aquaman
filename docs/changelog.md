@@ -22,6 +22,11 @@ aquaman now deals with the keys you already have. It finds the ones that lie in 
 - **Each agent has a local token of its own, and can be cut off.** `aquaman agents off openclaw` (or `hermes`) takes effect at once, also for requests under way; turning it on again asks you. The log now says which of the two sent a request. Run `aquaman openclaw setup` and `aquaman hermes setup` once to give each its own.
 - **[What leaves your machine](move-keys.md#what-leaves-your-machine)** is written down, with a way to check it, and a test keeps it that way.
 - **Grok Build (formerly Cursor) and Antigravity** are supported like Claude Code and Codex: `aquaman init --agent grok-build` or `antigravity`. Guides: [Grok Build](grok-build.md), [Antigravity](antigravity.md).
+- **Coding agents need less from you.** After `aquaman agents connect`, open a project in the agent and say "Set this project up with aquaman". The app shows for each key whether it is ready, waits for you or is missing, and `aquaman coder doctor --agent <name>` checks one agent.
+- **More of what agents run is covered.** Claude Code's Monitor commands get their keys; Codex reads the output of a shell command with secrets taken out; your deny rules also hold for a command an agent wrapped in `aquaman-coder exec` itself, and in Codex for commands with a quote in them.
+- **In a sandbox that keeps a command from aquaman** the command now runs without its keys and says so, instead of not running.
+- **`aquaman scan` also reads the settings agents keep inside a project** (`.mcp.json` and the like) and settings kept elsewhere with `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`.
+- **`aquaman coder status --json` has `agents` in place of `hooks`**, and `AQUAMAN_DISABLE_OUTPUT_REWRITE` is gone.
 - **What aquaman wrote into an agent's settings is shown**, file by file, by `aquaman agents` and in the app, and `aquaman agents disconnect <name>` takes a coding agent's hook out again.
 - **A settings file that is a link stays one.** Until now `aquaman coder setup` replaced a linked `settings.json` (dotfiles kept elsewhere) with a file of its own.
 - **`aquaman agents connect <name>`** connects OpenClaw, Hermes or a coding agent: `--preview` says what will change, and each agent's own program makes the change. The app has a Connect button for it.

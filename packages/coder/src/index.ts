@@ -27,6 +27,10 @@ export {
   type ProjectsFile,
   defaultProjectsPath,
   loadProjects,
+  readProjects,
+  projectAt,
+  changeProjects,
+  ProjectError,
   saveProjects,
   findProjectForCwd,
   parseRef,
@@ -43,15 +47,10 @@ export {
   sandboxSocketHint,
 } from './broker-client.js';
 
-export {
-  type HookEvent,
-  type HookDecision,
-  type HookContext,
-  handlePreToolUse,
-  handlePostToolUse,
-  runHookFromStdin,
-  withPermissionTail,
-} from './adapters/claude-code/hook.js';
+export { type HookContext, type Verdict, decide, clean, withPermissionTail } from './decision.js';
+export { runHook } from './hook.js';
+export type { Host, Check, Problem } from './adapters/host.js';
+export { type AgentState, type CodingAgent, agentState, agentChecks, CODING_AGENTS, HOSTS, isCodingAgent } from './hosts.js';
 
 export {
   type ClaudeSettings,
@@ -64,14 +63,10 @@ export {
   socketAllowedByEntry,
   sandboxSocketStatus,
   claudeHookFailsClosed,
-  versionAtLeast,
-  ON_FAILURE_MIN_VERSION,
 } from './adapters/claude-code/setup.js';
 
 export {
-  type CodexHooksFile,
   type CodexSetupOptions,
-  type CodexSetupResult,
   type CodexHookStatus,
   type CodexSandboxStatus,
   CODEX_HOOK_COMMAND,
@@ -83,10 +78,8 @@ export {
   codexSandboxStatus,
 } from './adapters/codex/setup.js';
 
-export { handleCodexPreToolUse, handleCodexPostToolUse } from './adapters/codex/hook.js';
 
 export { type GrokPaths, type GrokHookStatus, GROK_HOOK_COMMAND, grokHookPaths, installGrokHooks, uninstallGrokHooks, grokHookStatus } from './adapters/grok-build/setup.js';
-export { handleGrokHook } from './adapters/grok-build/hook.js';
 
 export {
   ANTIGRAVITY_HOOK_COMMAND,
@@ -96,12 +89,8 @@ export {
   antigravityHookInstalled,
   antigravitySandboxOn,
 } from './adapters/antigravity/setup.js';
-export { type AntigravityEvent, handleAntigravityHook } from './adapters/antigravity/hook.js';
 
 export {
-  type CodingAgent,
-  CODING_AGENTS,
-  isCodingAgent,
   type AgentsFileResult,
   SKILL_NAME,
   SKILL_MD,
@@ -112,4 +101,5 @@ export {
   writeAgentsBlock,
   skillPath,
   installSkill,
+  removeSkill,
 } from './agent-setup.js';

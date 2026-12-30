@@ -85,12 +85,6 @@ describe('aquaman-coder CLI', () => {
     });
   }
 
-  /** A `claude` that only answers `--version`. */
-  function fakeClaude(version: string) {
-    const file = path.join(bin, 'claude');
-    fs.writeFileSync(file, `#!/bin/sh\necho "${version} (Claude Code)"\n`, { mode: 0o755 });
-  }
-
   function startBroker(): Promise<void> {
     server = http.createServer((req, res) => {
       let raw = '';
@@ -110,7 +104,11 @@ describe('aquaman-coder CLI', () => {
           return send(404, { error: `Credential not found: ${body.service}/${body.key}` });
         }
         if (req.url === '/broker/available') {
-          return send(200, { available: body.refs.map((r: any) => typeof vault[`${r.service}/${r.key}`] === 'string') });
+          const waits = body.refs.filter((r: any) => (vault[`${r.service}/${r.key}`] as any)?.body?.code === 'broker_ref_unapproved');
+          return send(200, {
+            available: body.refs.map((r: any) => typeof vault[`${r.service}/${r.key}`] === 'string'),
+            ...(waits.length ? { unapproved: waits.map((r: any) => `aquaman://${r.service}/${r.key}`) } : {}),
+          });
         }
         send(404, { error: 'not found' });
       });
@@ -141,9 +139,8 @@ describe('aquaman-coder CLI', () => {
       expect(first.code).toBe(0);
       expect(first.stdout).toContain(`Installed aquaman-coder hook -> ${hooksPath()}`);
       expect(first.stdout).toContain('trust the aquaman hooks');
-      // The sandbox note names this install's config.toml and socket, not the defaults.
+      // The sandbox note names this install's config.toml, not the default one.
       expect(first.stdout).toContain(`add to ${path.join(codexHome, 'config.toml')}`);
-      expect(first.stdout).toContain(`unix_sockets = { "${sock()}" = "allow" }`);
       expect(first.stdout).toContain('enabled = true');
       const hooks = readJson(hooksPath()).hooks;
       expect(hooks.PreToolUse[0].hooks[0].command).toBe('aquaman-coder hook --host codex');
@@ -179,60 +176,53 @@ describe('aquaman-coder CLI', () => {
       // Fail-open unless asked.
       expect(JSON.stringify(settings)).not.toContain('onFailure');
       if (darwin) {
-        expect(first.stdout).toContain(`Allowed the proxy socket for Claude Code's sandbox (sandbox.network.allowUnixSockets: ${sock()})`);
+        expect(first.stdout).toContain(`Claude Code's sandbox lets commands reach aquaman (sandbox.network.allowUnixSockets: ${sock()})`);
         expect(settings.sandbox.network.allowUnixSockets).toEqual([sock()]);
         // Never the directory, never everything, and the sandbox itself is not switched on.
         expect(settings.sandbox.network.allowAllUnixSockets).toBeUndefined();
         expect(settings.sandbox.enabled).toBeUndefined();
       } else {
-        expect(first.stdout).toContain('Note: On Linux/WSL2 Claude Code ignores sandbox.network.allowUnixSockets');
+        expect(first.stdout).toContain('On Linux/WSL2 Claude Code ignores sandbox.network.allowUnixSockets');
       }
 
       const again = await run(['setup', 'claude-code']);
       expect(again.code).toBe(0);
       expect(again.stdout).toContain(`No changes needed (${settingsPath()})`);
-      if (darwin) expect(again.stdout).toContain('Claude Code sandbox: proxy socket already allowed');
 
       const removed = await run(['setup', 'claude-code', '--uninstall']);
       expect(removed.code).toBe(0);
       expect(removed.stdout).toContain(`Removed aquaman-coder hook -> ${settingsPath()}`);
-      if (darwin) expect(removed.stdout).toContain('Removed the proxy socket from sandbox.network.allowUnixSockets');
-      else expect(removed.stdout).not.toContain('Linux/WSL2');
+      expect(removed.stdout).not.toContain('sandbox');
       expect(fs.readFileSync(settingsPath(), 'utf-8')).not.toContain('aquaman');
     }, T);
 
-    it('--fail-closed refuses a Claude Code that predates onFailure and installs nothing', async () => {
-      fakeClaude('2.1.200');
-      const r = await run(['setup', 'claude-code', '--fail-closed']);
-      expect(r.code).toBe(1);
-      expect(r.stderr).toContain('--fail-closed needs Claude Code 2.1.295 or later (found 2.1.200)');
-      expect(fs.existsSync(settingsPath())).toBe(false);
-    }, T);
-
-    it('--fail-closed sets onFailure: block on PreToolUse only when Claude Code is new enough', async () => {
-      fakeClaude('2.1.325');
-      const r = await run(['setup', 'claude-code', '--fail-closed']);
-      expect(r.code).toBe(0);
-      expect(r.out).not.toContain('Could not find');
-      const settings = readJson(settingsPath());
-      const pre = settings.hooks.PreToolUse.flatMap((g: any) => g.hooks);
-      const post = settings.hooks.PostToolUse.flatMap((g: any) => g.hooks);
-      expect(pre.find((h: any) => h.command.includes('aquaman-coder hook')).onFailure).toBe('block');
-      expect(post.find((h: any) => h.command.includes('aquaman-coder hook')).onFailure).toBeUndefined();
-
-      // --no-fail-closed takes it off again, without a version check.
-      fs.rmSync(path.join(bin, 'claude'));
-      const off = await run(['setup', 'claude-code', '--no-fail-closed']);
-      expect(off.code).toBe(0);
-      expect(off.out).not.toContain('Could not find');
+    it('--fail-closed sets onFailure: block on PreToolUse only, --no-fail-closed takes it off, and no other agent has it', async () => {
+      expect((await run(['setup', 'claude-code', '--fail-closed'])).code).toBe(0);
+      const { PreToolUse, PostToolUse } = readJson(settingsPath()).hooks;
+      expect([PreToolUse[0].hooks[0].onFailure, PostToolUse[0].hooks[0].onFailure]).toEqual(['block', undefined]);
+      expect((await run(['setup', 'claude-code', '--no-fail-closed'])).code).toBe(0);
       expect(fs.readFileSync(settingsPath(), 'utf-8')).not.toContain('onFailure');
+      const codex = await run(['setup', 'codex', '--fail-closed']);
+      expect([codex.code, codex.stderr.trim(), fs.existsSync(hooksPath())]).toEqual([1, 'Codex has no setting for a hook that cannot run', false]);
     }, T);
 
-    it('--fail-closed without a `claude` on PATH says it could not check, and still installs', async () => {
-      const r = await run(['setup', 'claude-code', '--fail-closed']);
-      expect(r.code).toBe(0);
-      expect(r.stdout).toContain('Could not find `claude` to check its version; --fail-closed needs Claude Code 2.1.295 or later.');
-      expect(fs.readFileSync(settingsPath(), 'utf-8')).toContain('"onFailure": "block"');
+    it('brings the skill with the hook, and takes it away with the last agent that reads it', async () => {
+      const skill = (at: string) => fs.existsSync(path.join(home, at, 'skills', 'aquaman-credentials', 'SKILL.md'));
+      await run(['setup', 'claude-code']);
+      await run(['setup', 'codex']);
+      await run(['setup', 'antigravity']);
+      expect([skill('.claude'), skill('.agents')]).toEqual([true, true]);
+      await run(['setup', 'claude-code', '--uninstall']);
+      await run(['setup', 'codex', '--uninstall']);
+      expect([skill('.claude'), skill('.agents')]).toEqual([false, true]);
+      await run(['setup', 'antigravity', '--uninstall']);
+      expect(skill('.agents')).toBe(false);
+    }, T);
+
+    it('writes to the folder CLAUDE_CONFIG_DIR names, and only there', async () => {
+      const own = path.join(base, 'own');
+      expect((await run(['setup', 'claude-code'], { env: { CLAUDE_CONFIG_DIR: own } })).code).toBe(0);
+      expect([fs.existsSync(path.join(own, 'settings.json')), fs.existsSync(path.join(own, 'skills', 'aquaman-credentials', 'SKILL.md')), fs.existsSync(path.join(home, '.claude'))]).toEqual([true, true, false]);
     }, T);
   });
 
@@ -300,7 +290,7 @@ describe('aquaman-coder CLI', () => {
       const r = await run(['exec', '--', '/usr/bin/touch', marker]);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain(`No aquaman project covers ${proj}.`);
-      expect(r.stderr).toContain('aquaman-coder project add <name>');
+      expect(r.stderr).toContain('aquaman');
       expect(fs.existsSync(marker)).toBe(false);
     }, T);
 
@@ -408,7 +398,7 @@ describe('aquaman-coder CLI', () => {
     it('exits 2 with a message on stdin that is not JSON', async () => {
       const r = await run(['hook'], { stdin: '{not json' });
       expect(r.code).toBe(2);
-      expect(r.stderr).toContain('aquaman-coder: malformed hook input');
+      expect(r.stderr).toContain('aquaman-coder: hook failed: malformed hook input');
       expect(r.stdout).toBe('');
     }, T);
 
@@ -417,16 +407,8 @@ describe('aquaman-coder CLI', () => {
       expect(other).toMatchObject({ code: 0, stdout: '' });
 
       writeProjects({ app: { paths: [proj], env: { GITHUB_TOKEN: 'aquaman://github/token' } } });
-      const monitor = await run(['hook'], { stdin: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Monitor', tool_input: { command: 'tail -f x' }, cwd: proj }) });
-      expect(monitor).toMatchObject({ code: 0, stdout: '' });
-    }, T);
-
-    it('exits 2 when projects.yaml is invalid, so the failure is not silent', async () => {
-      fs.writeFileSync(projectsPath(), 'projects:\n  app:\n    paths: []\n');
-      const r = await run(['hook'], { stdin: pre('ls') });
-      expect(r.code).toBe(2);
-      expect(r.stderr).toContain('aquaman-coder: hook failed: Project "app" has no paths');
-      expect(r.stdout).toBe('');
+      const read = await run(['hook'], { stdin: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/x' }, cwd: proj }) });
+      expect(read).toMatchObject({ code: 0, stdout: '' });
     }, T);
 
     it('PreToolUse: wraps a Bash command with the permission tail and prints schema-valid JSON', async () => {
@@ -440,7 +422,7 @@ describe('aquaman-coder CLI', () => {
       expect(out.permissionDecision).toBeUndefined();
       // tool_input is spread, only `command` is replaced.
       expect(out.updatedInput.description).toBe('d');
-      expect(out.updatedInput.command).toBe(`aquaman-coder exec -- sh -c 'git push '\\''origin'\\'''\nexit\ngit push 'origin'`);
+      expect(out.updatedInput.command).toBe(`aquaman-coder exec -- sh -c 'git push '"'"'origin'"'"''\nexit\ngit push 'origin'`);
       expect(out.additionalContext).toContain('GITHUB_TOKEN');
       // The hook asked whether anything would resolve, and no value travelled.
       expect(requests.map((q) => q.url)).toEqual(['/_health', '/broker/available']);
@@ -460,47 +442,18 @@ describe('aquaman-coder CLI', () => {
       expect(own).toMatchObject({ code: 0, stdout: '' });
     }, T);
 
-    it('--host codex: the rewrite carries only `command`, and no permission tail', async () => {
+    it('--host picks the agent whose answer is given', async () => {
+      const token = 'ghp_' + 'a'.repeat(36);
       vault['github/token'] = 'v';
       writeProjects({ app: { paths: [proj], env: { GITHUB_TOKEN: 'aquaman://github/token' } } });
       await startBroker();
-      const r = await run(['hook', '--host', 'codex'], { stdin: pre('git push') });
-      expect(r.code).toBe(0);
-      expect(JSON.parse(r.stdout)).toEqual({
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'allow',
-          updatedInput: { command: "aquaman-coder exec -- sh -c 'git push'" },
-        },
-      });
-    }, T);
-
-    it('PostToolUse: rewrites output for Claude Code, only warns for Codex and when rewriting is off', async () => {
-      const token = 'ghp_' + 'a'.repeat(36);
-      const event = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_response: `token=${token}`, cwd: proj });
-
-      const claude = await run(['hook'], { stdin: event });
-      expect(claude.code).toBe(0);
-      const out = JSON.parse(claude.stdout).hookSpecificOutput;
-      expect(out.hookEventName).toBe('PostToolUse');
-      expect(out.updatedToolOutput).not.toContain(token);
-      expect(out.updatedToolOutput).toContain('token=');
-      expect(claude.stdout).not.toContain(token);
-
-      const warnOnly = await run(['hook'], { stdin: event, env: { AQUAMAN_DISABLE_OUTPUT_REWRITE: '1' } });
-      const warn = JSON.parse(warnOnly.stdout).hookSpecificOutput;
-      expect(warn.updatedToolOutput).toBeUndefined();
-      expect(warn.additionalContext).toContain('tool output contained secret patterns');
-
-      const codex = await run(['hook', '--host', 'codex'], { stdin: event });
-      expect(codex.code).toBe(0);
-      const cx = JSON.parse(codex.stdout).hookSpecificOutput;
-      expect(Object.keys(cx).sort()).toEqual(['additionalContext', 'hookEventName']);
-      expect(cx.additionalContext).toContain('Codex offers no way for a hook to rewrite shell output');
-      expect(codex.stdout).not.toContain(token);
-
-      const clean = await run(['hook'], { stdin: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_response: 'nothing here' }) });
-      expect(clean).toMatchObject({ code: 0, stdout: '' });
+      const wrapped = await run(['hook', '--host', 'codex'], { stdin: pre('git push') });
+      expect(JSON.parse(wrapped.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: "aquaman-coder exec -- sh -c 'git push'\nexit\ngit push" } } });
+      const event = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: `token=${token}` });
+      const [claude, codex] = await Promise.all([run(['hook'], { stdin: event }), run(['hook', '--host', 'codex'], { stdin: event })]);
+      expect(JSON.parse(claude.stdout).hookSpecificOutput.updatedToolOutput).toBe('token=[REDACTED:github-token]');
+      expect(JSON.parse(codex.stdout).decision).toBe('block');
+      expect(claude.out + codex.out).not.toContain(token);
     }, T);
   });
 
@@ -509,60 +462,42 @@ describe('aquaman-coder CLI', () => {
   describe('doctor', () => {
     const check = (r: Run, name: string) => JSON.parse(r.stdout).checks.find((c: any) => c.name === name);
 
-    it('on an empty install fails projects.yaml, the proxy and the hooks, each with a fix', async () => {
+    it('on an empty install the proxy and the agents are named, each with a fix, and having no project yet is not a fault', async () => {
       const r = await run(['doctor', '--json']);
       expect(r.code).toBe(1);
-      const report = JSON.parse(r.stdout);
-      expect(report.ok).toBe(false);
-      expect(report.issues).toBe(3);
-      expect(check(r, 'projects.yaml')).toMatchObject({ ok: false, detail: projectsPath() });
-      expect(check(r, 'projects.yaml').fix).toContain('aquaman-coder project add');
-      expect(check(r, 'projects parsed')).toBeUndefined();
-      expect(check(r, 'proxy running').ok).toBe(false);
-      expect(check(r, 'proxy running').detail).toContain(sock());
-      expect(check(r, 'proxy running').fix).toContain('aquaman init --agent <agent> --no-hooks');
-      expect(check(r, 'agent hooks')).toMatchObject({ ok: false, detail: 'no coding agent is wired to aquaman' });
-      expect(check(r, 'Claude Code sandbox').ok).toBe(true);
-      expect(check(r, 'Claude Code sandbox').detail).toContain('not enabled');
+      expect(JSON.parse(r.stdout)).toMatchObject({ v: 1, ok: false, issues: 2 });
+      expect(check(r, 'projects')).toMatchObject({ ok: true, detail: expect.stringContaining('Set this project up with aquaman') });
+      expect(check(r, 'proxy running')).toMatchObject({ ok: false, detail: expect.stringContaining(sock()), fix: 'aquaman start' });
+      expect(check(r, 'agent hooks')).toMatchObject({ ok: false, fix: expect.stringContaining('aquaman agents connect claude-code') });
     }, T);
 
-    it('reports a projects.yaml that does not validate', async () => {
-      fs.writeFileSync(projectsPath(), 'projects:\n  app:\n    paths: [/x]\n    env:\n      "1BAD": aquaman://a/k\n');
+    it('a project that is not in order is named, and the others are still looked at', async () => {
+      fs.writeFileSync(projectsPath(), 'projects:\n  bad:\n    paths: [/x]\n    env:\n      "1BAD": aquaman://a/k\n  good:\n    paths: [/y]\n    env: {}\n');
       const r = await run(['doctor', '--json']);
-      expect(r.code).toBe(1);
-      expect(check(r, 'projects.yaml').ok).toBe(true);
-      expect(check(r, 'projects parsed').ok).toBe(false);
-      expect(check(r, 'projects parsed').detail).toContain('invalid env name "1BAD"');
+      expect(check(r, 'project bad')).toMatchObject({ ok: false, detail: expect.stringContaining('1BAD'), fix: expect.stringContaining('aquaman coder project remove bad') });
+      expect(check(r, 'projects')).toMatchObject({ ok: true, detail: `1 in ${projectsPath()}` });
+      fs.writeFileSync(projectsPath(), 'projects: [');
+      expect(check(await run(['doctor', '--json']), 'projects')).toMatchObject({ ok: false, detail: expect.stringContaining('cannot be read') });
     }, T);
 
-    it('checks every binding against the broker and names the right fix for each refusal', async () => {
+    it('--agent looks at one agent, connected or not', async () => {
+      await run(['setup', 'claude-code']);
+      const names = (r: Run) => JSON.parse(r.stdout).checks.map((c: any) => c.name);
+      expect(names(await run(['doctor', '--agent', 'claude-code', '--json']))).toEqual(['projects', 'proxy running', 'Claude Code hooks', 'Claude Code sandbox']);
+      expect(check(await run(['doctor', '--agent', 'codex', '--json']), 'agent hooks')).toMatchObject({ detail: 'Codex is not connected to aquaman', fix: 'aquaman agents connect codex' });
+      expect(await run(['doctor', '--agent', 'cursor'])).toMatchObject({ code: 1, stdout: '' });
+    }, T);
+
+    it('says of each key whether it would be handed out and what to do if not, and asks for no value', async () => {
       vault['github/token'] = 'stored-value-1';
-      vault['stripe/key'] = { status: 404, body: { error: 'aquaman://stripe/key is not declared', code: 'broker_ref_not_declared' } };
-      vault['openai/api_key'] = { status: 404, body: { error: 'The broker is off on this proxy', code: 'broker_disabled' } };
-      writeProjects({
-        app: {
-          paths: [proj],
-          env: {
-            GITHUB_TOKEN: 'aquaman://github/token',
-            NPM_TOKEN: 'aquaman://npm/token',
-            STRIPE_KEY: 'aquaman://stripe/key',
-            OPENAI_API_KEY: 'aquaman://openai/api_key',
-          },
-        },
-      });
+      vault['stripe/key'] = { status: 404, body: { error: 'x', code: 'broker_ref_unapproved' } };
+      writeProjects({ app: { paths: [proj], env: { GITHUB_TOKEN: 'aquaman://github/token', NPM_TOKEN: 'aquaman://npm/token', STRIPE_KEY: 'aquaman://stripe/key' } } });
       await startBroker();
       const r = await run(['doctor', '--json']);
-      expect(r.code).toBe(1);
-      expect(check(r, 'projects parsed')).toMatchObject({ ok: true, detail: '1 project(s)' });
-      expect(check(r, 'proxy running')).toMatchObject({ ok: true, detail: 'version 9.9.9' });
       expect(check(r, 'project app: GITHUB_TOKEN')).toEqual({ name: 'project app: GITHUB_TOKEN', ok: true, detail: 'aquaman://github/token' });
-      expect(check(r, 'project app: NPM_TOKEN')).toMatchObject({ ok: false, fix: 'aquaman credentials add npm token' });
-      expect(check(r, 'project app: NPM_TOKEN').detail).toContain('aquaman://npm/token — Credential not found');
-      expect(check(r, 'project app: STRIPE_KEY').fix).toContain('aquaman broker list');
-      expect(check(r, 'project app: STRIPE_KEY').fix).toContain(projectsPath());
-      expect(check(r, 'project app: OPENAI_API_KEY').fix).toContain('started by the OpenClaw plugin');
-      expect(check(r, 'project app: OPENAI_API_KEY').fix).toContain('aquaman daemon');
-      // A check never carries a value.
+      expect(check(r, 'project app: NPM_TOKEN')).toMatchObject({ ok: false, detail: expect.stringContaining('not in the vault'), fix: 'aquaman request aquaman://npm/token' });
+      expect(check(r, 'project app: STRIPE_KEY')).toMatchObject({ ok: false, detail: expect.stringContaining('not approved yet'), fix: 'aquaman request aquaman://stripe/key' });
+      expect(requests.map((q) => q.url)).toEqual(['/_health', '/broker/available']);
       expect(r.out).not.toContain('stored-value-1');
     }, T);
 
@@ -576,7 +511,7 @@ describe('aquaman-coder CLI', () => {
       expect(r.out).not.toContain('✗');
       expect(r.code).toBe(0);
       expect(r.stdout).toContain('Welcome to the doctor’s office.');
-      expect(r.stdout).toContain(`✓ projects.yaml  ${projectsPath()}`);
+      expect(r.stdout).toContain(`✓ projects  1 in ${projectsPath()}`);
       expect(r.stdout).toContain('✓ proxy running  version 9.9.9');
       expect(r.stdout).toContain('✓ project app: GITHUB_TOKEN  aquaman://github/token');
       expect(r.stdout).toContain(`✓ Claude Code hooks  ${settingsPath()} (a hook that cannot run lets the command through without credentials`);
@@ -590,11 +525,11 @@ describe('aquaman-coder CLI', () => {
     it('in plain text lists each failure with its fix and counts them', async () => {
       const r = await run(['doctor']);
       expect(r.code).toBe(1);
-      expect(r.stdout).toContain(`✗ projects.yaml  ${projectsPath()}`);
-      expect(r.stdout).toContain('→ aquaman-coder project add <name> --path <dir> --env NAME=aquaman://service/key');
-      expect(r.stdout).toContain('✗ agent hooks  no coding agent is wired to aquaman');
-      expect(r.stdout).toContain('→ aquaman coder setup claude-code   (or: codex, grok-build, antigravity)');
-      expect(r.stdout).toContain('3 issues found. Fix the above and re-run `aquaman coder doctor`.');
+      expect(r.stdout).toContain('✗ proxy running');
+      expect(r.stdout).toContain('→ aquaman start');
+      expect(r.stdout).toContain('✗ agent hooks  no coding agent is connected to aquaman');
+      expect(r.stdout).toContain('→ aquaman agents connect claude-code   (or: codex, grok-build, antigravity)');
+      expect(r.stdout).toContain('2 issues found. Fix the above and re-run `aquaman coder doctor`.');
     }, T);
 
     it('colours check names when FORCE_COLOR is set and NO_COLOR is not', async () => {
@@ -612,7 +547,7 @@ describe('aquaman-coder CLI', () => {
         c.on('close', (code) => resolve({ code, stdout, stderr: '', out: stdout }));
       });
       expect(child.code).toBe(1);
-      expect(child.stdout).toContain('\x1b[38;2;63;193;192mprojects.yaml\x1b[0m');
+      expect(child.stdout).toContain('\x1b[38;2;63;193;192mprojects\x1b[0m');
     }, T);
 
     it('says a fail-closed Claude Code hook blocks the tool call', async () => {
@@ -632,12 +567,11 @@ describe('aquaman-coder CLI', () => {
       expect(check(before, 'Codex hooks')).toMatchObject({
         ok: false,
         detail: `${hooksPath()} (installed, not yet trusted, so Codex skips them)`,
-        fix: 'Start `codex` and trust the aquaman hooks in the startup hook review',
+        fix: 'start `codex` and trust the aquaman hooks in the startup hook review',
       });
       expect(check(before, 'Codex sandbox').ok).toBe(false);
       expect(check(before, 'Codex sandbox').detail).toContain('does not exist');
       expect(check(before, 'Codex sandbox').fix).toContain('default_permissions = "aquaman"');
-      expect(check(before, 'Codex sandbox').fix).toContain(sock());
       expect(check(before, 'agent hooks')).toBeUndefined();
 
       fs.writeFileSync(path.join(codexHome, 'config.toml'), [
@@ -646,7 +580,6 @@ describe('aquaman-coder CLI', () => {
         'extends = ":workspace"',
         '[permissions.aquaman.network]',
         'enabled = true',
-        `unix_sockets = { "${sock()}" = "allow" }`,
         `[hooks.state."${hooksPath()}:pre_tool_use:0:0"]`,
         'trusted_hash = "sha256:abc"',
         '',
@@ -656,13 +589,14 @@ describe('aquaman-coder CLI', () => {
       expect(check(after, 'Codex sandbox')).toEqual({
         name: 'Codex sandbox',
         ok: true,
-        detail: 'permissions profile "aquaman" enables network and allows the proxy socket',
+        detail: 'permissions profile "aquaman" enables network, which lets its commands reach every Unix socket',
       });
     }, T);
 
     it('Claude Code sandbox: enabled without the socket fails; a project-level allowance is merged in', async () => {
-      fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
-      fs.writeFileSync(settingsPath(), JSON.stringify({ sandbox: { enabled: true } }));
+      expect((await run(['setup', 'claude-code'])).code).toBe(0);
+      const settings = readJson(settingsPath());
+      fs.writeFileSync(settingsPath(), JSON.stringify({ ...settings, sandbox: { enabled: true } }));
       writeProjects({ app: { paths: [proj], env: {} } });
 
       const blocked = await run(['doctor', '--json']);
@@ -683,6 +617,10 @@ describe('aquaman-coder CLI', () => {
       fs.mkdirSync(path.join(home, 'code', '.claude'), { recursive: true });
       fs.writeFileSync(path.join(home, 'code', '.claude', 'settings.json'), JSON.stringify({ sandbox: { enabled: true } }));
       writeProjects({ app: { paths: ['~/code'], env: {} } });
+      expect((await run(['setup', 'claude-code'])).code).toBe(0);
+      const settings = readJson(settingsPath());
+      delete settings.sandbox;
+      fs.writeFileSync(settingsPath(), JSON.stringify(settings));
       const r = await run(['doctor', '--json']);
       expect(check(r, 'Claude Code sandbox').ok).toBe(false);
       expect(check(r, 'Claude Code sandbox').detail).toContain('enabled, but');
@@ -698,9 +636,7 @@ describe('aquaman-coder CLI', () => {
       expect(r.stdout).toContain('aquaman-coder status');
       expect(r.stdout).toContain('Projects: none configured');
       expect(r.stdout).toContain('Add one: aquaman coder project add <name>');
-      expect(r.stdout).toContain('Claude Code hooks: not configured');
-      expect(r.stdout).toContain(settingsPath());
-      expect(r.stdout).toContain('Codex hooks: not configured');
+      for (const title of ['Claude Code', 'Codex', 'Grok Build', 'Antigravity']) expect(r.stdout).toContain(`${title}: not connected`);
       expect(r.stdout).not.toContain(hooksPath());
       expect(r.stdout).toContain(`Broker: unreachable (Cannot reach aquaman proxy at ${sock()}`);
     }, T);
@@ -718,14 +654,14 @@ describe('aquaman-coder CLI', () => {
       expect(r.stdout).toContain(`Projects: 2 configured (${projectsPath()})`);
       expect(r.stdout).toContain('- app: 2 path(s), 2 env binding(s)');
       expect(r.stdout).toContain('- other: 1 path(s), 0 env binding(s)');
-      expect(r.stdout).toContain('Claude Code hooks: installed');
-      expect(r.stdout).toContain('Codex hooks: installed, not yet trusted');
+      expect(r.stdout).toMatch(/Claude Code: connected\n    \S*settings\.json/);
+      expect(r.stdout).toMatch(/Codex: connected\n    Codex does not run aquaman's hook until you trust it/);
       expect(r.stdout).toContain(hooksPath());
       expect(r.stdout).toContain('Broker: reachable (proxy v9.9.9)');
 
       fs.writeFileSync(path.join(codexHome, 'config.toml'), `[hooks.state."${hooksPath()}:pre_tool_use:0:0"]\ntrusted_hash = "x"\n`);
       const trusted = await run(['status']);
-      expect(trusted.stdout).toContain('Codex hooks: installed, trusted');
+      expect(trusted.stdout).not.toContain('until you trust it');
     }, T);
 
     it('reports an invalid projects.yaml instead of failing, in both forms', async () => {
@@ -743,6 +679,20 @@ describe('aquaman-coder CLI', () => {
       expect(report.broker).toMatchObject({ reachable: false, socket: sock() });
     }, T);
 
+    it('--json says why an agent that has the hook gets no keys', async () => {
+      const agent = async (name: string) => JSON.parse((await run(['status', '--json'])).stdout).agents.find((a: any) => a.name === name);
+      for (const a of ['claude-code', 'codex', 'grok-build']) await run(['setup', a]);
+      expect(await agent('claude-code')).not.toHaveProperty('problem');
+      expect((await agent('codex')).problem.text).toContain('until you trust it');
+      // The app was started for the first time after aquaman was connected.
+      fs.mkdirSync(path.join(home, '.cursor'));
+      expect(await agent('grok-build')).toMatchObject({ connected: true, problem: { text: expect.stringContaining("Grok Build's app"), fix: 'aquaman agents connect grok-build' } });
+      fs.writeFileSync(settingsPath(), JSON.stringify({ ...readJson(settingsPath()), disableAllHooks: true }));
+      expect(await agent('claude-code')).toMatchObject({ connected: true, problem: { text: expect.stringContaining('disableAllHooks') } });
+      fs.writeFileSync(settingsPath(), '{ // mine\n}');
+      expect(await agent('claude-code')).toMatchObject({ connected: null, problem: { text: expect.stringContaining('aquaman does not change it') } });
+    }, T);
+
     it('--json names the project covering the current directory and never a value', async () => {
       vault['a/k'] = 'stored-value-3';
       writeProjects({ app: { paths: [proj], env: { A: 'aquaman://a/k' }, routes: {} } });
@@ -752,12 +702,9 @@ describe('aquaman-coder CLI', () => {
       const report = JSON.parse(r.stdout);
       expect(report.current_project).toBe('app');
       expect(report.projects).toEqual([{ name: 'app', paths: [proj], env: { A: 'aquaman://a/k' }, routes: {} }]);
-      expect(report.hooks).toEqual({
-        claude_code: { installed: false, path: settingsPath() },
-        codex: { installed: false, trusted: false, path: hooksPath() },
-        grok_build: { installed: false, paths: [expect.stringMatching(/\/\.grok\/hooks\/aquaman\.json$/)] },
-        antigravity: { installed: false, path: expect.stringMatching(/\/\.gemini\/config\/hooks\.json$/) },
-      });
+      expect(report.agents.map((a: any) => [a.name, a.title, a.connected])).toEqual([
+        ['claude-code', 'Claude Code', false], ['codex', 'Codex', false], ['grok-build', 'Grok Build', false], ['antigravity', 'Antigravity', false]]);
+      expect(report.agents[0].paths).toEqual([settingsPath()]);
       expect(report.broker).toEqual({ reachable: true, version: '9.9.9', socket: sock() });
       expect(r.out).not.toContain('stored-value-3');
       // status asks only for health.

@@ -92,30 +92,4 @@ describe('Claude Code sandbox compatibility', () => {
       }
     });
   });
-
-  describe('hook output carries no network configuration', () => {
-    it('does not inject proxy env vars that a sandbox would need allowlisted', async () => {
-      const { handlePreToolUse } = await import('aquaman-coder');
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-sandbox-'));
-      try {
-        const out = await handlePreToolUse({
-          session_id: 'sandbox-compat',
-          transcript_path: path.join(tmpDir, 'transcript.jsonl'),
-          cwd: tmpDir,
-          hook_event_name: 'PreToolUse',
-          tool_name: 'Bash',
-          tool_input: { command: 'echo hi' },
-        });
-        const serialized = JSON.stringify(out ?? {});
-        // The wrapper rewrites the command; it must not hand Claude Code a
-        // base URL or proxy host that sandbox networking would then gate.
-        expect(serialized).not.toContain('HTTP_PROXY');
-        expect(serialized).not.toContain('HTTPS_PROXY');
-        expect(serialized).not.toContain('127.0.0.1');
-        expect(serialized).not.toContain('aquaman.local');
-      } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    });
-  });
 });

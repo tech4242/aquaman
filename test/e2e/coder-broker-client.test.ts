@@ -1,17 +1,19 @@
 /**
  * E2E test — aquaman-coder's BrokerClient against a live aquaman proxy.
  *
- * Boots a real proxy on a temp UDS, runs a real handlePreToolUse
+ * Boots a real proxy on a temp UDS, runs the real Claude Code hook
  * dispatch, and asserts the resolved credential matches the vault value.
  */
 
+import { spawn } from 'node:child_process';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createCredentialProxy, createBrokerScope, type CredentialProxy } from 'aquaman-proxy';
 import { MemoryStore } from 'aquaman-core';
-import { BrokerClient, handlePreToolUse } from 'aquaman-coder';
+import { BrokerClient, HOSTS } from 'aquaman-coder';
 import { tmpSocketPath, cleanupSocket } from '../helpers/uds-proxy.js';
 
 describe('aquaman-coder broker-client E2E', () => {
@@ -65,7 +67,7 @@ describe('aquaman-coder broker-client E2E', () => {
     ).rejects.toThrow();
   });
 
-  it('handlePreToolUse end-to-end: rewrites Bash to wrap with aquaman-coder exec', async () => {
+  it('the Claude Code hook end-to-end: rewrites Bash to wrap with aquaman-coder exec', async () => {
     const projectDir = fs.mkdtempSync(path.join(tmpDir, 'app-'));
     const projectsPath = path.join(tmpDir, 'projects.yaml');
     fs.writeFileSync(projectsPath, `projects:
@@ -76,8 +78,8 @@ describe('aquaman-coder broker-client E2E', () => {
       GITHUB_TOKEN: aquaman://github/token
 `);
     const client = new BrokerClient({ socketPath });
-    const result = await handlePreToolUse(
-      { tool_name: 'Bash', tool_input: { command: 'curl https://api.github.com' }, cwd: projectDir },
+    const result = await HOSTS['claude-code'].answer(
+      { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'curl https://api.github.com' }, cwd: projectDir },
       { broker: client, projectsPath }
     );
     const out = result?.hookSpecificOutput as any;
@@ -96,23 +98,31 @@ describe('aquaman-coder broker-client E2E', () => {
 });
 
 /**
- * E2E: spawning `aquaman-coder exec` against a real proxy must redact the
- * resolved value from the child's stdout EVEN IF the value has no
- * recognizable shape (i.e., wouldn't trip any BUILTIN_PATTERN).
- *
- * This is the test that would have failed before the value-based redaction
- * fix — and is the smoke-test version of what we run from OPERATIONS.md.
+ * `aquaman-coder exec` against a real proxy: what the command gets, what is
+ * taken out of what it prints, and when it is not run at all.
  */
-describe('aquaman-coder exec — value-based redaction E2E', () => {
+describe('aquaman-coder exec', () => {
   let proxy: CredentialProxy;
   let store: MemoryStore;
   let tmpHome: string;
   let projectDir: string;
   let socketPathLocal: string;
 
-  // The whole point: a string with no provider prefix, no length match for any
-  // BUILTIN_PATTERN. If this leaks to stdout, our value-based redaction failed.
+  // Looks like no kind of key, so only knowing the value takes it out.
   const DUMMY_VALUE = 'dummy-no-shape-value-12345-arbitrary';
+
+  const project = (env: Record<string, string>, more: object = {}): void => fs.writeFileSync(
+    path.join(tmpHome, '.aquaman', 'projects.yaml'), JSON.stringify({ version: 1, projects: { testproj: { paths: [projectDir], env, ...more } } }));
+  /** Not awaited in a blocking way: the proxy lives in this process and has to answer. */
+  const exec = (script: string): Promise<{ code: number | null; stdout: string; stderr: string }> => new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.resolve('packages/coder/dist/cli/index.js'), 'exec', '--', 'sh', '-c', script], {
+      cwd: projectDir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: tmpHome, AQUAMAN_CONFIG_DIR: path.join(tmpHome, '.aquaman') },
+    });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
 
   beforeEach(async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-coder-exec-'));
@@ -135,16 +145,7 @@ describe('aquaman-coder exec — value-based redaction E2E', () => {
     });
     await proxy.start();
 
-    fs.writeFileSync(
-      path.join(tmpHome, '.aquaman', 'projects.yaml'),
-      `version: 1
-projects:
-  testproj:
-    paths: ["${projectDir}"]
-    env:
-      TESTKEY: aquaman://dummysvc/token
-`
-    );
+    project({ TESTKEY: 'aquaman://dummysvc/token' });
   });
 
   afterEach(async () => {
@@ -154,8 +155,6 @@ projects:
   });
 
   it('a routed binding gives the command the proxy token and URL, never the credential', async () => {
-    const { spawn } = await import('node:child_process');
-    const coderCli = path.resolve('packages/coder/src/cli/index.ts');
     const routedToken = 'aqm_lb_exec_route_token_0123456789';
     await proxy.stop();
     await store.set('stripe', 'secret_key', 'sk_live_never_in_the_command');
@@ -167,151 +166,66 @@ projects:
       loopback: { port: 0, token: routedToken, host: '127.0.0.1' },
     });
     await proxy.start();
-    fs.writeFileSync(
-      path.join(tmpHome, '.aquaman', 'projects.yaml'),
-      `version: 1
-projects:
-  testproj:
-    paths: ["${projectDir}"]
-    env:
-      STRIPE_SECRET_KEY: aquaman://stripe/secret_key
-    routes:
-      STRIPE_SECRET_KEY:
-        url_env: STRIPE_API_BASE
-        base_path: /v1
-`
-    );
-    // The command reports the length and a hash-free fingerprint of what it got, so redaction does not hide the answer.
-    const script = 'printf "url=%s keylen=%s prefix=%s" "$STRIPE_API_BASE" "${#STRIPE_SECRET_KEY}" "$(printf %s "$STRIPE_SECRET_KEY" | cut -c1-7)"';
-    const result = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve) => {
-      const proc = spawn('npx', ['tsx', coderCli, 'exec', '--', 'sh', '-c', script], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        cwd: projectDir,
-        env: { ...process.env, HOME: tmpHome },
-      });
-      let stdout = '';
-      let stderr = '';
-      proc.stdout!.on('data', (d) => { stdout += d.toString(); });
-      proc.stderr!.on('data', (d) => { stderr += d.toString(); });
-      proc.on('exit', (code) => resolve({ stdout, stderr, code }));
-    });
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain(`url=http://${proxy.getLoopbackAddress()}/stripe/v1`);
+    project({ STRIPE_SECRET_KEY: 'aquaman://stripe/secret_key' }, { routes: { STRIPE_SECRET_KEY: { url_env: 'STRIPE_API_BASE', base_path: '/v1' } } });
+    // The command reports the length and the first characters of what it got, so redaction does not hide the answer.
+    const r = await exec('printf "url=%s keylen=%s prefix=%s" "$STRIPE_API_BASE" "${#STRIPE_SECRET_KEY}" "$(printf %s "$STRIPE_SECRET_KEY" | cut -c1-7)"');
+    expect(r.code, r.stderr).toBe(0);
     // The command holds the forwarding-only token, not the agent hosts' loopback token and not the key.
-    expect(result.stdout).toContain(`keylen=${'aqm_rt_'.length + 48}`);
-    expect(result.stdout).toContain('prefix=aqm_rt_');
-    expect(result.stdout + result.stderr).not.toContain('sk_live_never_in_the_command');
+    expect(r.stdout).toBe(`url=http://${proxy.getLoopbackAddress()}/stripe/v1 keylen=${'aqm_rt_'.length + 48} prefix=aqm_rt_`);
+    expect(r.stdout + r.stderr).not.toContain('sk_live_never_in_the_command');
   }, 60_000);
 
-  it('strips the injected value from stdout even when no builtin pattern would match it', async () => {
-    const { spawn } = await import('node:child_process');
-    const coderCli = path.resolve('packages/coder/src/cli/index.ts');
-
-    const result = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve) => {
-      const proc = spawn(
-        'npx',
-        ['tsx', coderCli, 'exec', '--', 'sh', '-c', 'printf "[%s]" "$TESTKEY"'],
-        {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          cwd: projectDir,
-          env: { ...process.env, HOME: tmpHome },
-        }
-      );
-      let stdout = '';
-      let stderr = '';
-      proc.stdout!.on('data', (d) => { stdout += d.toString(); });
-      proc.stderr!.on('data', (d) => { stderr += d.toString(); });
-      proc.on('exit', (code) => resolve({ stdout, stderr, code }));
-    });
-
-    expect(result.code).toBe(0);
-    // The CHILD process must have actually seen the value (env injection works).
-    // But the value MUST NOT appear in stdout (redaction works).
-    expect(result.stdout).not.toContain(DUMMY_VALUE);
-    expect(result.stdout).toContain('[REDACTED:injected-value]');
-    // Brackets prove the value was non-empty when the child printed it.
-    expect(result.stdout).toBe('[[REDACTED:injected-value]]');
+  it.each(['stdout', 'stderr'] as const)('the injected value is taken out of %s, whatever it looks like', async (stream) => {
+    // The brackets show that the command had something to print.
+    const r = await exec(`printf "[%s]" "$TESTKEY"${stream === 'stderr' ? ' >&2' : ''}`);
+    expect([r.code, r[stream]]).toEqual([0, '[[REDACTED:injected-value]]']);
+    expect(r.stdout + r.stderr).not.toContain(DUMMY_VALUE);
   }, 30_000);
 
   it('a reference with no stored credential leaves that one variable unset and the command still runs', async () => {
-    const { spawn } = await import('node:child_process');
-    const coderCli = path.resolve('packages/coder/src/cli/index.ts');
-    fs.writeFileSync(
-      path.join(tmpHome, '.aquaman', 'projects.yaml'),
-      `version: 1
-projects:
-  testproj:
-    paths: ["${projectDir}"]
-    env:
-      TESTKEY: aquaman://dummysvc/token
-      NOT_YET: aquaman://dummysvc/not_added_yet
-`
-    );
-    // Asynchronous on purpose: the proxy lives in this process and has to answer.
-    const run = () => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-      const proc = spawn(
-        'npx',
-        ['tsx', coderCli, 'exec', '--', 'sh', '-c', 'printf "[%s][%s]" "$TESTKEY" "${NOT_YET-unset}"; exit 7'],
-        { cwd: projectDir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: tmpHome } },
-      );
-      let stdout = '';
-      let stderr = '';
-      proc.stdout!.on('data', (d) => { stdout += d.toString(); });
-      proc.stderr!.on('data', (d) => { stderr += d.toString(); });
-      proc.on('close', (status) => resolve({ status, stdout, stderr }));
-    });
-
+    project({ TESTKEY: 'aquaman://dummysvc/token', NOT_YET: 'aquaman://dummysvc/not_added_yet' });
+    const run = () => exec('printf "[%s][%s]" "$TESTKEY" "${NOT_YET-unset}"; exit 7');
     const missing = await run();
-    expect(missing.status).toBe(7);
-    expect(missing.stdout).toBe('[[REDACTED:injected-value]][unset]');
+    expect([missing.code, missing.stdout]).toEqual([7, '[[REDACTED:injected-value]][unset]']);
     expect(missing.stderr).toContain('NOT_YET is not set for this command');
     expect(missing.stderr).toContain('aquaman credentials add dummysvc not_added_yet');
 
     // Once it is in the vault the same command gets it, with no restart.
     await store.set('dummysvc', 'not_added_yet', 'second-shapeless-value-67890');
     const present = await run();
-    expect(present.status).toBe(7);
-    expect(present.stdout).toBe('[[REDACTED:injected-value]][[REDACTED:injected-value]]');
+    expect([present.code, present.stdout]).toEqual([7, '[[REDACTED:injected-value]][[REDACTED:injected-value]]']);
     expect(present.stderr).not.toContain('is not set');
   }, 60_000);
 
   it('with nothing at all to inject, the command is not run under the wrapper', async () => {
-    const { spawn } = await import('node:child_process');
-    const coderCli = path.resolve('packages/coder/src/cli/index.ts');
-    fs.writeFileSync(
-      path.join(tmpHome, '.aquaman', 'projects.yaml'),
-      `version: 1
-projects:
-  testproj:
-    paths: ["${projectDir}"]
-    env:
-      NOPE: aquaman://dummysvc/never_added
-`
-    );
-    const r = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-      const proc = spawn('npx', ['tsx', coderCli, 'exec', '--', 'sh', '-c', 'echo ran'], {
-        cwd: projectDir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: tmpHome },
-      });
-      let stdout = '';
-      let stderr = '';
-      proc.stdout!.on('data', (d) => { stdout += d.toString(); });
-      proc.stderr!.on('data', (d) => { stderr += d.toString(); });
-      proc.on('close', (status) => resolve({ status, stdout, stderr }));
-    });
-    expect(r.status).toBe(1);
-    expect(r.stdout).not.toContain('ran');
-    expect(r.stderr).toContain('was not run');
+    project({ NOPE: 'aquaman://dummysvc/never_added' });
+    expect(await exec('echo ran')).toEqual({ code: 1, stdout: '', stderr: expect.stringContaining('was not run') });
   }, 30_000);
 
   it('with no proxy to ask, the command does not run at all', async () => {
-    const { spawnSync } = await import('node:child_process');
-    const coderCli = path.resolve('packages/coder/src/cli/index.ts');
     await proxy.stop();
-    const r = spawnSync('npx', ['tsx', coderCli, 'exec', '--', 'sh', '-c', 'echo ran'], {
-      cwd: projectDir, encoding: 'utf-8', env: { ...process.env, HOME: tmpHome },
+    expect(await exec('echo ran')).toEqual({ code: 1, stdout: '', stderr: expect.stringContaining('failed to resolve TESTKEY') });
+  }, 30_000);
+
+  it.each([
+    ['the vault is locked', 503, 'vault_locked', 'aquaman unlock'],
+    ['the proxy hands nothing out', 404, 'broker_disabled', 'Run: aquaman daemon'],
+  ])('%s: the command does not run without a key it would have had, though another one is there', async (_what, status, code, fix) => {
+    await proxy.stop();
+    project({ TESTKEY: 'aquaman://dummysvc/token', OTHER: 'aquaman://dummysvc/other' });
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; }).on('end', () => {
+        const refused = body.includes('other');
+        res.writeHead(refused ? status : 200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(refused ? { error: 'refused', code, fix } : { value: DUMMY_VALUE, expires_at: new Date(Date.now() + 60_000).toISOString() }));
+      });
     });
-    expect(r.status).toBe(1);
-    expect(r.stdout).not.toContain('ran');
-    expect(r.stderr).toContain('failed to resolve TESTKEY');
+    await new Promise<void>((up) => server.listen(socketPathLocal, up));
+    try {
+      const r = await exec('echo ran');
+      expect([r.code, r.stdout]).toEqual([1, '']);
+      expect(r.stderr).toContain(fix);
+    } finally { await new Promise<void>((down) => server.close(() => down())); }
   }, 30_000);
 });

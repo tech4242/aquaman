@@ -103,6 +103,9 @@ async function planHost(host: AgentHost, helpers: KeyCliHelpers): Promise<Work |
   };
 }
 
+/** What a person says to an agent to begin. The skill tells it the rest. */
+const SAY = 'Set this project up with aquaman';
+
 /** The two whose sandbox has no setting that opens one socket. */
 const boxed = (agent: CodingAgent): boolean => agent === 'grok-build' || agent === 'antigravity';
 
@@ -114,15 +117,20 @@ function planCoding(agent: CodingAgent): Work | Refused {
     agent, services: [], install: null,
     changes: [
       `${title} gets a hook in its settings that runs aquaman before and after each tool call`,
+      'It gets a skill, a page of instructions that tells it how to ask you for a key',
       'In a project that names keys, its commands get those keys, one command at a time',
-      ...(agent === 'claude-code' || agent === 'antigravity' ? ['Keys that appear in the output of its tools are blacked out before it reads them'] : []),
+      agent === 'grok-build' ? 'A key that a project gave a command is blacked out in what the command prints' : 'Keys that appear in what its commands print are blacked out before it reads them',
       ...(agent === 'claude-code' ? ['Its sandbox, if you use it, is allowed to reach aquaman'] : []),
     ],
     left: [
-      'No project gets a key by this. A project names the keys it needs, and you approve each one',
-      ...(boxed(agent) ? [`Its sandbox stays closed to aquaman. A command that needs a key and runs in it stops and says so; ${title} can then run it outside, and asks you first`] : []),
+      'No project gets a key by this. A project names the keys it needs, and aquaman asks you before a key is handed out for the first time',
+      ...(boxed(agent) ? [`Its sandbox stays closed to aquaman. A command that runs in it gets no key and says so; ${title} can then run it outside, and asks you first`] : []),
     ],
-    after: [agent === 'codex' ? 'Start Codex and choose to trust the aquaman hooks. Until then it does not run them' : `Start ${title} again if it is running`],
+    after: [
+      agent === 'codex' ? 'Start Codex and choose to trust the aquaman hooks. Until then it does not run them' : `Start ${title} again if it is running`,
+      ...(agent === 'codex' ? ['Allow network in Codex\'s sandbox if you use it, or its commands cannot reach aquaman. What to add to its config.toml: https://aquaman.sh/docs/codex/'] : []),
+      `Tell ${title} in a project's folder: ${SAY}`,
+    ],
   };
 }
 
@@ -172,7 +180,7 @@ export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
       if (!isAgentHost(name) && !isCoding(name)) return fail({ error: 'Give an agent: openclaw, hermes, claude-code, codex, grok-build or antigravity', code: 'agent_invalid' });
       const agent: AgentName = name;
       // A hook without a running aquaman refuses commands, so it runs before anything is changed.
-      if (!opts.preview) await helpers.bringUp(json);
+      if (!opts.preview) await helpers.bringUp(json, isAgentHost(agent));
       const work = isAgentHost(agent) ? await planHost(agent, helpers) : planCoding(agent);
       if ('error' in work) return fail(work);
       const { services: _s, install: _i, ...plan } = work;
@@ -215,7 +223,7 @@ export function registerConnect(agents: Command, helpers: KeyCliHelpers): void {
       if (!coder) return fail({ error: 'aquaman-coder is not installed', code: 'coder_missing', fix: 'Run: npm install -g aquaman-coder' });
       const done = await run(coder, ['setup', name, '--uninstall'], helperEnv());
       if (!done.ok) return fail({ error: `The hook was not removed: ${done.said || 'aquaman-coder did not start'}`, code: 'hook_not_removed', fix: `Run: aquaman coder setup ${name} --uninstall` });
-      const note = `Start ${titleOf(name)} again if it is running. Its projects and your keys stay as they are`;
+      const note = `Start ${titleOf(name)} again if it is running. Your keys stay in your vault`;
       if (json) printJson({ status: 'disconnected', agent: name, note });
       else console.log(`${titleOf(name)} is no longer connected. ${note}.`);
       process.exit(0);

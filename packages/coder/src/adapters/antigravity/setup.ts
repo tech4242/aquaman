@@ -8,7 +8,7 @@
 
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { changeSettings, hasAquaman, readSettings, withoutAquaman, type FileChange } from '../settings-file.js';
+import { addHook, changeSettings, hasAquaman, readSettings, withoutAquaman, type FileChange } from '../settings-file.js';
 
 export const ANTIGRAVITY_HOOK_COMMAND = 'aquaman-coder hook --host antigravity';
 const ENTRY = 'aquaman';
@@ -21,8 +21,7 @@ export function installAntigravityHooks(file: string = antigravityHooksPath()): 
   return changeSettings(file, (data) => {
     const entry = (data[ENTRY] ??= {});
     for (const [event, matcher] of [['PreToolUse', 'run_command'], ['PostToolUse', '.*']] as const) {
-      if (hasAquaman(entry[event])) continue;
-      (entry[event] ??= []).push({ matcher, hooks: [{ type: 'command', command: ANTIGRAVITY_HOOK_COMMAND, timeout: 30 }] });
+      addHook(entry, event, { matcher, hooks: [{ type: 'command', command: ANTIGRAVITY_HOOK_COMMAND, timeout: 30 }] });
     }
   });
 }

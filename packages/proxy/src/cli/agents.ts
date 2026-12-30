@@ -13,7 +13,8 @@ import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { getConfigDir, loadConfig } from '../core/index.js';
 import { AGENT_TITLE, isAgentHost, type AgentHost } from '../core/credentials/agent-access.js';
-import { findOnPath, helperEnv } from '../core/credentials/vault-cli.js';
+import { findOnPath, helperEnv, VAULT_READ_CAN_PROMPT } from '../core/credentials/vault-cli.js';
+import { displayText } from '../credential-prompt.js';
 import { KEYS_PATH } from '../caller.js';
 import { defaultProjectsPath } from '../broker-scope.js';
 import { createHermesIntegration } from '../hermes/integration.js';
@@ -47,6 +48,10 @@ export function openclawRoutes(config: any): string[] {
   ];
 }
 
+/** A variable the commands of a project get. `needs_approval` says
+ * nothing about the vault, `missing` is an approved key that is not in it, and none is given where asking could make the vault prompt. */
+interface Binding { project: string; name: string; service: string; key: string; routed: boolean; state?: 'ready' | 'needs_approval' | 'missing' }
+
 interface Agent {
   name: 'openclaw' | 'hermes' | CodingAgent;
   title: string;
@@ -58,7 +63,7 @@ interface Agent {
   /** Services whose requests go through aquaman. */
   routes?: string[];
   /** Variables its commands get, by project. */
-  projects?: Array<{ project: string; name: string; service: string; key: string; routed: boolean }>;
+  projects?: Binding[];
   /** Copies of its settings it keeps that still hold a key which can be moved. Named, never touched. */
   backups?: string[];
   /** What aquaman wrote into its settings, file by file. */
@@ -98,21 +103,51 @@ async function hermes(): Promise<Agent | null> {
 }
 
 /** What coding agents' commands get, as projects.yaml has it. */
-export function bindings(): NonNullable<Agent['projects']> {
+export function bindings(): Binding[] {
   let parsed: any;
   try { parsed = parseYaml(text(defaultProjectsPath())); } catch { return []; }
   return Object.entries<any>(parsed?.projects ?? {}).flatMap(([project, p]) => Object.entries<any>(p?.env ?? {}).flatMap(([name, ref]) => {
     const m = /^aquaman:\/\/([^/]+)\/(.+)$/.exec(String(ref));
-    return m && [project, name, m[1]!, m[2]!].every((n) => PLAIN.test(n)) ? [{ project, name, service: m[1]!, key: m[2]!, routed: Boolean(p.routes?.[name]) }] : [];
+    return m && [name, m[1]!, m[2]!].every((n) => PLAIN.test(n)) ? [{ project: displayText(project, 60), name, service: m[1]!, key: m[2]!, routed: Boolean(p.routes?.[name]) }] : [];
   }));
 }
 
-async function coding(name: CodingAgent): Promise<Agent | null> {
+/** What `aquaman-coder` says of the agents it looks after. It owns those facts; nothing is worked out a second time here. */
+type CoderSays = Record<string, { connected: boolean | null; problem?: Agent['problem'] }> | { missing: true } | { old: true };
+async function askCoder(): Promise<CoderSays> {
+  const coder = findOnPath('aquaman-coder');
+  if (!coder) return { missing: true };
+  const out = await new Promise<string>((done) => { execFile(coder, ['status', '--json'], { timeout: 20_000, env: helperEnv() }, (_err, said) => done(String(said))); });
+  try {
+    const { agents } = JSON.parse(out);
+    if (Array.isArray(agents)) return Object.fromEntries(agents.map((a) => [a.name, { connected: a.connected, ...(a.problem ? { problem: a.problem } : {}) }]));
+  } catch { /* an older one, or one that cannot start */ }
+  return { old: true };
+}
+
+/** Whether each key would be handed out right now. Asked of the daemon; on a vault that can prompt nobody is asked. */
+async function withStates(list: Binding[], helpers: KeyCliHelpers): Promise<Binding[]> {
+  if (list.length === 0 || VAULT_READ_CAN_PROMPT.has(loadConfig().credentials.backend)) return list;
+  const out: Binding[] = [];
+  for (let i = 0; i < list.length; i += 64) {
+    const some = list.slice(i, i + 64);
+    const r = await helpers.proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/broker/available', { refs: some.map(({ service, key }) => ({ service, key })) }, 10_000);
+    if ('error' in r || r.status !== 200 || r.json?.locked || !Array.isArray(r.json?.available)) return list;
+    some.forEach((b, n) => out.push({ ...b, state: r.json.available[n] === true ? 'ready' : r.json.unapproved?.includes(`aquaman://${b.service}/${b.key}`) ? 'needs_approval' : 'missing' }));
+  }
+  return out;
+}
+
+async function coding(name: CodingAgent, coder: Promise<CoderSays>, keys: Promise<Binding[]>): Promise<Agent | null> {
   const found = codingProgram(name);
   if (!found) return null;
   const wrote = wroteForCoding(name);
-  const connected = wrote.some((w) => w.lines.some((l) => !l.endsWith('/proxy.sock')));
-  return { name, title: CODING[name].title, version: found.command && await versionOf(found.command, helperEnv()), connected, projects: connected ? bindings() : [], wrote };
+  const says = await coder;
+  const own = (says as Record<string, { connected: boolean | null; problem?: Agent['problem'] }>)[name];
+  // Without its program a hook that is there does nothing, and that is said.
+  const connected = own ? own.connected : wrote.some((w) => w.lines.some((l) => l.includes('hook')));
+  const problem = own ? own.problem : connected ? { text: `${CODING[name].title} has aquaman's hook, and the program it runs is ${'missing' in says ? 'not installed' : 'older than this aquaman'}`, fix: 'npm install -g aquaman-coder' } : undefined;
+  return { name, title: CODING[name].title, version: found.command && await versionOf(found.command, helperEnv()), connected, projects: connected ? await keys : [], wrote, ...(problem ? { problem } : {}) };
 }
 
 /**
@@ -164,7 +199,8 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
     .description('The agents on this machine, how each gets your keys, and cutting one off')
     .option('--json', 'Print one JSON object and nothing else')
     .action(async (opts: { json?: boolean }) => {
-      const [found, listed] = await Promise.all([Promise.all([openclaw(), hermes(), ...(Object.keys(CODING) as CodingAgent[]).map(coding)]), ask({ action: 'list' })]);
+      const coder = askCoder(), keys = withStates(bindings(), helpers);
+      const [found, listed] = await Promise.all([Promise.all([openclaw(), hermes(), ...(Object.keys(CODING) as CodingAgent[]).map((name) => coding(name, coder, keys))]), ask({ action: 'list' })]);
       const off = listed['agents_off'];
       const list = found.filter((a): a is Agent => a !== null)
         .map((a) => (isAgentHost(a.name) && Array.isArray(off) ? { ...a, access: off.includes(a.name) ? 'off' as const : 'on' as const } : a));

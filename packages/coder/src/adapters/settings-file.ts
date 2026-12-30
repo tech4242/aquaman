@@ -33,7 +33,7 @@ export function writeSettings(file: string, data: unknown): void {
   let target = file;
   try { target = fs.realpathSync(file); } catch { /* a new file */ }
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-  const tmp = target + '.tmp';
+  const tmp = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, target);
 }
@@ -49,6 +49,11 @@ export function changeSettings(file: string, change: (data: Json) => void, whole
   if (whole && Object.keys(data).length === 0) fs.rmSync(file);
   else writeSettings(file, data);
   return { path: file, changed: true };
+}
+
+/** Adds aquaman's entry to an event unless it is there, whatever stands beside it. */
+export function addHook(events: Json, event: string, entry: object): void {
+  if (!hasAquaman(events[event])) (events[event] ??= []).push(entry);
 }
 
 /** Takes aquaman's handlers out of one event's groups (`[{ matcher, hooks: [...] }]`) and drops what that emptied. */

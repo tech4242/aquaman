@@ -37,7 +37,7 @@ describe('agent-run setup commands', () => {
       encoding: 'utf-8',
       // stdin closed: a command that tried to prompt would hang or fail here.
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), AQUAMAN_CONFIG_DIR: config, NO_COLOR: '1' },
+      env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), GROK_HOME: path.join(home, '.grok'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AQUAMAN_CONFIG_DIR: config, NO_COLOR: '1' },
     });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   }
@@ -95,7 +95,7 @@ describe('agent-run setup commands', () => {
     const out = JSON.parse(run(CODER_CLI, ['init', '--agent', agent, '--json']).stdout);
     expect(out).toMatchObject({ ok: true, mode: 'hook', hooks: { path: path.join(home, file), installed: true, changed: true }, agents_file: { path: path.join(project, 'AGENTS.md') } });
     expect(out.skill.path).toBe(path.join(home, '.agents', 'skills', 'aquaman-credentials', 'SKILL.md'));
-    expect(out.human_steps).toEqual([`restart ${title} (or start a new session) so it loads the hooks`]);
+    expect(out.human_steps).toEqual([...(agent === 'grok-build' ? [expect.stringContaining('trust it')] : []), `restart ${title} (or start a new session) so it loads the hooks`]);
     const doctor = (): any[] => JSON.parse(run(CODER_CLI, ['doctor', '--json']).stdout).checks;
     expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: check, ok: true })]));
     expect(doctor().map((c) => c.name)).not.toContain('agent hooks');
@@ -105,11 +105,11 @@ describe('agent-run setup commands', () => {
       expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Antigravity sandbox', ok: false, fix: expect.stringContaining('outside the sandbox') })]));
     } else {
       fs.mkdirSync(path.join(home, '.cursor'));
-      expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: check, ok: false, fix: 'aquaman coder setup grok-build' })]));
+      expect(doctor()).toEqual(expect.arrayContaining([expect.objectContaining({ name: check, ok: false, fix: 'aquaman agents connect grok-build' })]));
       fs.rmdirSync(path.join(home, '.cursor'));
     }
-    expect(JSON.parse(run(CODER_CLI, ['status', '--json']).stdout).hooks[agent.replace('-', '_')].installed).toBe(true);
-    expect(run(CODER_CLI, ['status']).stdout).toContain(`${title} hooks: installed`);
+    expect(JSON.parse(run(CODER_CLI, ['status', '--json']).stdout).agents.find((a: any) => a.name === agent).connected).toBe(true);
+    expect(run(CODER_CLI, ['status']).stdout).toContain(`${title}: connected`);
     expect(run(CODER_CLI, ['setup', agent]).stdout).toContain('No changes needed');
     expect(run(CODER_CLI, ['setup', agent, '--uninstall']).stdout).toContain('Removed');
     expect(fs.existsSync(path.join(home, file))).toBe(false);
@@ -319,7 +319,7 @@ describe('agent-run setup commands', () => {
     expect(status).toMatchObject({
       current_project: 'my-app',
       projects: [{ name: 'my-app', env: { GITHUB_TOKEN: 'aquaman://github/token' } }],
-      hooks: { claude_code: { installed: true }, codex: { installed: false } },
+      agents: [{ name: 'claude-code', connected: true }, { name: 'codex', connected: false }, { name: 'grok-build' }, { name: 'antigravity' }],
       broker: { reachable: false },
     });
     const doctor = run(CODER_CLI, ['doctor', '--json']);

@@ -18,15 +18,16 @@ import { isAquamanRef, isAquamanSecretsProvider } from '../openclaw/secretref.js
 export interface Wrote { file: string; lines: string[] }
 export type CodingAgent = 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
 
-interface Coding { title: string; command: string; /** The macOS app's folder name. */ app?: string; files: () => string[] }
+interface Coding { title: string; command: string; /** The macOS app's folder name. */ app?: string; files: () => string[]; /** Where it finds skills. */ skills: () => string }
 const home = (...p: string[]): string => path.join(os.homedir(), ...p);
 
 /** The coding agents, and the files `aquaman-coder setup` writes for each. */
+const shared = (): string => home('.agents', 'skills');
 export const CODING: Record<CodingAgent, Coding> = {
-  'claude-code': { title: 'Claude Code', command: 'claude', files: () => [path.join(process.env['CLAUDE_CONFIG_DIR'] || home('.claude'), 'settings.json')] },
-  codex: { title: 'Codex', command: 'codex', files: () => [path.join(process.env['CODEX_HOME'] || home('.codex'), 'hooks.json')] },
-  'grok-build': { title: 'Grok Build', command: 'grok', app: 'Grok Build.app', files: () => [path.join(process.env['GROK_HOME'] || home('.grok'), 'hooks', 'aquaman.json'), home('.cursor', 'hooks.json')] },
-  antigravity: { title: 'Antigravity', command: 'agy', app: 'Antigravity.app', files: () => [home('.gemini', 'config', 'hooks.json')] },
+  'claude-code': { title: 'Claude Code', command: 'claude', files: () => [path.join(process.env['CLAUDE_CONFIG_DIR'] || home('.claude'), 'settings.json')], skills: () => path.join(process.env['CLAUDE_CONFIG_DIR'] || home('.claude'), 'skills') },
+  codex: { title: 'Codex', command: 'codex', files: () => [path.join(process.env['CODEX_HOME'] || home('.codex'), 'hooks.json')], skills: shared },
+  'grok-build': { title: 'Grok Build', command: 'grok', app: 'Grok Build.app', files: () => [path.join(process.env['GROK_HOME'] || home('.grok'), 'hooks', 'aquaman.json'), home('.cursor', 'hooks.json')], skills: shared },
+  antigravity: { title: 'Antigravity', command: 'agy', app: 'Antigravity.app', files: () => [home('.gemini', 'config', 'hooks.json')], skills: shared },
 };
 export const isCoding = (name: string): name is CodingAgent => Object.hasOwn(CODING, name);
 
@@ -61,7 +62,11 @@ export function wroteForCoding(agent: CodingAgent): Wrote[] {
   let socket = path.join(getConfigDir(), 'proxy.sock');
   // The entry is the real path; the socket itself is there only while aquaman runs.
   try { socket = path.join(fs.realpathSync(getConfigDir()), 'proxy.sock'); } catch { /* as it is spelled */ }
-  return CODING[agent].files().map((file) => ({ file, lines: hookLines(readJson(file), socket) })).filter((w) => w.lines.length > 0);
+  const skill = path.join(CODING[agent].skills(), 'aquaman-credentials', 'SKILL.md');
+  return [
+    ...CODING[agent].files().map((file) => ({ file, lines: hookLines(readJson(file), socket) })),
+    { file: skill, lines: fs.existsSync(skill) ? ['how to ask you for a key, and never to write one into a file or a chat'] : [] },
+  ].filter((w) => w.lines.length > 0);
 }
 
 export function wroteForOpenClaw(file: string, config: any): Wrote[] {

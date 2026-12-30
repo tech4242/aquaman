@@ -218,13 +218,18 @@ extension Script {
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: home) }
     let rc = home.appendingPathComponent(".zshrc")
-    for (text, found) in [("sleep 8 &\nexport PATH=/x/bin:$PATH", true), ("sleep 8", false)] {
+    for (text, found) in [
+      ("sleep 8 &\nexport PATH=/x/bin:$PATH CODEX_HOME=/x/codex GROK_HOME=not-a-path", true),
+      ("sleep 8", false),
+    ] {
       try text.write(to: rc, atomically: true, encoding: .utf8)
       let from = Date()
-      let path = CommandLineTool.terminalPath(
+      let said = CommandLineTool.terminal(
         shell: "/bin/zsh",
         environment: ["HOME": home.path, "ZDOTDIR": home.path, "PATH": "/usr/bin:/bin"], limit: 2)
-      XCTAssertEqual(path.contains("/x/bin"), found)
+      XCTAssertEqual(said["PATH"]?.hasPrefix("/x/bin:"), found ? true : nil)
+      XCTAssertEqual(said["CODEX_HOME"], found ? "/x/codex" : nil)
+      XCTAssertNil(said["GROK_HOME"])
       XCTAssertLessThan(Date().timeIntervalSince(from), 4)
     }
   }

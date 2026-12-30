@@ -14,7 +14,7 @@ That starts the aquaman daemon, installs the `aquaman-credentials` skill in `~/.
 
 One thing only you can do, and `init` lists it:
 
-**Let the sandbox reach the daemon.** Add a permissions profile to `~/.codex/config.toml`, with the socket path for your home directory; `aquaman coder doctor` checks it:
+**Let the sandbox reach the daemon.** Add a permissions profile to `~/.codex/config.toml`, `aquaman coder doctor` checks it. It gives Codex's commands network access, which is the only setting that lets them reach the daemon:
 
 ```toml
 default_permissions = "aquaman"
@@ -24,7 +24,6 @@ extends = ":workspace"
 
 [permissions.aquaman.network]
 enabled = true
-unix_sockets = { "/Users/you/.aquaman/proxy.sock" = "allow" }
 ```
 
 ## With the hooks, so commands need no prefix
@@ -78,7 +77,8 @@ What it does not add: the command still receives the real value, here as with `o
 
 ## Good to know
 
-- Output of wrapped commands is scrubbed of injected values. Codex gives hooks no way to rewrite other output, so for unwrapped commands aquaman can only warn.
+- Output of wrapped commands is scrubbed of injected values. When a shell command prints something else that looks like a secret, the hook gives Codex the output with the secret taken out in place of the original.
+- Your `forbidden` rules (`~/.codex/rules/`) hold for the original command when the hook has wrapped it.
 - For the model key of a provider you define in Codex's config, `aquaman get` can be the provider's auth command: see [helper commands](helper-commands.md). Codex refuses an auth command on its built-in `openai` provider.
 - If the daemon is not running, the hook refuses shell commands in the project instead of running them without their credentials. `aquaman` commands are never refused. Unless the person has installed the login item (`aquaman service install`, see [autostart](autostart.md)), the daemon is gone after a reboot: run `aquaman init --agent codex --no-hooks` again (it leaves installed hooks in place).
 - Codex's own credential masking is under development and off by default (`credential_masking` in its feature list, read 2026-11-16). When it ships it will cover values that are already in environment variables or files; aquaman's part is getting them out of those and into a vault.

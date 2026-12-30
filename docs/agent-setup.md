@@ -255,7 +255,7 @@ The setup on this page is for one person's machine. It is not used in CI or prod
 ## 4. Check and diagnose
 
 ```bash
-aquaman coder status --json    # { current_project, projects: [{ name, paths, env }], hooks, broker: { reachable, socket } }
+aquaman coder status --json    # { current_project, projects: [{ name, paths, env }], agents: [{ name, connected, problem }], broker: { reachable, socket } }
 aquaman coder doctor --json    # { ok, issues, checks: [{ name, ok, detail, fix }] }, exit 1 if any check fails
 ```
 
@@ -298,9 +298,9 @@ Do not run `aquaman daemon` yourself: it stays in the foreground and your comman
 What the user should know before agreeing:
 
 - **Permission prompts (Claude Code, hook mode only).** The hook approves nothing. Once the project has a binding with a credential behind it, Claude Code asks about each wrapped command, and an `allow` rule for the command alone no longer covers it: [the three rules that let one run](claude-code.md#what-happens-under-the-hood). A project whose bindings all point at nothing is left alone: commands run unwrapped, with the usual prompts. The user's `deny` and `ask` rules apply to the original command.
-- **Without the hook, output of other tools is not scrubbed.** `aquaman-coder exec` redacts the output of the command it runs. The hook additionally redacts secret-shaped strings in every tool's output on Claude Code; `--no-hooks` gives that up.
+- **Without the hook, output of other tools is not scrubbed.** `aquaman-coder exec` redacts the output of the command it runs. The hook additionally takes secret-shaped strings out of what other tools return, where the agent lets a hook do that; `--no-hooks` gives that up.
 - **A sandboxed command must be able to reach the daemon's socket.** On macOS the hook setup allowlists it for Claude Code's sandbox; with `--no-hooks` the user does that themselves (`aquaman coder doctor` says how) or runs without the sandbox.
-- **In the sandbox of Antigravity and of the Grok Build app a command cannot reach the daemon.** It stops with a message that says so. Run it again outside the sandbox (in Antigravity with `BypassSandbox: true`); the user is asked. Do not add that to commands that need no credential.
+- **In the sandbox of Antigravity and of the Grok Build app a command cannot reach the daemon.** It runs without its keys, with a message that says so. If it needs one, run it again outside the sandbox (in Antigravity with `BypassSandbox: true`); the user is asked. Do not add that to commands that need no credential.
 - **Codex needs its sandbox opened to reach the daemon.** `init` does not do this; it returns it in `human_steps`.
 
 **Vault backend.** A new config gets the macOS Keychain on macOS; on Linux the keyring if libsecret is present, otherwise systemd-creds, otherwise an encrypted file. The encrypted file needs a password from a person: `AQUAMAN_ENCRYPTION_PASSWORD`, 12 characters or more, set where the daemon starts. `init` stops with that instruction in `fix` and `human_steps`. Do not make up a password: the user needs it to open the vault later. To use 1Password, Bitwarden, HashiCorp Vault, KeePassXC or Keeper, the user runs `aquaman setup` first, in their own terminal: it asks questions.
@@ -325,5 +325,4 @@ Then delete the skill directory and the marked block. Stored credentials stay in
 
 - The wrapped command receives the real value while it runs, so this path is not isolation from the command. Its output is redacted before you see it.
 - `aquaman request` is a way to supply a secret without you handling it, and a consent step. aquaman protects credentials from the agent and from apps routed through it; software running as the same user on the machine is outside what it protects against.
-- Commands started with Claude Code's Monitor tool are not wrapped.
 - What this page sets up is for one person's machine. It has no team sharing and does not run in CI or production: see [CI and production](#ci-and-production).

@@ -231,6 +231,24 @@ describe('scanForKeys', () => {
     expect(scan().keys).toMatchObject([{ action: 'stays', places: [{ where: 'agent', project: host }] }]);
   });
 
+  it.each([
+    ['.mcp.json', 'Claude Code'], ['.claude/settings.local.json', 'Claude Code'], ['.codex/config.toml', 'Codex'],
+    ['.cursor/mcp.json', 'Grok Build'], ['.grok/config.toml', 'Grok Build'], ['.agents/mcp_config.json', 'Antigravity'],
+  ])('so is a key in a project\'s own %s, once', (file, host) => {
+    put('app/package.json', '{}');
+    const value = key.openai();
+    put(`app/${file}`, file.endsWith('.toml') ? `[mcp_servers.x.env]\nOPENAI_API_KEY = "${value}"\n` : JSON.stringify({ mcpServers: { x: { env: { OPENAI_API_KEY: value } } } }));
+    expect(scan().keys).toMatchObject([{ action: 'stays', places: [{ where: 'agent', project: host }] }]);
+    expect(scan().keys[0]!.places).toHaveLength(1);
+  });
+
+  it.each([['CLAUDE_CONFIG_DIR', 'settings.json'], ['CLAUDE_CONFIG_DIR', '.claude.json'], ['CODEX_HOME', 'config.toml'], ['GROK_HOME', 'config.toml']])('%s: settings kept elsewhere are read there (%s)', (name, file) => {
+    const at = put(`.own/${file}`, file.endsWith('.toml') ? `KEY = "${key.openai()}"\n` : JSON.stringify({ env: { OPENAI_API_KEY: key.openai() } }));
+    expect(scan().keys).toEqual([]);
+    process.env[name] = path.dirname(at);
+    try { expect(scan().keys).toMatchObject([{ places: [{ where: 'agent', file: at }] }]); } finally { delete process.env[name]; }
+  });
+
   describe('chats', () => {
     const chat = (...lines: unknown[]): string => put('.claude/projects/p/s.jsonl', lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
     const typed = (content: unknown, more = {}): unknown => ({ type: 'user', message: { role: 'user', content }, ...more });

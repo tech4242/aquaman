@@ -412,6 +412,77 @@ import XCTest
     try await screen.expect("This agent is not on this Mac any more.")
   }
 
+  func testAConnectedAgentWithoutProjectsNamesTheNextStep() async throws {
+    script.answers["agents --json"] = Say.agents(
+      Say.agent("claude-code", "Claude Code", #""connected":true,"projects":[]"#))
+    await store.lookAround()
+    try await screen.press("Claude Code")
+    try await screen.expect(
+      "Open one of your projects in Claude Code and tell it this.",
+      "Set this project up with aquaman")
+    try await screen.press("Copy")
+    XCTAssertEqual(outer.copied, ["Set this project up with aquaman"])
+  }
+
+  func testEachKeyOfAProjectSaysWhetherItWouldBeHandedOut() async throws {
+    let key = { (name: String, state: String) in
+      #"{"project":"shop","name":"\#(name)","service":"github","key":"\#(name)","routed":false\#(state)}"#
+    }
+    let projects = [
+      key("A", #","state":"ready""#), key("B", #","state":"needs_approval""#),
+      key("C", #","state":"missing""#), key("D", ""),
+    ].joined(separator: ",")
+    script.answers["agents --json"] = Say.agents(
+      Say.agent("codex", "Codex", #""connected":true,"projects":[\#(projects)]"#))
+    await store.lookAround()
+    try await screen.press("Codex")
+    try await screen.expect(
+      "GitHub · shop · not approved yet", "GitHub · shop · not in your vault yet")
+  }
+
+  func testAnAgentIsCheckedByItself() async throws {
+    script.answers["agents --json"] = Say.agents(
+      Say.agent(
+        "codex", "Codex",
+        #""connected":true,"problem":{"text":"Codex does not run aquaman's hook until you trust it"}"#
+      ))
+    script.answers["coder doctor"] = (0, #"{"ok":true,"issues":0,"checks":[]}"#)
+    await store.lookAround()
+    try await screen.press("Codex")
+    try await screen.expect("Needs a look", "until you trust it")
+    try await screen.press("Check connection")
+    try await screen.expect("Connection checked")
+    XCTAssertEqual(asked("coder doctor"), [["coder", "doctor", "--agent", "codex", "--json"]])
+  }
+
+  func testAnAgentThatDidNotAnswerIsNotCalledConnected() async throws {
+    script.answers["agents --json"] = Say.agents(
+      Say.agent("hermes", "Hermes", #""connected":null"#))
+    await store.lookAround()
+    try await screen.press("Hermes")
+    try await screen.expect("Did not answer")
+    XCTAssertFalse(screen.shows("Connected"))
+  }
+
+  func testAnAgentHostIsNotConnectedWhileAquamanCannotStart() async throws {
+    script.answers["keys --json"] = Say.keys(running: false)
+    script.answers["agents --json"] = Say.agents(
+      Say.agent("openclaw", "OpenClaw", #""connected":false,"access":"on""#))
+    script.answers["agents connect openclaw --preview"] = (0, Self.plan)
+    await store.lookAround()
+    script.answers["start --json"] = (1, #"{"status":"failed","error":"It did not start"}"#)
+    try await screen.press("OpenClaw")
+    try await screen.press("Connect…")
+    try await screen.expect("It did not start")
+    XCTAssertEqual(asked("agents connect openclaw --accept").count, 0)
+  }
+
+  func testAgentsThatCannotBeReadAreSaidToBe() async throws {
+    script.answers["agents --json"] = (1, "nonsense")
+    await store.readAgents()
+    XCTAssertNotNil(store.notice)
+  }
+
   // MARK: what aquaman wrote
 
   func testWhatWasWrittenIsShownFileByFileAndCanBeTakenOut() async throws {
@@ -422,7 +493,7 @@ import XCTest
     await store.lookAround()
     try await screen.press("Grok Build")
     try await screen.expect(
-      "What aquaman wrote in its settings", "/p/.grok/hooks/aquaman.json",
+      "What aquaman wrote for it", "/p/.grok/hooks/aquaman.json",
       "/p/.cursor/hooks.json", "hooks › PreToolUse: aquaman-coder hook --host grok-build",
       "The rest is yours.")
     XCTAssertFalse(screen.shows("use the switch above"))
@@ -430,7 +501,7 @@ import XCTest
     XCTAssertEqual(outer.revealed, [["/p/.grok/hooks/aquaman.json"]])
 
     try await screen.press("Take it out")
-    try await screen.expect("It did not work", "What aquaman wrote in its settings")
+    try await screen.expect("It did not work", "What aquaman wrote for it")
     script.answers["agents disconnect"] = (
       0, #"{"status":"disconnected","agent":"grok-build","note":"Start Grok Build again"}"#
     )
@@ -440,7 +511,7 @@ import XCTest
     ]
     try await screen.press("Take it out")
     try await screen.expect("Grok Build is no longer connected. Start Grok Build again.")
-    try await screen.gone("What aquaman wrote in its settings")
+    try await screen.gone("What aquaman wrote for it")
     XCTAssertEqual(
       asked("agents disconnect").last, ["agents", "disconnect", "grok-build", "--json"])
   }

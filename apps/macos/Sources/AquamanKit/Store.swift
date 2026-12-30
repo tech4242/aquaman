@@ -167,11 +167,15 @@ public struct Notice: Equatable {
   func connect(_ agent: Agent) async {
     guard let p = plan, p.agent == agent.name else { return }
     await working("Connecting \(agent.title)… This can take a minute.") {
-      guard try await started() else { return }
+      // Only an agent with requests of its own needs the local address; connecting starts aquaman itself.
+      if agent.hasSwitch { guard try await started() else { return } }
       let (r, not) = try await act(
         ["agents", "connect", agent.name] + (p.pluginMay == nil ? [] : ["--accept-capabilities"]),
         done: "connected")
-      if not == nil { plan = nil }
+      if not == nil {
+        plan = nil
+        memory.set(true, forKey: "used")
+      }
       notice =
         not ?? Notice(.done, "\(agent.title) is connected.\(r.note.map { " \($0)." } ?? "")")
     }
@@ -194,7 +198,7 @@ public struct Notice: Equatable {
   func check(_ agent: Agent) async {
     let doctor =
       ["openclaw": ["openclaw", "doctor"], "hermes": ["hermes", "doctor"]][agent.name] ?? [
-        "coder", "doctor",
+        "coder", "doctor", "--agent", agent.name,
       ]
     await working("Checking \(agent.title)…", keepsChecks: true) {
       checks[agent.name] = try await tool.ask(CheckReply.self, doctor + ["--json"])

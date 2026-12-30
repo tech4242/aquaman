@@ -173,6 +173,8 @@ public struct Agent: Codable, Hashable, Identifiable {
     public var service: String
     public var key: String
     public var routed: Bool
+    /// "ready", "needs_approval" or "missing"; nil when that was not asked.
+    public var state: String?
   }
   /// What aquaman wrote into one file of the agent's: the file and the entries, never the rest of it.
   public struct Written: Codable, Hashable {

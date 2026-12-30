@@ -29,7 +29,7 @@ A dialog opens and waits 90 seconds for you; you type the token there, or approv
 | `grok` in the terminal | `~/.grok/hooks/aquaman.json`, which is aquaman's alone |
 | The app | an entry in `~/.cursor/hooks.json`, beside your own |
 
-Setup writes the file of each program that is used on this machine. Start Grok Build again afterwards. If you use both, `grok` says at each start that two hooks did not load: it looks at the app's file too and does not run it.
+Setup writes the file of each program that is used on this machine. Start Grok Build again afterwards, and start `grok` in the project's folder once and trust it: until then it does not read `AGENTS.md`. If you use both, `grok` says at each start that two hooks did not load: it looks at the app's file too and does not run it.
 
 `aquaman coder setup grok-build --uninstall` takes them out again. In the Mac app, the page of Grok Build shows what was written and has a button for it.
 
@@ -46,12 +46,14 @@ rules = [
 ]
 ```
 
+Do this only with the hooks. Without them the second rule would cover every command behind the prefix.
+
 ## Good to know
 
-- **The app's sandbox does not let a command reach aquaman.** A command that needs a key stops there and says so, and the agent can then run it outside the sandbox. The sandbox profiles of the terminal program, `workspace` and `strict`, do let it through on macOS.
+- **The app's sandbox does not let a command reach aquaman.** A command runs there without the key and says so; the agent can then ask to run it outside the sandbox. The sandbox profiles of the terminal program, `workspace` and `strict`, do let it through on macOS.
 - Output of wrapped commands is scrubbed of the injected values. In the terminal program, tokens in the output of its other tools are taken out as well; for the app aquaman can only warn.
 - If the daemon is not running, the hook refuses shell commands in the project instead of running them without their credentials. `aquaman` commands are never refused.
-- `aquaman scan` looks for keys in `~/.cursor/mcp.json` and `~/.grok/config.toml`.
+- `aquaman scan` looks for keys in `~/.cursor/mcp.json` and `~/.grok/config.toml`, and in the files of those names inside your projects.
 - `aquaman coder doctor` checks the hooks.
 
 Tried with the terminal program `grok` 2.0.31 and a stand-in for the model's API: the value set, the output redacted, the exit status kept and a `deny` rule on the command.

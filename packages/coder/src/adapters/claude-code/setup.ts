@@ -4,7 +4,7 @@
  * each tool call.
  *
  * On macOS it also allowlists the aquaman proxy socket for Claude Code's
- * sandbox (v0.15.0+). The sandbox denies every Unix-socket connect by default,
+ * sandbox. The sandbox denies every Unix-socket connect by default,
  * so a sandboxed `aquaman-coder exec` fails with EPERM before it can reach
  * the broker. `sandbox.network.allowUnixSockets` takes exact socket paths
  * (directories match as a prefix; globs don't work) and Claude Code merges
@@ -19,7 +19,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { writeSettings } from '../settings-file.js';
+import { addHook, hasAquaman, readSettings, runsAquaman, withoutAquaman, writeSettings } from '../settings-file.js';
 import { defaultSocketPath } from '../../broker-client.js';
 
 export interface ClaudeSettings {
@@ -28,8 +28,13 @@ export interface ClaudeSettings {
   [key: string]: unknown;
 }
 
+/** Where Claude Code keeps the person's settings and skills. */
+export function claudeDir(home: string = os.homedir()): string {
+  return process.env['CLAUDE_CONFIG_DIR'] || path.join(home, '.claude');
+}
+
 export function defaultSettingsPath(): string {
-  return path.join(os.homedir(), '.claude', 'settings.json');
+  return path.join(claudeDir(), 'settings.json');
 }
 
 export interface SetupOptions {
@@ -40,7 +45,7 @@ export interface SetupOptions {
   /** Override for tests. Default: process.platform. */
   platform?: NodeJS.Platform;
   /**
-   * Set `onFailure: "block"` on the PreToolUse hook (Claude Code >= 2.1.295),
+   * Set `onFailure: "block"` on the PreToolUse hook,
    * so a hook that cannot start or times out blocks the tool call instead of
    * letting it run unwrapped. Opt-in: with it set, an uninstalled or broken
    * `aquaman` blocks every tool call until the hook is removed. `false`
@@ -49,29 +54,11 @@ export interface SetupOptions {
   failClosed?: boolean;
 }
 
-/** First Claude Code release that understands a hook's `onFailure` field. */
-export const ON_FAILURE_MIN_VERSION = '2.1.295';
-
-/** `a >= b` for dotted numeric versions; false if either does not parse. */
-export function versionAtLeast(a: string, b: string): boolean {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  if (pa.length === 0 || pa.some(Number.isNaN) || pb.some(Number.isNaN)) return false;
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d !== 0) return d > 0;
-  }
-  return true;
-}
-
-const isAquamanHook = (h: { command?: string }) =>
-  !!h.command && (h.command.includes('aquaman coder hook') || h.command.includes('aquaman-coder hook'));
-
 /** Does the installed PreToolUse hook block the tool call when it fails? */
 export function claudeHookFailsClosed(settingsPath: string = defaultSettingsPath()): boolean {
   try {
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8')) as ClaudeSettings;
-    return (settings.hooks?.['PreToolUse'] ?? []).some((g) => g.hooks?.some((h) => isAquamanHook(h) && h.onFailure === 'block'));
+    return (settings.hooks?.['PreToolUse'] ?? []).some((g) => g.hooks?.some((h) => runsAquaman(h) && h.onFailure === 'block'));
   } catch {
     return false;
   }
@@ -116,14 +103,13 @@ function realpathLoose(p: string): string {
  * the entry worked only once every symlink in it was resolved), so it does
  * not count here either. Globs are not patterns there and do not count.
  */
-export function socketAllowedByEntry(entry: string, socketPath: string, resolveEntry = false): boolean {
+export function socketAllowedByEntry(entry: string, socketPath: string): boolean {
   if (typeof entry !== 'string' || entry.length === 0 || /[*?[]/.test(entry)) return false;
   const want = realpathLoose(socketPath);
   // Trim trailing slashes without a regex: /\/+$/ backtracks polynomially on
   // an entry ending in many slashes, and entries come from a settings file
   // (CodeQL js/polynomial-redos).
-  // `resolveEntry` is for a list whose reader is not known to need the real path (Codex's).
-  let have = resolveEntry ? realpathLoose(expandHome(entry)) : path.resolve(expandHome(entry));
+  let have = path.resolve(expandHome(entry));
   while (have.length > 1 && have.endsWith('/')) have = have.slice(0, -1);
   return want === have || want.startsWith(have + '/');
 }
@@ -186,10 +172,10 @@ export function sandboxSocketStatus(
  */
 const HOOK_COMMAND = 'aquaman-coder hook';
 
-/** Whether the settings file already runs the aquaman hook, in either spelling. */
+/** Whether the settings file runs the aquaman hook that hands out keys, in either spelling. */
 export function claudeCodeHooksInstalled(settingsPath: string = defaultSettingsPath()): boolean {
   try {
-    return /aquaman(-| )coder hook/.test(fs.readFileSync(settingsPath, 'utf-8'));
+    return hasAquaman(readSettings(settingsPath)?.['hooks']?.['PreToolUse']);
   } catch {
     return false;
   }
@@ -199,44 +185,12 @@ export function installClaudeCodeHooks(opts: SetupOptions = {}): SetupResult {
   const settingsPath = opts.settingsPath ?? defaultSettingsPath();
   const hookCommand = opts.hookCommand ?? HOOK_COMMAND;
 
-  const dir = path.dirname(settingsPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-
-  let before: ClaudeSettings | null = null;
-  let settings: ClaudeSettings = {};
-  if (fs.existsSync(settingsPath)) {
-    const raw = fs.readFileSync(settingsPath, 'utf-8');
-    try {
-      before = JSON.parse(raw) as ClaudeSettings;
-      settings = JSON.parse(raw) as ClaudeSettings;
-    } catch (err) {
-      throw new Error(`Existing ${settingsPath} is not valid JSON: ${(err as Error).message}`);
-    }
-  }
-
+  const before = readSettings(settingsPath) as ClaudeSettings | null;
+  const settings: ClaudeSettings = before ? structuredClone(before) : {};
   settings.hooks = settings.hooks ?? {};
 
   for (const event of ['PreToolUse', 'PostToolUse']) {
-    const list = settings.hooks[event] ?? [];
-    // Match by substring so wrapper-script variants like
-    // "/path/to/wrap aquaman coder hook --debug" still count as installed.
-    // Also matches the legacy `aquaman-coder hook` form so v0.11.x installs
-    // don't get a duplicate appended on upgrade.
-    const alreadyInstalled = list.some((entry) =>
-      entry.hooks?.some((h) =>
-        h.command?.includes('aquaman coder hook') ||
-        h.command?.includes('aquaman-coder hook')
-      )
-    );
-    if (alreadyInstalled) continue;
-
-    list.push({
-      matcher: '*',
-      hooks: [{ type: 'command', command: hookCommand }],
-    });
-    settings.hooks[event] = list;
+    addHook(settings.hooks, event, { matcher: '*', hooks: [{ type: 'command', command: hookCommand }] });
   }
 
   // Fail-closed switch on our PreToolUse handler only: PostToolUse runs after
@@ -244,7 +198,7 @@ export function installClaudeCodeHooks(opts: SetupOptions = {}): SetupResult {
   if (opts.failClosed !== undefined) {
     for (const group of settings.hooks['PreToolUse'] ?? []) {
       for (const h of group.hooks ?? []) {
-        if (!isAquamanHook(h)) continue;
+        if (!runsAquaman(h)) continue;
         if (opts.failClosed) h.onFailure = 'block';
         else delete h.onFailure;
       }
@@ -287,35 +241,17 @@ export function installClaudeCodeHooks(opts: SetupOptions = {}): SetupResult {
  */
 export function uninstallClaudeCodeHooks(opts: SetupOptions = {}): SetupResult {
   const settingsPath = opts.settingsPath ?? defaultSettingsPath();
-  const hookCommand = opts.hookCommand ?? HOOK_COMMAND;
 
   if (!fs.existsSync(settingsPath)) {
     return { path: settingsPath, changed: false, before: null, after: {}, sandboxSocket: 'absent' };
   }
 
-  const raw = fs.readFileSync(settingsPath, 'utf-8');
-  const before = JSON.parse(raw) as ClaudeSettings;
-  const settings = JSON.parse(raw) as ClaudeSettings;
+  const before = readSettings(settingsPath) as ClaudeSettings;
+  const settings = structuredClone(before);
 
   if (settings.hooks) {
-    for (const event of Object.keys(settings.hooks)) {
-      settings.hooks[event] = settings.hooks[event]
-        .map((entry) => ({
-          ...entry,
-          hooks: entry.hooks.filter((h) =>
-            !h.command?.includes(hookCommand) &&
-            !h.command?.includes('aquaman coder hook') &&
-            !h.command?.includes('aquaman-coder hook')
-          ),
-        }))
-        .filter((entry) => entry.hooks.length > 0);
-      if (settings.hooks[event].length === 0) {
-        delete settings.hooks[event];
-      }
-    }
-    if (Object.keys(settings.hooks).length === 0) {
-      delete settings.hooks;
-    }
+    withoutAquaman(settings.hooks);
+    if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
   }
 
   // Remove only the exact socket entry setup adds; leave user-written entries

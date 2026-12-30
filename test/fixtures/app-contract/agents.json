@@ -13,7 +13,7 @@
         {
           "file": "/Users/ada/.openclaw/openclaw.json",
           "lines": [
-            "models › providers › anthropic › baseUrl: http://127.0.0.1:65228/anthropic"
+            "models › providers › anthropic › baseUrl: http://127.0.0.1:63767/anthropic"
           ]
         }
       ],
@@ -32,7 +32,7 @@
           "file": "/Users/ada/.hermes/.env",
           "lines": [
             "AQUAMAN_LOOPBACK_TOKEN: a local token, not the key",
-            "ANTHROPIC_BASE_URL: http://127.0.0.1:65228/anthropic",
+            "ANTHROPIC_BASE_URL: http://127.0.0.1:63767/anthropic",
             "ANTHROPIC_API_KEY: a local token, not the key"
           ]
         }
@@ -50,7 +50,24 @@
           "name": "GITHUB_TOKEN",
           "service": "github",
           "key": "token",
-          "routed": false
+          "routed": false,
+          "state": "ready"
+        },
+        {
+          "project": "shop",
+          "name": "NPM_TOKEN",
+          "service": "npm",
+          "key": "token",
+          "routed": false,
+          "state": "missing"
+        },
+        {
+          "project": "shop",
+          "name": "WAITS",
+          "service": "linear",
+          "key": "key",
+          "routed": false,
+          "state": "needs_approval"
         }
       ],
       "wrote": [

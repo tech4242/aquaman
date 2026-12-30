@@ -1082,6 +1082,9 @@ export function redactDeep(
 
   function walk(v: unknown): unknown {
     if (typeof v === 'string') {
+      // A file in base64 (a PDF an agent read) is no run of a token, and a
+      // marker in its place would be a broken file.
+      if (v.length > LONG_RUN_MAX && patterns === BUILTIN_PATTERNS && v.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(v)) return v;
       const { output, findings } = redact(v, patterns);
       for (const f of findings) {
         aggregate.set(f.kind, (aggregate.get(f.kind) ?? 0) + f.count);

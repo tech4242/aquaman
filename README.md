@@ -163,9 +163,9 @@ When Claude Code or Codex runs a shell command in `~/code/my-app`, aquaman's hoo
 
 **Claude Code sandbox:** it blocks Unix sockets by default, so `aquaman coder setup claude-code` allowlists the proxy socket on macOS (`sandbox.network.allowUnixSockets`). Linux and WSL2 ignore that list; there the setting that works is `sandbox.network.allowAllUnixSockets: true`.
 
-**Grok Build and Antigravity:** in the sandbox of the Grok Build app and of Antigravity a command cannot reach aquaman; it stops with a message, and the agent can ask to run it outside. Guides: [Grok Build](https://aquaman.sh/docs/grok-build/), [Antigravity](https://aquaman.sh/docs/antigravity/).
+**Grok Build and Antigravity:** in the sandbox of the Grok Build app and of Antigravity a command cannot reach aquaman; it runs without its keys and says so, and the agent can ask to run it outside. Guides: [Grok Build](https://aquaman.sh/docs/grok-build/), [Antigravity](https://aquaman.sh/docs/antigravity/).
 
-**Codex:** approve the aquaman hooks in Codex's startup hook review after setup (Codex skips new hooks until you trust them). Its sandbox also blocks the proxy socket by default; `aquaman coder setup codex` prints the `config.toml` permissions profile that allows it. Codex hooks cannot rewrite shell output, so redaction happens inside `aquaman-coder exec`. Details in [`packages/coder/README.md`](packages/coder/README.md#codex).
+**Codex:** approve the aquaman hooks in Codex's startup hook review after setup (Codex skips new hooks until you trust them). Its sandbox also blocks the proxy socket by default; `aquaman coder setup codex` prints the `config.toml` permissions profile that allows it. Output that holds a secret is replaced before Codex reads it.
 
 ### 4. Keep provider keys out of the Hermes process
 

@@ -81,7 +81,7 @@ import { ProjectTokens } from '../core/credentials/project-tokens.js';
 import { AgentAccess } from '../core/credentials/agent-access.js';
 import { activityIn } from './activity.js';
 import { printJson } from './json.js';
-import { CODING, isCoding } from './agent-files.js';
+import { CODING, isCoding, wroteForCoding, type CodingAgent } from './agent-files.js';
 import { registerAgentCommands } from './agents.js';
 import { registerVaultCommand } from './vault.js';
 import { printChecksAsJson } from './checks.js';
@@ -871,14 +871,7 @@ program
 
     // Coder integration
     const projectsYaml = path.join(configDir, 'projects.yaml');
-    const claudeSettings = path.join(os.homedir(), '.claude', 'settings.json');
-    let coderConfigured = fs.existsSync(projectsYaml);
-    if (!coderConfigured && fs.existsSync(claudeSettings)) {
-      try {
-        const raw = fs.readFileSync(claudeSettings, 'utf-8');
-        coderConfigured = raw.includes('aquaman-coder hook') || raw.includes('aquaman coder hook');
-      } catch { /* */ }
-    }
+    const coderConfigured = fs.existsSync(projectsYaml) || (Object.keys(CODING) as CodingAgent[]).some((name) => wroteForCoding(name).length > 0);
     console.log('');
     console.log(`  ${aqua('Coder integration')}`);
     if (coderConfigured) {
@@ -5334,13 +5327,13 @@ const keyCliHelpers: KeyCliHelpers = {
     await logger.initialize();
     return logger.tail(20_000);
   },
-  bringUp: async (json) => {
+  bringUp: async (json, address) => {
     const result: Record<string, any> = { ok: false, version: VERSION, human_steps: [] as string[] };
     const finish = (code: number): never => {
       if (json) printJson(result);
       process.exit(code);
     };
-    await bringUp(result, (line) => { if (!json) console.log(line); }, true, json, finish, true);
+    await bringUp(result, (line) => { if (!json) console.log(line); }, address, json, finish, true);
     result['ok'] = true;
     return result;
   },

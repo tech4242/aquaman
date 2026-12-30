@@ -665,17 +665,33 @@ struct AgentPage: View {
         }
         Section(agent.access == "off" ? "What it can use once you turn it on" : "What it can use") {
           if uses.isEmpty {
-            Small("Nothing yet.")
+            if agent.connected == true, !agent.hasSwitch {
+              Card {
+                HStack(alignment: .firstTextBaseline) {
+                  VStack(alignment: .leading, spacing: 5) {
+                    Text(
+                      "Nothing yet. Open one of your projects in \(agent.title) and tell it this. It then asks you for each key it needs."
+                    ).fixedSize(horizontal: false, vertical: true)
+                    Text(Self.say).font(.system(size: 13, weight: .semibold)).textSelection(
+                      .enabled)
+                  }
+                  Spacer(minLength: 4)
+                  CopyButton("Copy", Self.say)
+                }.padding(13)
+              }
+            } else {
+              Small("Nothing yet.")
+            }
           } else {
             Rows(uses) { u in
               Row(
-                title: u.title, detail: u.detail, dot: agent.access == "off" ? .secondary : .green,
+                title: u.title, detail: u.detail, dot: agent.access == "off" ? .secondary : u.dot,
                 open: nil)
             }
           }
         }
         if let wrote = agent.wrote, !wrote.isEmpty {
-          Section("What aquaman wrote in its settings") { Changes(store: store, agent: agent) }
+          Section("What aquaman wrote for it") { Changes(store: store, agent: agent) }
         }
         if agent.hasSwitch {
           let mine = (store.activity ?? []).filter { $0.caller == "agent:\(agent.name)" }.prefix(8)
@@ -701,6 +717,8 @@ struct AgentPage: View {
       }
     }
   }
+  /// What a person says to an agent to begin. aquaman's skill tells it the rest.
+  static let say = "Set this project up with aquaman"
   private var held: [FoundKey] { store.held(by: agent) }
   private var how: String {
     if agent.access == "off" {
@@ -721,17 +739,22 @@ struct AgentPage: View {
     var id: String { title + detail }
     var title: String
     var detail: String
+    var dot: Color = .green
   }
   private var uses: [Use] {
     (agent.routes ?? []).map { r in
       Use(title: serviceName(r), detail: "Requests go through aquaman")
     }
       + (agent.projects ?? []).map { p in
-        Use(
-          title: p.name,
-          detail:
-            "\(serviceName(p.service)) · \(p.project)\(p.routed ? " · the app gets a local token" : "")"
-        )
+        let (note, dot): (String, Color) =
+          switch p.state {
+          case "ready": (p.routed ? " · the app gets a local token" : "", .green)
+          case "needs_approval": (" · not approved yet", .orange)
+          case "missing": (" · not in your vault yet", .orange)
+          default: (p.routed ? " · the app gets a local token" : "", .secondary)
+          }
+        return Use(
+          title: p.name, detail: "\(serviceName(p.service)) · \(p.project)\(note)", dot: dot)
       }
   }
 }

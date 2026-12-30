@@ -13,6 +13,8 @@ import { createCredentialProxy, createServiceRegistry, createBrokerScope, type C
 import { MemoryStore } from 'aquaman-core';
 import { AgentAccess } from '../../packages/proxy/src/core/credentials/agent-access.js';
 import { ProjectTokens } from '../../packages/proxy/src/core/credentials/project-tokens.js';
+import { CODING_AGENTS, HOSTS } from 'aquaman-coder';
+import { CODING } from '../../packages/proxy/src/cli/agent-files.js';
 import { PLUGIN_MAY } from '../../packages/proxy/src/cli/connect.js';
 import { expectAppContract } from '../helpers/app-contract.js';
 import { fakeOpenClawCalls, fakeOpenClawPatches, installFakeOpenClaw } from '../helpers/fake-openclaw.js';
@@ -81,6 +83,12 @@ describe('aquaman agents connect', () => {
     const again = await run('agents', 'connect', 'openclaw', '--preview', '--json');
     expect([again.json.plugin_may, again.json.changes.length]).toEqual([undefined, 2]);
     expect((await run('agents', 'connect', 'openclaw', '--json')).code).toBe(0);
+  }, 60_000);
+
+  it.each(['openclaw', 'hermes'])('%s refuses the settings: that is said, and it is not called connected', async (host) => {
+    if (host === 'openclaw') installFakeOpenClaw(bin, { version: '2026.12.23', refusePatch: 'not today' }); else installFakeHermes(bin, { refuseKey: 'ANTHROPIC_BASE_URL' });
+    const r = await run('agents', 'connect', host, '--accept-capabilities', '--json');
+    expect([r.code, r.json.status, r.json.code]).toEqual([1, 'failed', 'host_not_changed']);
   }, 60_000);
 
   it('OpenClaw: without the person\'s consent nothing is installed and nothing is changed', async () => {
@@ -155,7 +163,9 @@ describe('aquaman agents connect', () => {
     program(command, '2.1.358');
     expect((await run('agents', 'connect', name, '--json')).json.code).toBe('coder_missing');
     coder();
-    expect((await run('agents', 'connect', name, '--preview', '--json')).json.after).toEqual([expect.stringMatching(name === 'codex' ? /trust the aquaman hooks/ : /^Start (Claude Code|Grok Build|Antigravity) again/)]);
+    const { after } = (await run('agents', 'connect', name, '--preview', '--json')).json;
+    expect(after[0]).toMatch(name === 'codex' ? /trust the aquaman hooks/ : /^Start (Claude Code|Grok Build|Antigravity) again/);
+    expect(after.at(-1)).toMatch(/in a project's folder: Set this project up with aquaman$/);
     expect(fs.existsSync(path.join(home, file))).toBe(false);
     if (name === 'claude-code') fs.writeFileSync(path.join(home, file), '{"model":"mine"}');
     const r = await run('agents', 'connect', name, '--json');
@@ -163,19 +173,63 @@ describe('aquaman agents connect', () => {
     const text = fs.readFileSync(path.join(home, file), 'utf-8');
     expect(text).toContain('coder hook');
     if (name === 'claude-code') expect(JSON.parse(text).model).toBe('mine');
-    expect((await run('agents', '--json')).json.agents).toEqual([expect.objectContaining({ name, connected: true, wrote: [{ file: path.join(home, file), lines: expect.arrayContaining([expect.stringMatching(/PreToolUse: aquaman-coder hook/)]) }] })]);
+    expect((await run('agents', '--json')).json.agents).toEqual([expect.objectContaining({ name, connected: true, wrote: [
+      { file: path.join(home, file), lines: expect.arrayContaining([expect.stringMatching(/PreToolUse: aquaman-coder hook/)]) },
+      { file: path.join(home, name === 'claude-code' ? '.claude' : '.agents', 'skills/aquaman-credentials/SKILL.md'), lines: [expect.stringContaining('how to ask you')] },
+    ] })]);
+    // What the agent does with it is the coder's to know, and is passed on.
+    expect((await run('agents', '--json')).json.agents[0].problem?.text).toEqual(name === 'codex' ? expect.stringContaining('until you trust it') : undefined);
     const back = await run('agents', 'disconnect', name, '--json');
-    expect([back.code, back.json]).toEqual([0, { v: 1, status: 'disconnected', agent: name, note: expect.stringContaining('stay as they are') }]);
+    expect([back.code, back.json]).toEqual([0, { v: 1, status: 'disconnected', agent: name, note: expect.stringContaining('Your keys stay in your vault') }]);
     expect((await run('agents', '--json')).json.agents).toEqual([expect.objectContaining({ name, connected: false, wrote: [] })]);
     if (name === 'claude-code') expect(JSON.parse(fs.readFileSync(path.join(home, file), 'utf-8'))).toEqual({ model: 'mine' });
     expect((await run('agents', 'disconnect', 'hermes', '--json')).json).toMatchObject({ status: 'failed', code: 'has_switch', fix: 'Run: aquaman agents off hermes' });
   }, 60_000);
+
+  it('an agent that has the hook, and no program or an older one behind it, is not called fine', async () => {
+    program('claude', '2.1.358');
+    fs.writeFileSync(path.join(home, '.claude/settings.json'), '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"aquaman-coder hook"}]}]}}');
+    const agent = async () => (await run('agents', '--json')).json.agents[0];
+    expect(await agent()).toMatchObject({ connected: true, problem: { text: expect.stringContaining('not installed'), fix: 'npm install -g aquaman-coder' } });
+    program('aquaman-coder', '{"version":"1.1.3","projects":[]}');
+    expect(await agent()).toMatchObject({ connected: true, problem: { text: expect.stringContaining('older than this aquaman'), fix: 'npm install -g aquaman-coder' } });
+    fs.writeFileSync(path.join(home, '.claude/settings.json'), '{}');
+    expect(await agent()).not.toHaveProperty('problem');
+  }, 60_000);
+
+  it('connecting a coding agent leaves the local address switched off, which only apps and agent hosts need', async () => {
+    program('claude', '2.1.358');
+    coder();
+    await proxy.stop();
+    const config = path.join(home, 'config.yaml');
+    fs.writeFileSync(config, `credentials:\n  backend: encrypted-file\naudit:\n  enabled: true\n  logDir: ${home}/audit\n`, { mode: 0o600 });
+    // Nobody gave the vault's password, so aquaman cannot be started, and a hook without it would refuse every command.
+    expect((await run('agents', 'connect', 'claude-code', '--json')).code).not.toBe(0);
+    expect(fs.existsSync(path.join(home, '.claude/settings.json'))).toBe(false);
+    expect(fs.readFileSync(config, 'utf-8')).not.toContain('loopback');
+  }, 60_000);
+
+  it('the two packages agree on where each agent keeps its settings and skills', async () => {
+    const env = { HOME: process.env['HOME'], CLAUDE_CONFIG_DIR: '/c', CODEX_HOME: '/x', GROK_HOME: '/g' };
+    for (const vars of [{}, env]) {
+      const kept = { ...process.env };
+      Object.assign(process.env, vars);
+      try {
+        for (const name of CODING_AGENTS) {
+          for (const file of HOSTS[name].paths()) expect(CODING[name].files(), name).toContain(file);
+          expect(CODING[name].skills()).toBe(HOSTS[name].skills(os.homedir()));
+          expect(CODING[name].title).toBe(HOSTS[name].title);
+        }
+      } finally { for (const k of Object.keys(env)) if (kept[k] === undefined) delete process.env[k]; else process.env[k] = kept[k]; }
+    }
+  });
 
   it('a hook that cannot be written is not called connected', async () => {
     program('claude', '2.1.358');
     coder();
     fs.writeFileSync(path.join(home, '.claude/settings.json'), '{ not json');
     expect(await run('agents', 'connect', 'claude-code', '--json')).toMatchObject({ code: 1, json: { status: 'failed', code: 'hook_not_installed' } });
+    expect(await run('agents', 'disconnect', 'claude-code', '--json')).toMatchObject({ code: 1, json: { status: 'failed', code: 'hook_not_removed' } });
     expect(fs.readFileSync(path.join(home, '.claude/settings.json'), 'utf-8')).toBe('{ not json');
     expect((await run('agents', 'connect', 'constructor', '--json')).json.code).toBe('agent_invalid');
   }, 60_000);

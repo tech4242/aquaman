@@ -28,7 +28,7 @@ A dialog opens and waits 90 seconds for you; you type the token there, or approv
 
 ## The sandbox
 
-Antigravity's terminal sandbox does not let a command reach aquaman, and no setting opens it for one program. A command that needs a key stops there and says so; the agent can then ask to run it outside the sandbox (`BypassSandbox`), which your permissions decide. `aquaman coder doctor` tells you when the sandbox is switched on in the settings of the terminal program (`enableTerminalSandbox`).
+Antigravity's terminal sandbox does not let a command reach aquaman, and no setting opens it for one program. A command runs there without the key and says so; the agent can then ask to run it outside the sandbox (`BypassSandbox`), which your permissions decide. `aquaman coder doctor` tells you when the sandbox is switched on in the settings of the terminal program (`enableTerminalSandbox`).
 
 ## Your permission rules
 
@@ -38,11 +38,13 @@ The hook approves nothing. A `deny` rule on a command still stops it when aquama
 { "permissions": { "allow": ["command(npm test)", "command(aquaman-coder exec)", "command(exit)"] } }
 ```
 
+Do this only with the hooks. Without them the second rule would cover every command behind the prefix.
+
 ## Good to know
 
 - Output of wrapped commands is scrubbed of the injected values, and tokens in the output of Antigravity's other tools are taken out before the model reads them.
 - If the daemon is not running, the hook refuses shell commands in the project instead of running them without their credentials. `aquaman` commands are never refused.
-- `aquaman scan` looks for keys in `~/.gemini/config/mcp_config.json`.
+- `aquaman scan` looks for keys in `~/.gemini/config/mcp_config.json`, and in `.agents/mcp_config.json` inside your projects.
 - `aquaman coder doctor` checks the hooks.
 
 Tried with the terminal program `agy` 1.6.5 and a stand-in for the model's API: the value set, the output redacted, the exit status kept, a `deny` rule on the command, and the message in the sandbox.
