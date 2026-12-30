@@ -5,6 +5,7 @@
  */
 
 import type { Command } from 'commander';
+import { shownVaults } from '../core/credentials/vaults.js';
 import { vaultCliEnv } from '../core/credentials/vault-cli.js';
 import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -69,7 +70,7 @@ function buildDeps(proxyPost: ProxyPost): UnlockDeps {
   let bw: string | null | undefined;
   const bwPath = () => (bw === undefined ? (bw = findBw()) : bw);
   return {
-    backend: loadConfig().credentials.backend,
+    backend: shownVaults(getConfigDir(), loadConfig().credentials.backend)?.added.includes('bitwarden') ? 'bitwarden' : loadConfig().credentials.backend,
     // `bw` reads the master password from stdin and asks for it on stderr.
     isTerminal: process.stdin.isTTY === true && process.stderr.isTTY === true,
     shellSession: process.env['BW_SESSION'] || undefined,

@@ -90,6 +90,38 @@ public struct AgentKey: Codable, Hashable, Identifiable {
   var called: String { hostTitle(host) + (profile.map { " (\($0))" } ?? "") }
 }
 
+/// A vault aquaman can use, as `aquaman vault --json` has it.
+public struct Vault: Codable, Hashable, Identifiable {
+  public var name: String
+  public var title: String
+  /// Holds aquaman's own records too, so it cannot be taken off.
+  public var main: Bool
+  public var added: Bool
+  /// Keys that are moved from now on go here.
+  public var newKeys: Bool
+  /// What it takes is on this Mac already.
+  public var found: Bool
+  /// Reading it can make it ask the person.
+  public var asks: Bool
+  /// What has to be there first.
+  public var needs: String?
+  public var id: String { name }
+  var used: Bool { main || added }
+  /// Where what is in it is kept. One with an account keeps a copy elsewhere, and that is said.
+  var place: String {
+    switch name {
+    case "keychain": "On this Mac"
+    case "keepassxc", "encrypted-file": "A file on this Mac"
+    case "vault": "On your server"
+    default: "Syncs with your account"
+    }
+  }
+  /// What installs its command line tool.
+  var install: String? {
+    ["1password": "brew install 1password-cli", "bitwarden": "brew install bitwarden-cli"][name]
+  }
+}
+
 public struct KeysReply: Codable, Equatable {
   public struct Daemon: Codable, Equatable {
     public var running: Bool
@@ -101,6 +133,7 @@ public struct KeysReply: Codable, Equatable {
   public var backend: String
   /// Reading this vault can make it ask the person, so the app reads it only when they want that.
   public var vaultAsks: Bool
+  public var vaults: [Vault]
   public var error: String?
   public var fix: String?
   public var keys: [VaultKey]
@@ -114,6 +147,8 @@ public struct VaultReply: Codable, Equatable {
     public var key: String
     /// An item of the person's own, which aquaman only reads.
     public var linked: Bool
+    /// The name of the vault it is in.
+    public var vault: String
     /// The key agents get for this service.
     public var shared: Bool
     public var projects: [String]
@@ -156,6 +191,9 @@ public struct Outcome: Codable {
   public var reason: String?
   public var note: String?
   public var pluginInstall: String?
+  /// How many keys a vault that was added had, and how many of them stay unused.
+  public var found: Int?
+  public var left: Int?
   public var copies: [String]?
   public var results: [One]?
   public var humanSteps: [String]?

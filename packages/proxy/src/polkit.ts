@@ -103,6 +103,16 @@ export const POLKIT_ACTIONS = {
     message: 'aquaman: let $(agent) use your stored keys again. You ended its access before. Cancel if you did not expect this.',
     details: ['agent'],
   },
+  'vault-add': {
+    description: 'Let aquaman use another vault as well',
+    message: 'aquaman: use $(vault) as well. Keys that aquaman stored there before are used again, and new keys can be stored there. Cancel if you did not expect this.',
+    details: ['vault'],
+  },
+  'vault-use': {
+    description: 'Store new keys in another vault',
+    message: 'aquaman: store new keys in $(vault) from now on. Keys that are stored already stay where they are. Cancel if you did not expect this.',
+    details: ['vault'],
+  },
   'audit-accept': {
     description: 'Accept the audit log as it is',
     message: 'aquaman: accept the audit log as it is now, $(log) entries. Entries that are missing are then no longer reported by aquaman audit verify. Cancel if you did not expect this.',

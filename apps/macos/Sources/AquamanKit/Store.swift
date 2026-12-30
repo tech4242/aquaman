@@ -3,7 +3,8 @@ import Foundation
 
 /// What the window shows.
 public enum Page: Hashable {
-  case overview, keys, vault, activity, feedback, settings
+  case overview, keys, activity, feedback, settings
+  case vault(String)
   case agent(String)
 }
 
@@ -145,6 +146,43 @@ public struct Notice: Equatable {
         notice = Notice(.problem, now.error!, fix: now.fix)
       }
     } catch { show(error) }
+  }
+
+  /// Adds a vault, or has new keys stored in one. A person says yes in aquaman's own window.
+  func add(_ v: Vault) async {
+    await change(v, "add", "added") { r in
+      let found = r.found ?? 0
+      let left = r.left ?? 0
+      return "\(v.title) is added."
+        + (found > 0
+          ? " \(plural(found, "key")) that aquaman stored there before can be used again." : "")
+        + (left > 0
+          ? " \(plural(left, "key")) there cannot be used, because another vault has one of that name."
+          : "")
+    }
+  }
+  func useForNewKeys(_ v: Vault) async {
+    await change(v, "use", "used") { _ in "Keys you move from now on go to \(v.title)." }
+  }
+  func remove(_ v: Vault) async {
+    await change(v, "remove", "removed") { _ in
+      "\(v.title) is no longer used. What is in it stays in it, and works again when you add it again."
+    }
+  }
+  private func change(
+    _ v: Vault, _ what: String, _ word: String, said: (Outcome) -> String
+  ) async {
+    let asks = what != "remove"
+    await working(asks ? "Answer the question that just appeared…" : "Taking \(v.title) off…") {
+      guard try await started() else { return }
+      let (r, not) = try await act(
+        ["vault", what, v.name] + (asks ? ["--timeout", Self.waits] : []), done: word)
+      notice = not ?? Notice(.done, said(r))
+      // What it holds is another list now, also for a vault that asks before it is read.
+      if not == nil { held = nil }
+    }
+    if asks { attention() }
+    await readVault()
   }
 
   /// Asks what connecting would change. Nothing is changed by that.

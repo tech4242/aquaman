@@ -46,6 +46,17 @@
   "vault": [
     "--json"
   ],
+  "vault add": [
+    "--json",
+    "--timeout"
+  ],
+  "vault use": [
+    "--json",
+    "--timeout"
+  ],
+  "vault remove": [
+    "--json"
+  ],
   "audit tail": [
     "--json",
     "-n"

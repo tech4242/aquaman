@@ -457,6 +457,13 @@ export class CredentialProxy {
     return undefined;
   }
 
+  /** `locked` or `unlocked` for the vault a session opens, the main one or an added one; nothing where there is none. */
+  private vaultHealth(): { vault?: string } {
+    const { store } = this.options;
+    const state = store.vaultState?.() ?? store.vaults?.sessionState();
+    return state === undefined ? {} : { vault: state };
+  }
+
   async start(): Promise<void> {
     if (this.running) {
       throw new Error('Credential proxy already running');
@@ -870,7 +877,7 @@ export class CredentialProxy {
         // Only over the socket, and only for a backend a person unlocks:
         // whether reads are refused until `aquaman unlock`. Answered from
         // memory, so a health check never starts the vault's CLI.
-        ...(!operator || !this.options.store.vaultState ? {} : { vault: this.options.store.vaultState() }),
+        ...(operator ? this.vaultHealth() : {}),
       }));
       return;
     }
@@ -950,9 +957,14 @@ export class CredentialProxy {
       const unlock = endpoint === 'vault.unlock';
       await (unlock ? handleVaultUnlock : handleVaultLock)(req, res, {
         operator,
-        store: this.options.store,
+        // The main vault when it takes a session, else the added one that does.
+        store: this.options.store.adoptSession ? this.options.store : (await this.options.store.vaults?.sessionVault()) ?? this.options.store,
         refusals: this.unlockRefusals,
-        onUnlocked: () => this.options.onVaultUnlocked?.(),
+        onUnlocked: () => {
+          this.options.onVaultUnlocked?.();
+          // A vault that was locked when it was added is looked through now.
+          if (!this.options.store.adoptSession) void this.options.store.vaults?.lookAgain('bitwarden').catch(() => { /* `aquaman vault add bitwarden` does it again */ });
+        },
         audit: (error) => this.emitRequest({
           id: requestId, service: 'aquaman-vault', method: unlock ? 'VAULT_UNLOCK' : 'VAULT_LOCK', path: vaultPath,
           timestamp: new Date(), authenticated: false, statusCode: error ? 403 : 200, error,
@@ -1011,8 +1023,10 @@ export class CredentialProxy {
       }
       this.cacheDrops.push(now);
       const store = this.options.store as { flush?: () => void };
-      const cached = typeof store.flush === 'function';
-      if (cached) store.flush!();
+      const several = this.options.store.vaults !== undefined && (await this.options.store.vaults.names().catch(() => null))?.added.length !== 0;
+      const cached = typeof store.flush === 'function' || several;
+      store.flush?.();
+      this.options.store.vaults?.forget();
       this.options.projectTokens?.forget();
       this.options.agentAccess?.forget();
       this.emitRequest({
@@ -2798,7 +2812,7 @@ export class CredentialProxy {
     // A locked vault is answered before any dialog, from memory: the person
     // would be asked for a value or an approval that cannot be stored or
     // checked until they have unlocked it.
-    if (this.options.store.vaultState?.() === 'locked') {
+    if (this.options.store.vaultState?.() === 'locked' || await this.options.store.vaults?.lockedForNew().catch(() => false)) {
       reply(503, { error: 'The vault is locked, so nothing can be stored or approved yet', fix: VAULT_UNLOCK_FIX, code: VAULT_LOCKED_CODE });
       return;
     }

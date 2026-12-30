@@ -8,16 +8,86 @@
   },
   "backend": "encrypted-file",
   "vault_asks": false,
+  "vaults": [
+    {
+      "name": "encrypted-file",
+      "title": "Encrypted file",
+      "main": true,
+      "added": false,
+      "new_keys": true,
+      "found": true,
+      "asks": false
+    },
+    {
+      "name": "keychain",
+      "title": "Mac Keychain",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": true,
+      "asks": false
+    },
+    {
+      "name": "1password",
+      "title": "1Password",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": true,
+      "needs": "1Password's command line tool, op"
+    },
+    {
+      "name": "bitwarden",
+      "title": "Bitwarden",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": true,
+      "needs": "Bitwarden's command line tool, bw"
+    },
+    {
+      "name": "keepassxc",
+      "title": "KeePassXC",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": false,
+      "needs": "Your .kdbx file and its key file, named in config.yaml"
+    },
+    {
+      "name": "keeper",
+      "title": "Keeper",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": true,
+      "needs": "Keeper's command line tool, and keeperFolderUid in config.yaml"
+    },
+    {
+      "name": "vault",
+      "title": "HashiCorp Vault",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": false,
+      "needs": "Your server's address and a token, in config.yaml"
+    }
+  ],
   "keys": [
     {
-      "id": "49c92f3e",
+      "id": "52b4225a",
       "project": "shop",
       "service": "openai",
       "key": "api_key_shop",
       "file": "/Users/ada/shop/.env",
       "name": "OPENAI_API_KEY",
       "address": "OPENAI_BASE_URL",
-      "made": "2026-12-29T17:24:50.862Z",
+      "made": "2026-12-30T14:26:13.352Z",
       "state": "ok",
       "uses_today": 0
     }

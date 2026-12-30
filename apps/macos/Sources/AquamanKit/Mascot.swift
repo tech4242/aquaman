@@ -1,60 +1,294 @@
 import AppKit
 import SwiftUI
 
-/// A small mark for each agent, drawn for this app in the squares of the octopus. No one's logo.
-enum AgentMark {
-  static let all: [String: (color: UInt32, rows: [String])] = [
-    "openclaw": (
-      0xE5484D,
+/// A mark for each agent and vault: what its own icon looks like, drawn again in squares, 16 by 16.
+enum Mark {
+  static let all: [String: (colors: [Character: UInt32], rows: [String])] = [
+    "1password": (
+      ["b": 0x1A6FE8, "w": 0xFFFFFF],
       [
-        ".xx...xx.", "xx.....xx", "xx..x..xx", "xxx.x.xxx", ".xxxxxxx.", "..xxxxx..", "...xxx...",
-        "..xx.xx..",
+        ".....bbbbbb.....",
+        "...bbbbbbbbbb...",
+        "..bbbbwwwwbbbb..",
+        ".bbbwwwwwwwwbbb.",
+        ".bbwwwwbbwwwwbb.",
+        "bbbwwwbbbbwwwbbb",
+        "bbwwwwbbbbwwwwbb",
+        "bbwwwwwbbbwwwwbb",
+        "bbwwwwbbbwwwwwbb",
+        "bbwwwwbbbbwwwwbb",
+        "bbbwwwbbbbwwwbbb",
+        ".bbwwwwbbwwwwbb.",
+        ".bbbwwwwwwwwbbb.",
+        "..bbbbwwwwbbbb..",
+        "...bbbbbbbbbb...",
+        ".....bbbbbb.....",
+      ]
+    ),
+    "bitwarden": (
+      ["b": 0x175DDC, "w": 0xFFFFFF],
+      [
+        "..bbbbbbbbbbbb..",
+        ".bbbbbbbbbbbbbb.",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbwwwwwwwwbbbb",
+        "bbbbwwwwbbbwbbbb",
+        "bbbbwwwwbbbwbbbb",
+        "bbbbwwwwbbbwbbbb",
+        "bbbbwwwwbbbwbbbb",
+        "bbbbwwwwbbbwbbbb",
+        "bbbbwwwwbbbwbbbb",
+        "bbbbbwwwbbwbbbbb",
+        "bbbbbwwwbbwbbbbb",
+        "bbbbbbwwbwbbbbbb",
+        "bbbbbbbwwbbbbbbb",
+        ".bbbbbbbbbbbbbb.",
+        "..bbbbbbbbbbbb..",
+      ]
+    ),
+    "keepassxc": (
+      ["g": 0x6CBF4B, "d": 0x243B2A],
+      [
+        ".....gggggg.....",
+        "...gggddddggg...",
+        "..ggdddggdddgg..",
+        ".ggdddggggdddgg.",
+        ".gdddggddggdddg.",
+        "ggdddggddggdddgg",
+        "gddddggggggddddg",
+        "gdddddggggdddddg",
+        "gddddddggddddddg",
+        "gddddddggddddddg",
+        "ggdddddggggdddgg",
+        ".gdddddggdddddg.",
+        ".ggddddggggddgg.",
+        "..ggdddggdddgg..",
+        "...gggddddggg...",
+        ".....gggggg.....",
+      ]
+    ),
+    "keeper": (
+      ["k": 0x1B1B1D, "y": 0xFFC700],
+      [
+        "..kkkkkkkkkkkk..",
+        ".kkkkkkkkkkkkkk.",
+        "kkkkkkkkkkkkkkkk",
+        "kkkyykkkkkyyykkk",
+        "kkkyykkkkyyykkkk",
+        "kkkyykkkyyykkkkk",
+        "kkkyykkyyykkkkkk",
+        "kkkyykyyykkkkkkk",
+        "kkkyykyyykkkkkkk",
+        "kkkyykkyyykkkkkk",
+        "kkkyykkkyyykkkkk",
+        "kkkyykkkkyyykkkk",
+        "kkkyykkkkkyyykkk",
+        "kkkkkkkkkkkkkkkk",
+        ".kkkkkkkkkkkkkk.",
+        "..kkkkkkkkkkkk..",
+      ]
+    ),
+    "vault": (
+      ["k": 0x1B1B1D, "y": 0xFFD814],
+      [
+        "..kkkkkkkkkkkk..",
+        ".kkkkkkkkkkkkkk.",
+        "kkkkkkkkkkkkkkkk",
+        "kyyyyyyyyyyyyyyk",
+        "kkyyyyyyyyyyyykk",
+        "kkkyykykkykyykkk",
+        "kkkyykykkykyykkk",
+        "kkkkyyyyyyyykkkk",
+        "kkkkyyykkyyykkkk",
+        "kkkkkyykkyykkkkk",
+        "kkkkkkyyyykkkkkk",
+        "kkkkkkyyyykkkkkk",
+        "kkkkkkkyykkkkkkk",
+        "kkkkkkkyykkkkkkk",
+        ".kkkkkkkkkkkkkk.",
+        "..kkkkkkkkkkkk..",
+      ]
+    ),
+    "keychain": (
+      ["g": 0xE3AE34, "d": 0xB9831A, "s": 0xB4BBC4, "t": 0x858D98],
+      [
+        "................",
+        "..........sss...",
+        "..gggg...sssst..",
+        ".gggggg.sst.tst.",
+        "gggddggdss...st.",
+        "ggd..ggdss..sst.",
+        "ggd..ggd.sssst..",
+        "ggggggd..ssst...",
+        ".ggggd....st....",
+        "..ggd.....sts...",
+        "..ggd.....sst...",
+        "..gggd....st....",
+        "..gggd....sts...",
+        "..ggd.....sst...",
+        "..gggd.....t....",
+        "...gd...........",
+      ]
+    ),
+    "encrypted-file": (
+      ["p": 0xDCE7EA, "e": 0x7FA3AE, "k": 0x2B6777],
+      [
+        "..eeeeeeee......",
+        "..eppppppee.....",
+        "..eppppppepe....",
+        "..eppppppeppe...",
+        "..eppppppeeeee..",
+        "..eppkkkkpppee..",
+        "..epkkppkkppee..",
+        "..epkppppkppee..",
+        "..ekkkkkkkkpee..",
+        "..ekkkppkkkpee..",
+        "..ekkkppkkkpee..",
+        "..ekkkkkkkkpee..",
+        "..ekkkkkkkkpee..",
+        "..epppppppppee..",
+        "..eeeeeeeeeeee..",
+        "................",
+      ]
+    ),
+    "openclaw": (
+      ["r": 0xF04E43, "d": 0xB92F2A, "k": 0x14171C, "t": 0x3FE0C8],
+      [
+        "....r......r....",
+        ".....r....r.....",
+        ".....rrrrrr.....",
+        "...rrrrrrrrrr...",
+        "..rrrrrrrrrrrr..",
+        "..rrrkkrrkkrrr..",
+        "r.rrrktrrktrrr.r",
+        "rrrrrrrrrrrrrrrr",
+        "rrrrrrrrrrrrrrrr",
+        "rr.rrrrrrrrrr.rr",
+        "...rrrrrrrrrr...",
+        "...drrrrrrrrd...",
+        "....drrrrrrd....",
+        ".....dddddd.....",
+        ".....rr..rr.....",
+        ".....dd..dd.....",
       ]
     ),
     "hermes": (
-      0xD9A521,
+      ["g": 0xC98F14, "y": 0xF5C542, "s": 0xE0A92B],
       [
-        "xx.....xx", "xxx...xxx", ".xxx.xxx.", "xxxxxxxxx", ".xxxxxxx.", "...xxx...", "..xx.xx..",
-        "..x...x..",
+        ".......gg.......",
+        "......gyyg......",
+        ".......gg.......",
+        "gyyyyy.gg.yyyyyg",
+        ".gyyyyyggyyyyyg.",
+        "..ggyyyggyyygg..",
+        "....gggggggg....",
+        ".....ssggss.....",
+        "....ss.gg.ss....",
+        ".....ssggss.....",
+        "......sggs......",
+        ".....ssggss.....",
+        ".....s.gg.s.....",
+        ".....ssggss.....",
+        ".......gg.......",
+        ".......gg.......",
       ]
     ),
     "claude-code": (
-      0xD97757,
+      ["c": 0xD97757, "k": 0x1D1A18],
       [
-        "....x....", ".x..x..x.", "..x.x.x..", "...xxx...", "xxxxxxxxx", "...xxx...", "..x.x.x..",
-        ".x..x..x.", "....x....",
+        "................",
+        "................",
+        "................",
+        "..cccccccccccc..",
+        "..cccccccccccc..",
+        "..cckcccccckcc..",
+        "..cckcccccckcc..",
+        "cccccccccccccccc",
+        "cccccccccccccccc",
+        "..cccccccccccc..",
+        "..cccccccccccc..",
+        "...c.c....c.c...",
+        "...c.c....c.c...",
+        "................",
+        "................",
+        "................",
       ]
     ),
     "codex": (
-      0x10A37F,
+      ["b": 0x5A8BFF, "v": 0x7A5CF5, "w": 0xFFFFFF],
       [
-        ".xxxxxxx.", "x.......x", "x.x.....x", "x..x....x", "x...x...x", "x..x....x", "x.x..xx.x",
-        "x.......x", ".xxxxxxx.",
+        ".......bb.......",
+        "......bbbb......",
+        ".....bbbbbb.....",
+        "..bbbbbbbbbbbb..",
+        ".bbbbbbbbbbbbbv.",
+        ".bbbwwbbbbbbbvv.",
+        ".bbbbwwbbbbbvvv.",
+        ".bbbbbwwbbvvvvv.",
+        ".bbbbbwwbvvvvvv.",
+        ".bbbbwwbvvvvvvv.",
+        ".bbbwwbvwwwwvvv.",
+        ".bbbbvvvvvvvvvv.",
+        "..bbvvvvvvvvvv..",
+        ".....vvvvvv.....",
+        "......vvvv......",
+        ".......vv.......",
       ]
     ),
     "grok-build": (
-      0x8A8F98,
+      ["k": 0x131316, "w": 0xFFFFFF],
       [
-        ".xxxxx..x", "xx.....x.", "x.....x.x", "x....x..x", "x...x...x", "x..x....x", "x.x.....x",
-        ".x.....xx", "x..xxxxx.",
+        "..kkkkkkkkkkkk..",
+        ".kkkkkkkkkkkkkk.",
+        "kkkkkkkkkkkkkwkk",
+        "kkkkkwwwwwwkwkkk",
+        "kkkkwwkkkkkwkkkk",
+        "kkkwwkkkkkwkwkkk",
+        "kkkwkkkkkwkkwkkk",
+        "kkkwkkkkwkkkwkkk",
+        "kkkwkkkwkkkkwkkk",
+        "kkkwkkwkkkkkwkkk",
+        "kkkwkwkkkkkwwkkk",
+        "kkkkwkkkkkwwkkkk",
+        "kkkwkwwwwwwkkkkk",
+        "kkkkkkkkkkkkkkkk",
+        ".kkkkkkkkkkkkkk.",
+        "..kkkkkkkkkkkk..",
       ]
     ),
     "antigravity": (
-      0x4C8BF5,
       [
-        "....x....", "...xxx...", "..xxxxx..", "..xx.xx..", ".xx...xx.", ".xx...xx.", "xx.....xx",
-        "xx.....xx",
+        "r": 0xF0503C, "o": 0xF98B2B, "y": 0xF9C22E, "g": 0x3BB35A, "t": 0x2FA6C9, "b": 0x3E82F7,
+        "w": 0xFFFFFF,
+      ],
+      [
+        "..wwwwwwwwwwww..",
+        ".wwwwwwwwwwwwww.",
+        "wwwwwwwwwwwwwwww",
+        "wwwwwwwrrwwwwwww",
+        "wwwwwwrrrrwwwwww",
+        "wwwwwgggooowwwww",
+        "wwwwwtttyyywwwww",
+        "wwwwtttwwyyywwww",
+        "wwwwbbwwwwbbwwww",
+        "wwwwbbwwwwbbwwww",
+        "wwwbbbwwwwbbbwww",
+        "wwwbbwwwwwwbbwww",
+        "wwwbbwwwwwwbbwww",
+        "wwbbbwwwwwwbbbww",
+        ".wwwwwwwwwwwwww.",
+        "..wwwwwwwwwwww..",
       ]
     ),
   ]
-  static func image(_ agent: String, pixel: CGFloat) -> NSImage {
-    let mark = all[agent]
-    let part = { (shift: UInt32) in CGFloat((mark?.color ?? 0) >> shift & 0xFF) / 255 }
-    let color = NSColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1)
-    return NSImage(size: NSSize(width: 9 * pixel, height: 9 * pixel), flipped: true) { _ in
-      color.setFill()
-      for (y, row) in (mark?.rows ?? []).enumerated() {
-        for (x, c) in row.enumerated() where c == "x" {
+  static func image(_ name: String, pixel: CGFloat = 1) -> NSImage {
+    NSImage(size: NSSize(width: 16 * pixel, height: 16 * pixel), flipped: true) { _ in
+      guard let mark = all[name] else { return true }
+      for (y, row) in mark.rows.enumerated() {
+        for (x, c) in row.enumerated() {
+          guard let rgb = mark.colors[c] else { continue }
+          let part = { (shift: UInt32) in CGFloat(rgb >> shift & 0xFF) / 255 }
+          NSColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1).setFill()
           NSRect(x: CGFloat(x) * pixel, y: CGFloat(y) * pixel, width: pixel, height: pixel).fill()
         }
       }

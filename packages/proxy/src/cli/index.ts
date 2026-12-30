@@ -202,7 +202,9 @@ function storeOptionsFromConfig(config: WrapperConfig): CredentialStoreOptions {
     keeperFolderUid: config.credentials.keeperFolderUid,
     keeperConfigPath: config.credentials.keeperConfigPath,
     // A daemon outlives the config it started with, so a link made later has to reach it.
-    links: 'always'
+    links: 'always',
+    services: ServiceRegistry.getBuiltinServiceNames(),
+    cacheTtl: (backend) => resolveCacheTtl({ ...config, credentials: { ...config.credentials, backend } }),
   };
 }
 

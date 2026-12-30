@@ -30,7 +30,8 @@ aquaman now deals with the keys you already have. It finds the ones that lie in 
 - **What aquaman wrote into an agent's settings is shown**, file by file, by `aquaman agents` and in the app, and `aquaman agents disconnect <name>` takes a coding agent's hook out again.
 - **A settings file that is a link stays one.** Until now `aquaman coder setup` replaced a linked `settings.json` (dotfiles kept elsewhere) with a file of its own.
 - **`aquaman agents connect <name>`** connects OpenClaw, Hermes or a coding agent: `--preview` says what will change, and each agent's own program makes the change. The app has a Connect button for it.
-- **`aquaman vault`** shows which vault is used and what it holds, by name, with when each was used.
+- **`aquaman vault`** shows which vaults are used and what they hold, by name, with when each key was used.
+- **Several vaults at once.** `aquaman vault add bitwarden` uses another vault as well, `aquaman vault use bitwarden` stores new keys there. You approve both in a window, and stored keys stay where they are. [Guide](move-keys.md#more-than-one-vault).
 - **The OpenClaw plugin is installed by its full name**, `clawhub:@tech4242/aquaman-plugin`. ClawHub does not find it by the short one, which made `aquaman openclaw setup` end without the plugin.
 - **`aquaman start`** starts aquaman in the background with everything the above needs.
 - **The Claude Code hook no longer approves commands.** Until now it answered the permission prompt for every command it wrapped. Claude Code now asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). Codex is unchanged.

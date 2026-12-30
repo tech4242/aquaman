@@ -528,7 +528,7 @@ import XCTest
     let agents = try JSONDecoder().decode(AgentsReply.self, from: Data(contentsOf: file)).agents
     XCTAssertEqual(agents.count, 6)
     for a in agents {
-      XCTAssertNotNil(AgentMark.all[a.name], a.name)
+      XCTAssertNotNil(Mark.all[a.name], a.name)
       XCTAssertEqual(a.site?.scheme, "https", a.name)
     }
   }
@@ -703,7 +703,7 @@ import XCTest
   // MARK: the vault
 
   private static let held =
-    #"{"backend":"keychain","held":[{"service":"anthropic","key":"api_key","linked":false,"shared":true,"projects":["shop"],"last_used":"2026-01-02T10:00:00.000Z","uses_today":2},{"service":"github","key":"token","linked":true,"shared":true,"projects":[],"uses_today":0}]}"#
+    #"{"backend":"keychain","held":[{"service":"anthropic","key":"api_key","linked":false,"vault":"keychain","shared":true,"projects":["shop"],"last_used":"2026-01-02T10:00:00.000Z","uses_today":2},{"service":"github","key":"token","linked":true,"vault":"keychain","shared":true,"projects":[],"uses_today":0}]}"#
 
   func testTheVaultPageShowsNamesAndWhatTheyAreFor() async throws {
     script.answers["vault --json"] = (0, Self.held)
@@ -712,11 +712,11 @@ import XCTest
     )
     await store.lookAround()
     XCTAssertEqual(asked("vault").count, 0)
-    try await screen.press("Vault")
+    try await screen.press("Mac Keychain")
     try await screen.expect(
-      "Open", "Your keys are kept here: Keychain, on this Mac.", "Anthropic · api_key",
+      "Open", "On this Mac", "Anthropic · api_key",
       "For shop, OpenClaw", "used 2 times today", "GitHub · token",
-      "For no project or agent yet · your own item, aquaman only reads it", "aquaman setup")
+      "For no project or agent yet · your own item, aquaman only reads it")
     script.answers["vault --json"] = (0, #"{"backend":"keychain","held":[]}"#)
     try await screen.press("Read again")
     try await screen.expect("No key yet.")
@@ -728,13 +728,15 @@ import XCTest
       1, #"{"backend":"1password","held":[],"error":"The prompt was dismissed","fix":"Approve it"}"#
     )
     await store.lookAround()
-    try await screen.press("Vault")
+    try await screen.press("1Password")
     try await screen.expect("1Password may ask you before it is read.")
     XCTAssertEqual(asked("vault").count, 0)
     try await screen.press("Show what it holds")
     try await screen.expect("The prompt was dismissed", "Approve it")
     XCTAssertFalse(screen.shows("No key yet."))
-    script.answers["vault --json"] = (0, Self.held)
+    script.answers["vault --json"] = (
+      0, Self.held.replacingOccurrences(of: "keychain", with: "1password")
+    )
     try await screen.press("Show what it holds")
     try await screen.expect("Anthropic · api_key")
   }
@@ -746,11 +748,117 @@ import XCTest
         asks: true, more: #""error":"The vault is locked","fix":"Run: aquaman unlock","#)
     ]
     await store.lookAround()
-    try await screen.press("Vault")
+    try await screen.press("Mac Keychain")
     try await screen.expect("Not known while aquaman is off", "aquaman has to run to read it.")
     try await screen.press("Start aquaman")
     try await screen.expect("Needs a look", "The vault is locked", "aquaman unlock")
     XCTAssertEqual(asked("vault").count, 0)
+  }
+
+  /// 1Password is the main one, Bitwarden may be in use, the Keychain and Keeper are not.
+  private func several(added: Bool = true, fresh: String = "1password") -> (Int32, String) {
+    Say.keys(
+      backend: "1password", asks: true,
+      vaults: [
+        Say.vault("1password", main: true, fresh: fresh == "1password"),
+        Say.vault("bitwarden", added: added, fresh: fresh == "bitwarden"),
+        Say.vault("keychain"), Say.vault("keeper", needs: "Keeper's command line tool"),
+      ].joined(separator: ","))
+  }
+  private static let two =
+    #"{"held":[{"service":"anthropic","key":"api_key","linked":false,"vault":"1password","shared":false,"projects":["shop"],"uses_today":0},{"service":"github","key":"token","linked":false,"vault":"bitwarden","shared":false,"projects":["blog"],"uses_today":0}]}"#
+
+  func testAVaultIsAddedFromTheSidebarAndTakesNewKeys() async throws {
+    script.answers["keys --json"] = several(added: false)
+    script.answers["vault add bitwarden --timeout 120 --json"] = (
+      0, #"{"status":"added","vault":"bitwarden","found":1,"left":2}"#
+    )
+    script.after["vault"] = ["keys --json": several()]
+    script.answers["vault use bitwarden --timeout 120 --json"] = (
+      0, #"{"status":"used","vault":"bitwarden"}"#
+    )
+    await store.lookAround()
+    XCTAssertTrue(screen.has("1Password"))
+    XCTAssertFalse(screen.has("Bitwarden"), "only vaults in use are listed")
+    XCTAssertTrue(screen.canPress("Add a vault"))
+    store.page = .vault("bitwarden")
+    try await screen.expect("Add Bitwarden?", "aquaman uses only the keys it stored there itself.")
+    try await screen.press("Add Bitwarden")
+    try await screen.expect(
+      "Bitwarden is added. 1 key that aquaman stored there before can be used again. 2 keys there cannot be used"
+    )
+    try await screen.expect("In use", "New keys go to 1Password")
+    script.after["vault"] = ["keys --json": several(fresh: "bitwarden")]
+    try await screen.press("Use for new keys")
+    try await screen.expect("Keys you move from now on go to Bitwarden.", "New keys go here")
+    XCTAssertEqual(store.goesTo, "Bitwarden, syncs with your account")
+    store.page = .overview
+    try await screen.expect("New keys go to", "Keys in 2 vaults")
+  }
+
+  func testEachVaultShowsItsOwnKeysAndCanBeTakenOff() async throws {
+    script.answers["keys --json"] = several()
+    script.answers["vault --json"] = (0, Self.two)
+    script.answers["vault remove bitwarden --json"] = (
+      0, #"{"status":"removed","vault":"bitwarden","keys":1}"#
+    )
+    await store.lookAround()
+    try await screen.press("Bitwarden")
+    try await screen.expect("1Password may ask you before it is read.")
+    try await screen.press("Show what it holds")
+    try await screen.expect("GitHub · token")
+    XCTAssertFalse(screen.shows("Anthropic · api_key"))
+    XCTAssertTrue(screen.canPress("Remove…"))
+    try await screen.press("1Password")
+    try await screen.expect("Anthropic · api_key")
+    XCTAssertFalse(screen.has("Remove…"), "the main vault stays")
+    script.after["vault"] = ["keys --json": several(added: false)]
+    await store.remove(store.vault(named: "bitwarden")!)
+    try await screen.expect("Bitwarden is no longer used. What is in it stays in it")
+    XCTAssertFalse(screen.has("Bitwarden"))
+  }
+
+  func testAVaultThatCannotBeAddedSaysWhat() async throws {
+    script.answers["keys --json"] = several()
+    script.answers["vault add keeper --timeout 120 --json"] = (
+      1,
+      #"{"status":"failed","error":"Keeper cannot be opened yet: not installed","fix":"It needs: its tool"}"#
+    )
+    await store.lookAround()
+    store.page = .vault("keeper")
+    try await screen.expect("It needs this first", "Keeper's command line tool.")
+    try await screen.press("Add Keeper")
+    try await screen.expect("Keeper cannot be opened yet: not installed", "It needs: its tool")
+    store.page = .vault("elsewhere")
+    try await screen.expect("aquaman does not know this vault any more.")
+  }
+
+  func testTheMenuOfVaultsSaysWhichAreHereAndLeadsToThem() async throws {
+    script.answers["keys --json"] = several()
+    await store.refresh()
+    var chosen: [String] = []
+    let menu = Screen(
+      VaultChoice(others: store.vault!.vaults.filter { !$0.used }) { chosen.append($0.name) },
+      width: 240, height: 300)
+    defer { menu.close() }
+    try await menu.expect("On this Mac already", "Needs something first")
+    try await menu.press("Mac Keychain")
+    try await menu.press("Keeper")
+    XCTAssertEqual(chosen, ["keychain", "keeper"])
+    XCTAssertEqual(menu.nameless, [])
+  }
+
+  func testEveryAgentAndVaultHasAMarkOfItsOwn() {
+    let names = [
+      "openclaw", "hermes", "claude-code", "codex", "grok-build", "antigravity", "keychain",
+      "1password", "bitwarden", "keepassxc", "keeper", "vault", "encrypted-file",
+    ]
+    XCTAssertEqual(Set(Mark.all.keys), Set(names))
+    for (name, mark) in Mark.all {
+      XCTAssertEqual(mark.rows.map(\.count), Array(repeating: 16, count: 16), name)
+      let used = Set(mark.rows.joined()).subtracting(["."])
+      XCTAssertEqual(used, Set(mark.colors.keys), name)
+    }
   }
 
   func testThePictureOnTheOverviewLeadsToEachPart() async throws {
@@ -766,7 +874,7 @@ import XCTest
     store.page = .overview
     try await screen.until("the vault's tile") { screen.has("Vault, Mac Keychain") }
     try await screen.press("Vault, Mac Keychain")
-    XCTAssertEqual(store.page, .vault)
+    XCTAssertEqual(store.page, .vault("keychain"))
   }
 
   // MARK: overview and settings

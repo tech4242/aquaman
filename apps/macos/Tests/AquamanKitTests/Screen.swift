@@ -157,12 +157,24 @@ struct Stopped: Error {}
 enum Say {
   static func keys(
     _ keys: String = "", agents: String = "", running: Bool = true, login: Bool = false,
-    canLogin: Bool = true, backend: String = "keychain", asks: Bool = false, more: String = ""
+    canLogin: Bool = true, backend: String = "keychain", asks: Bool = false,
+    vaults: String? = nil, more: String = ""
   ) -> (Int32, String) {
     (
       0,
-      #"{"version":"2.0.0",\#(more)"daemon":{"running":\#(running),"starts_at_login":\#(login),"can_start_at_login":\#(canLogin)},"backend":"\#(backend)","vault_asks":\#(asks),"keys":[\#(keys)],"agents":[\#(agents)]}"#
+      #"{"version":"2.0.0",\#(more)"daemon":{"running":\#(running),"starts_at_login":\#(login),"can_start_at_login":\#(canLogin)},"backend":"\#(backend)","vault_asks":\#(asks),"vaults":[\#(vaults ?? vault(backend, main: true, fresh: true))],"keys":[\#(keys)],"agents":[\#(agents)]}"#
     )
+  }
+  static func vault(
+    _ name: String, main: Bool = false, added: Bool = false, fresh: Bool = false,
+    needs: String? = nil
+  ) -> String {
+    let title = [
+      "keychain": "Mac Keychain", "1password": "1Password", "bitwarden": "Bitwarden",
+      "keeper": "Keeper", "vault": "HashiCorp Vault",
+    ][name]!
+    return
+      #"{"name":"\#(name)","title":"\#(title)","main":\#(main),"added":\#(added),"new_keys":\#(fresh),"found":\#(needs == nil),"asks":\#(name != "keychain")\#(needs.map { #","needs":"\#($0)""# } ?? "")}"#
   }
   static func kept(_ id: String, _ project: String, state: String = "ok") -> String {
     #"{"id":"\#(id)","project":"\#(project)","service":"openai","name":"OPENAI_API_KEY","file":"/p/\#(project)/.env","state":"\#(state)","uses_today":3,"last_used":"2026-01-02T10:00:00.000Z"}"#

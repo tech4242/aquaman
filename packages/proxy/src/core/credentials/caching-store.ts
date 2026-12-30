@@ -117,7 +117,11 @@ export class CachingStore implements CredentialStore {
   /** Reads of the backend that have not finished, by reference, link and cache generation. */
   private readonly flights = new Map<string, Promise<string | null>>();
 
+  get vaults(): CredentialStore['vaults'] { return this.inner.vaults; }
+
   async get(service: string, key: string): Promise<string | null> {
+    // An added vault keeps its own values, for as long as its own rules say.
+    if (this.inner.vaults && this.linkStamp(service, key) === '' && await this.inner.vaults.keptBelow(service, key)) return this.inner.get(service, key);
     const k = this.cacheKey(service, key);
     if (this.cache.has(k) || this.misses.has(k)) await this.confirmSession();
     const entry = this.cache.get(k);
@@ -177,6 +181,7 @@ export class CachingStore implements CredentialStore {
    * read it: the audit anchor.
    */
   async getFresh(service: string, key: string): Promise<string | null> {
+    if (this.inner.vaults && this.linkStamp(service, key) === '' && await this.inner.vaults.keptBelow(service, key)) return this.inner.getFresh ? this.inner.getFresh(service, key) : this.inner.get(service, key);
     this.generation++;
     this.cache.delete(this.cacheKey(service, key));
     this.misses.delete(this.cacheKey(service, key));
@@ -210,7 +215,7 @@ export class CachingStore implements CredentialStore {
     return deleted;
   }
 
-  async list(service?: string): Promise<Array<{ service: string; key: string; linked?: string }>> {
+  async list(service?: string): ReturnType<CredentialStore['list']> {
     return this.inner.list(service);
   }
 

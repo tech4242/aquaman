@@ -287,12 +287,11 @@ extension Store {
     ].compactMap { $0 }.joined(separator: ", ")
   }
 
-  static let vaults = [
-    "keychain": "Mac Keychain", "1password": "1Password", "bitwarden": "Bitwarden",
-    "vault": "HashiCorp Vault", "keepassxc": "KeePassXC", "keeper": "Keeper",
-    "encrypted-file": "Encrypted file",
-  ]
-  var vaultName: String? { vault.map { Self.vaults[$0.backend] ?? $0.backend } }
+  /// The vaults in use, the main one first.
+  var vaults: [Vault] { vault?.vaults.filter(\.used) ?? [] }
+  func vault(named name: String) -> Vault? { vault?.vaults.first { $0.name == name } }
+  /// Where a key goes when it is moved.
+  var newKeys: Vault? { vaults.first(where: \.newKeys) }
 
   public var headline: String {
     if scan == nil && scanning { return "Looking…" }
@@ -312,17 +311,14 @@ extension Store {
 
   /// Under the state in the sidebar.
   var keysAreIn: String? {
-    vaultName.map { "Keys in \(vault?.backend == "keychain" ? "your Keychain" : $0)" }
+    vaults.first.map {
+      "Keys in \(vaults.count > 1 ? "\(vaults.count) vaults" : $0.name == "keychain" ? "your Keychain" : $0.title)"
+    }
   }
   /// Where a key goes when it is moved. A vault with an account keeps a copy elsewhere, and that is said.
   var goesTo: String {
-    switch vault?.backend {
-    case "keychain": "Keychain, on this Mac"
-    case "keepassxc", "encrypted-file": "Your encrypted file"
-    case "vault": "HashiCorp Vault, on your server"
-    case .some: "\(vaultName ?? "Your vault"), syncs with your account"
-    case nil: "Your vault"
-    }
+    newKeys.map { "\($0.title), \($0.place.prefix(1).lowercased())\($0.place.dropFirst())" }
+      ?? "Your vault"
   }
 
   /// How the vault is, as far as aquaman said.
@@ -330,6 +326,12 @@ extension Store {
     guard let v = vault else { return ("One moment…", .secondary) }
     if !v.daemon.running { return ("Not known while aquaman is off", .secondary) }
     return v.error == nil ? ("Open", .green) : ("Needs a look", .red)
+  }
+  /// One of them. Only the main one is opened by every look, so of another it is said that it is used, not how it is.
+  func state(_ v: Vault) -> (text: String, dot: Color) {
+    v.main
+      ? vaultState
+      : !v.added ? ("Not added", .secondary) : running ? ("In use", .green) : vaultState
   }
   /// The projects whose keys are in the vault.
   var projects: [String] {

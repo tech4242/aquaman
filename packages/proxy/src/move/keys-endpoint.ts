@@ -11,6 +11,9 @@
  *   { action: "revoke", id }                   ends one token at once, and forgets one that was ended; nobody is asked, nothing is handed out
  *   { action: "agent_off", agent }            cuts one agent host off from every key at once; nobody is asked
  *   { action: "agent_on", agent }             gives it access again, after a yes in the daemon's dialog
+ *   { action: "vault_add", vault }            uses another vault as well, after a yes in the daemon's dialog
+ *   { action: "vault_use", vault }            stores new keys there, after a yes
+ *   { action: "vault_remove", vault }         stops using an added vault; nobody is asked, and nothing in it is changed
  *
  * No answer holds a key or a token. A program that sends one of these gets a
  * dialog in front of the person, never a change without one; the dialogs
@@ -23,6 +26,7 @@ import type { PromptLimiter } from '../service-consent.js';
 import type { ProjectToken, ProjectTokens } from '../core/credentials/project-tokens.js';
 import type { CredentialStore } from '../core/credentials/store.js';
 import { AGENT_TITLE, isAgentHost, type AgentAccess, type AgentHost } from '../core/credentials/agent-access.js';
+import { isVaultName, VAULT_TITLE, VaultsError } from '../core/credentials/vaults.js';
 import { isReservedService } from '../core/credentials/reserved.js';
 import { OneAtATime } from '../core/credentials/one-at-a-time.js';
 import { hostKeys, takeHostKey } from './hosts.js';
@@ -92,7 +96,7 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
       // Names only, for the person's own view of the vault. On some vaults the reading asks them, so nothing does this by itself.
       case 'stored': return reply(200, {
         v: 1,
-        stored: (await ctx.store.list()).filter((c) => !isReservedService(c.service)).map((c) => ({ service: c.service, key: c.key, linked: c.linked !== undefined, shared: ctx.isShared(c.service, c.key) })),
+        stored: (await ctx.store.list()).filter((c) => !isReservedService(c.service)).map((c) => ({ service: c.service, key: c.key, linked: c.linked !== undefined, ...(c.vault ? { vault: c.vault } : {}), shared: ctx.isShared(c.service, c.key) })),
       });
       case 'move': return reply(...await move(body, ctx, tokens));
       case 'take': return reply(...await take(body, ctx));
@@ -101,11 +105,14 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
       case 'revoke': return reply(...await revoke(body, ctx, tokens));
       case 'agent_off':
       case 'agent_on': return reply(...await agent(body, ctx, body['action'] === 'agent_on'));
-      default: return reply(400, { error: 'Unknown action', fix: 'list, stored, move, take, restore, replace, revoke, agent_off or agent_on', code: 'action_unknown' });
+      case 'vault_add':
+      case 'vault_use':
+      case 'vault_remove': return reply(...await vault(body, ctx, body['action']));
+      default: return reply(400, { error: 'Unknown action', fix: 'list, stored, move, take, restore, replace, revoke, agent_off, agent_on, vault_add, vault_use or vault_remove', code: 'action_unknown' });
     }
   } catch (err) {
     if (isVaultState(err)) return reply(503, ctx.lockedBody(err));
-    if (err instanceof KeyError) return reply(409, { status: 'failed', ...failure(err) });
+    if (err instanceof KeyError || err instanceof VaultsError) return reply(409, { status: 'failed', ...failure(err) });
     return reply(500, { status: 'failed', error: err instanceof Error ? err.message : 'The vault could not be used', code: 'vault_error', fix: 'Run: aquaman doctor' });
   }
 }
@@ -113,7 +120,7 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
 type Reply = [number, Record<string, unknown>];
 
 function failure(err: unknown): { code: string; error: string; fix?: string } {
-  if (err instanceof KeyError) return { code: err.code, error: err.message, ...(err.fix ? { fix: err.fix } : {}) };
+  if (err instanceof KeyError || err instanceof VaultsError) return { code: err.code, error: err.message, ...(err.fix ? { fix: err.fix } : {}) };
   if (isVaultState(err)) return { code: (err as { code: string }).code, error: (err as Error).message, fix: (err as { fix?: string }).fix };
   return { code: 'vault_error', error: err instanceof Error ? err.message : 'The vault could not be used', fix: 'Run: aquaman doctor' };
 }
@@ -337,6 +344,36 @@ async function revoke(body: Record<string, unknown>, ctx: KeysContext, tokens: P
   // The record of an ended token says where its key goes back to. Ending it once more takes it off the list.
   await (one.ended ? tokens.remove(one.id) : tokens.end(one.id));
   return [200, { status: one.ended ? 'removed' : 'revoked', id: one.id, project: one.project, service: one.service }];
+}
+
+async function vault(body: Record<string, unknown>, ctx: KeysContext, action: 'vault_add' | 'vault_use' | 'vault_remove'): Promise<Reply> {
+  const name = body['vault'];
+  if (!isVaultName(name)) return [400, { error: `Give a vault: ${Object.keys(VAULT_TITLE).join(', ')}`, code: 'vault_invalid' }];
+  const { vaults } = ctx.store;
+  if (!vaults) return [404, { error: 'This proxy uses one vault only', fix: 'Run: aquaman start', code: 'vaults_unavailable' }];
+  const about = action.replace('_', ' ');
+  if (action === 'vault_remove') {
+    const keys = await vaults.remove(name);
+    // It takes away and gives nothing, so it works when the log does not.
+    void ctx.audit('aquaman-vault', `${about} ${name}`);
+    return [200, { status: 'removed', vault: name, keys }];
+  }
+  const { added, newKeys } = await vaults.names();
+  if (action === 'vault_use' && newKeys === name) return [200, { status: 'used', vault: name }];
+  // Said before anybody is asked.
+  if (name !== vaults.main && added.includes(name) === (action === 'vault_add')) {
+    return action === 'vault_add' ? [200, { status: 'added', vault: name, found: 0, left: 0 }] : [409, { status: 'failed', error: `${VAULT_TITLE[name]} was not added`, code: 'vault_not_added', fix: `aquaman vault add ${name}` }];
+  }
+  if (name === vaults.main && action === 'vault_add') return [200, { status: 'added', vault: name, found: 0, left: 0 }];
+  if (action === 'vault_add') await vaults.check(name);
+  const answer = await question(ctx, `${action}:${name}`, (p) => p.askVault({ action: action === 'vault_add' ? 'add' : 'use', vault: VAULT_TITLE[name], timeoutSeconds: clampPromptTimeout(body['timeout_seconds']) }), 'approved');
+  if (!answer.yes) {
+    await ctx.audit('aquaman-vault', `${about} ${name}`, `${answer.reply[1]['status'] ?? 'refused'}: ${about}`);
+    return answer.reply;
+  }
+  if (!(await ctx.audit('aquaman-vault', `${about} ${name}`))) return NOT_RECORDED;
+  if (action === 'vault_use') { await vaults.use(name); return [200, { status: 'used', vault: name }]; }
+  return [200, { status: 'added', vault: name, ...await vaults.add(name) }];
 }
 
 async function agent(body: Record<string, unknown>, ctx: KeysContext, on: boolean): Promise<Reply> {

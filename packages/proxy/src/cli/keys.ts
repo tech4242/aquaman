@@ -15,6 +15,7 @@ import { getConfigDir, loadConfig } from '../core/index.js';
 import { KEYS_PATH } from '../caller.js';
 import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
 import { VAULT_READ_CAN_PROMPT } from '../core/credentials/vault-cli.js';
+import { vaultLines } from './vaults.js';
 import { assignment, readPlain } from '../move/env-file.js';
 import { hostFile, hostReady, pluginInstall, pluginPresent, wireHost } from './hosts.js';
 import { backupsWithKeys } from '../move/hosts.js';
@@ -43,7 +44,7 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n =
 const socketPath = (): string => path.join(getConfigDir(), 'proxy.sock');
 
 /** What the vault holds, by name, as the daemon reads it; on some vaults that asks the person. */
-export interface Stored { service: string; key: string; linked: boolean; shared: boolean }
+export interface Stored { service: string; key: string; linked: boolean; shared: boolean; vault?: string }
 export async function stored(helpers: KeyCliHelpers): Promise<{ stored: Stored[] } | { error: string; code: string; fix?: string }> {
   const r = await helpers.proxyPost(socketPath(), KEYS_PATH, { action: 'stored' }, 180_000);
   if ('error' in r) return { error: 'aquaman is not running', code: 'not_running', fix: 'aquaman start' };
@@ -332,7 +333,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
       const json = Boolean(opts.json);
       const pid = await helpers.proxyPid(socketPath());
       const backend = loadConfig().credentials.backend;
-      const daemon = { running: pid !== null, starts_at_login: helpers.loginItemPresent(), can_start_at_login: !NO_LOGIN_ITEM.has(backend) };
+      const daemon = { running: pid !== null, starts_at_login: helpers.loginItemPresent(), can_start_at_login: !vaultLines().some((v) => (v.main || v.added) && NO_LOGIN_ITEM.has(v.name)) };
       const listed = pid === null ? null : await helpers.proxyPost(socketPath(), KEYS_PATH, { action: 'list' }, 60_000);
       const answer: any = listed && !('error' in listed) ? listed.json : null;
       const activity = await helpers.readLog().then(activityIn, () => []);
@@ -346,7 +347,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         : answer?.keys === undefined ? { error: answer?.error ?? 'The daemon did not answer', code: answer?.code, fix: answer?.fix }
         : answer.origin === null ? { error: 'The address apps send their requests to is not switched on', fix: 'aquaman start' } : null;
       if (json) {
-        printJson({ version: helpers.version, daemon, backend, vault_asks: VAULT_READ_CAN_PROMPT.has(backend), ...(problem ?? {}), keys: list, agents });
+        printJson({ version: helpers.version, daemon, backend, vault_asks: VAULT_READ_CAN_PROMPT.has(backend), vaults: vaultLines(), ...(problem ?? {}), keys: list, agents });
         process.exit(0);
       }
       if (problem) { console.error(problem.error); if (problem.fix) console.error(`Fix: ${command(problem.fix)}`); if (list.length === 0) process.exit(4); }

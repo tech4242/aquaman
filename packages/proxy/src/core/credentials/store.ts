@@ -15,6 +15,8 @@ import { createLinkSource, type LinkChange, type ParsedLocator } from './links.j
 import { LinkedStore } from './linked-store.js';
 import { SystemdCredsStore } from './backends/systemd-creds.js';
 import type { SessionAdoption, VaultState } from './vault-lock.js';
+import { VaultsStore, shownVaults } from './vaults.js';
+import { wrapWithCache } from './caching-store.js';
 
 export type { ParsedLocator, SessionAdoption, VaultState };
 
@@ -32,8 +34,8 @@ export interface CredentialStore {
   get(service: string, key: string): Promise<string | null>;
   set(service: string, key: string, value: string, metadata?: Record<string, string>): Promise<void>;
   delete(service: string, key: string): Promise<boolean>;
-  /** `linked` is the locator of the vault item a reference is read from, when it is a link. */
-  list(service?: string): Promise<Array<{ service: string; key: string; linked?: string }>>;
+  /** `linked` is the locator of the vault item a reference is read from, when it is a link; `vault` names the added vault it is in. */
+  list(service?: string): Promise<Array<{ service: string; key: string; linked?: string; vault?: string }>>;
   exists(service: string, key: string): Promise<boolean>;
   /**
    * Read an item aquaman did not write, named by a parsed locator of this
@@ -79,6 +81,8 @@ export interface CredentialStore {
    * confirmed the session; with null it asks the CLI every time.
    */
   sessionStamp?(): string | null;
+  /** Where a person can have added further vaults: the layer that knows them (vaults.ts), found through every wrapper. */
+  readonly vaults?: VaultsStore;
 }
 
 /** The value as the vault has it now, past any copy in memory. */
@@ -120,6 +124,10 @@ export interface CredentialStoreOptions {
    * opens then starts locked instead of refusing to start (vault-lock.ts).
    */
   serving?: boolean;
+  /** The services aquaman knows by name, for a vault that joins service and key into one title. */
+  services?: readonly string[];
+  /** For a serving process: how many seconds an added vault's values stay in memory. */
+  cacheTtl?: (backend: CredentialBackend) => number;
   /** The config.yaml that holds `credentials.links`. Default: the active config file. */
   linksConfigPath?: string;
   /** Told when a link appears, goes away or is re-pointed while the process runs. */
@@ -437,7 +445,15 @@ export function validatePasswordStrength(password: string): { valid: boolean; er
  * names, and is never written or deleted through aquaman.
  */
 export async function createCredentialStore(options: CredentialStoreOptions): Promise<CredentialStore> {
-  const store = await createBackendStore(options);
+  const main = await createBackendStore(options);
+  // A serving process can be told of another vault at any time.
+  const several = options.serving || shownVaults(getConfigDir(), options.backend) !== null;
+  const store = several ? new VaultsStore(main, {
+    main: options.backend,
+    configDir: getConfigDir(),
+    services: options.services ?? [],
+    open: async (backend) => wrapWithCache(await createBackendStore({ ...options, backend }), options.serving ? options.cacheTtl?.(backend) ?? 0 : 0),
+  }) : main;
   if (options.links === false) return store;
   const links = createLinkSource(options.linksConfigPath ?? getConfigPath(), options.onLinkChange);
   if (options.links !== 'always' && links().size === 0) return store;

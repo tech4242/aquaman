@@ -73,9 +73,11 @@ Task { @MainActor in
     await store.prepare(a)
     draw(store, "6-connect")
   }
-  store.page = .vault
   await store.readVault()
-  draw(store, "6-vault")
+  for v in store.vault?.vaults ?? [] {
+    store.page = .vault(v.name)
+    draw(store, "6-vault-\(v.name)")
+  }
   store.page = .activity
   await store.lookAround()
   draw(store, "7-activity")

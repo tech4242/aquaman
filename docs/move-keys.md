@@ -110,6 +110,18 @@ aquaman keys revoke <id>      # end a project's token at once; restore still put
 
 A [request policy](app-through-proxy.md) for the service applies to moved keys as well, and every request is in `aquaman audit tail` under the project's name.
 
+## More than one vault
+
+`aquaman setup` chose your main vault. You can use others as well:
+
+```bash
+aquaman vault add bitwarden     # use it as well; keys aquaman stored there before are used again
+aquaman vault use bitwarden     # store new keys there from now on
+aquaman vault remove bitwarden  # stop using it; nothing in it is changed
+```
+
+`add` and `use` ask you in a window. Keys that are stored already stay where they are, and each key is read only from the vault it is in. In an added vault aquaman uses the keys it stored there itself. The main vault keeps aquaman's own records, so it stays. The Mac app has the same under Vaults.
+
 ## What leaves your machine
 
 aquaman runs on your machine: no account, no server of ours, no usage statistics, no update check. It listens on a socket file that only your user can open and, if turned on, on `127.0.0.1`. Connections to the outside are:

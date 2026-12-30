@@ -3,7 +3,7 @@
  * One file per answer in test/fixtures/app-contract, from real output; the
  * app's own tests read the same files. A field that is added, goes away or
  * changes its type fails here first. After a change that is meant:
- * UPDATE_APP_CONTRACT=1 npx vitest run test/e2e/cli-keys.test.ts test/e2e/cli-agents.test.ts
+ * UPDATE_APP_CONTRACT=1 npx vitest run test/e2e/cli-keys.test.ts test/e2e/cli-agents.test.ts test/e2e/cli-vaults.test.ts
  */
 import { expect } from 'vitest';
 import * as fs from 'node:fs';

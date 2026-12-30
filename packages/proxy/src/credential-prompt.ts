@@ -88,6 +88,21 @@ export interface CredentialPrompter {
   askProjectKey(request: ProjectKeyRequest): Promise<PromptResult>;
   /** Ask the human whether an agent host they cut off may use their keys again. An approval with fixed wording. */
   askAgent(request: AgentRequest): Promise<PromptResult>;
+  /** Ask the human whether aquaman uses another vault, or stores new keys in it. An approval with fixed wording. */
+  askVault(request: VaultRequest): Promise<PromptResult>;
+}
+
+/** `vault` is one of aquaman's own names for a vault, never a caller's text. */
+export interface VaultRequest { action: 'add' | 'use'; vault: string; timeoutSeconds?: number }
+
+export function vaultMessage(request: VaultRequest): string {
+  return [
+    ...(request.action === 'add'
+      ? [`Let aquaman use ${request.vault} as well?`, '', `Keys that aquaman stored there before are used again, and you can have new keys stored there. Keys in your other vaults stay where they are.`]
+      : [`Store new keys in ${request.vault}?`, '', `Keys that you move or add from now on are stored in ${request.vault}. Keys that are stored already stay where they are.`]),
+    'Cancel if you did not expect this.', '',
+    'aquaman never asks for your login, Apple ID or password-manager password.',
+  ].join('\n');
 }
 
 /** `agent` is one of aquaman's own names for a host, never a caller's text. */
@@ -444,6 +459,12 @@ function macPrompter(defaultSeconds: number): CredentialPrompter {
       if (r.code !== 0) return failed(r);
       return r.stdout.trim() === yes ? { outcome: 'approved' } : { outcome: 'declined' };
     },
+    async askVault(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds, 'Cancel', 'Allow'), vaultMessage(request)), seconds);
+      if (r.code !== 0) return failed(r);
+      return r.stdout.trim() === 'Allow' ? { outcome: 'approved' } : { outcome: 'declined' };
+    },
     async askAgent(request) {
       const seconds = request.timeoutSeconds ?? defaultSeconds;
       const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds, 'Cancel', 'Allow'), agentMessage(request)), seconds);
@@ -529,6 +550,7 @@ export function polkitPrompter(
       : ask('service-oauth', { service: request.service, to: request.upstream, token: request.tokenUrl }, request.timeoutSeconds),
     // Asked by the command itself, which has the terminal when there is one.
     askAuditAccept: (request) => ask('audit-accept', { log: Number.isSafeInteger(request.entries) ? String(request.entries) : 'unknown' }, request.timeoutSeconds, process.stdin.isTTY === true),
+    askVault: (request) => ask(request.action === 'add' ? 'vault-add' : 'vault-use', { vault: request.vault }, request.timeoutSeconds),
     askAgent: (request) => ask('agent-on', { agent: request.agent }, request.timeoutSeconds),
     async askProjectKey(request) {
       if (request.action === 'replace') {
@@ -552,7 +574,7 @@ export function polkitPrompter(
 
 function unavailablePrompter(reason: string): CredentialPrompter {
   const result: PromptResult = { outcome: 'unavailable', reason };
-  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result, askService: async () => result, askAuditAccept: async () => result, askProjectKey: async () => result, askAgent: async () => result };
+  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result, askService: async () => result, askAuditAccept: async () => result, askProjectKey: async () => result, askAgent: async () => result, askVault: async () => result };
 }
 
 /** The dialog mechanism for this machine, or one that always answers `unavailable`. */

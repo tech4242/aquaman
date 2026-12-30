@@ -22,6 +22,9 @@ export const PROJECT_TOKENS_KEY = 'project_tokens';
 /** Under the reserved service: which agent hosts a person cut off from their keys. */
 export const AGENT_ACCESS_KEY = 'agent_access';
 
+/** Under the reserved service: which vaults a person added, and which key is in which. */
+export const VAULTS_KEY = 'vaults';
+
 export function isReservedService(service: unknown): boolean {
   return typeof service === 'string' && /^aquaman[._-]?internal$/i.test(service);
 }

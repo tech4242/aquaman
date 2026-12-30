@@ -45,7 +45,12 @@ public struct MainWindow: View {
     switch store.page {
     case .overview: Overview(store: store)
     case .keys: Keys(store: store)
-    case .vault: VaultPage(store: store)
+    case .vault(let name):
+      if let v = store.vault(named: name) {
+        VaultPage(store: store, vault: v)
+      } else {
+        Empty("aquaman does not know this vault any more.")
+      }
     case .activity: ActivityPage(store: store)
     case .feedback: FeedbackPage(store: store)
     case .settings: SettingsPage(store: store)
@@ -65,12 +70,17 @@ struct Sidebar: View {
     VStack(alignment: .leading, spacing: 1) {
       place(.overview, "Overview", "water.waves", count: store.todos.count)
       place(.keys, "Keys", "key", count: store.entries.count)
-      place(.vault, "Vault", "lock", count: 0)
       place(.activity, "Activity", "list.bullet.rectangle", count: 0)
+      if !store.vaults.isEmpty {
+        HStack {
+          heading("Vaults")
+          Spacer()
+          AddVault(store: store)
+        }.padding(.top, 12)
+        ForEach(store.vaults) { vault($0) }
+      }
       if let agents = store.agents, !agents.isEmpty {
-        Text("Agents").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-          .padding(.horizontal, 8).padding(.top, 15).padding(.bottom, 4).accessibilityAddTraits(
-            .isHeader)
+        heading("Agents").padding(.top, 15)
         ForEach(agents) { agent($0) }
       }
       Spacer()
@@ -101,12 +111,28 @@ struct Sidebar: View {
       }
     }
   }
+  private func heading(_ text: String) -> some View {
+    Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+      .padding(.horizontal, 8).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
+  }
+  private func vault(_ v: Vault) -> some View {
+    let state = store.state(v)
+    return line(.vault(v.name)) { on in
+      Image(nsImage: Mark.image(v.name)).interpolation(.none).frame(width: 18)
+      Text(v.title)
+      Spacer(minLength: 4)
+      if v.newKeys, store.vaults.count > 1 {
+        Text("new keys").font(.system(size: 11)).foregroundStyle(on ? Color.white : .secondary)
+      }
+      Dot(state.dot)
+    }.accessibilityLabel(v.title).accessibilityValue(state.text)
+  }
   /// An agent aquaman supports, also one that is not on this Mac: a dot says how it is, a word what is missing.
   private func agent(_ a: Agent) -> some View {
     let state = store.state(a)
     let word = !a.isHere ? "not installed" : store.canConnect(a) ? "connect" : nil
     return line(.agent(a.name)) { on in
-      Image(nsImage: AgentMark.image(a.name, pixel: 2)).interpolation(.none).frame(width: 18)
+      Image(nsImage: Mark.image(a.name)).interpolation(.none).frame(width: 18)
         .opacity(a.isHere || on ? 1 : 0.45)
       Text(a.title).opacity(a.isHere || on ? 1 : 0.55)
       Spacer(minLength: 4)
@@ -130,6 +156,64 @@ struct Sidebar: View {
   }
 }
 
+/// The vaults that are not in use yet, those that are on this Mac first.
+struct AddVault: View {
+  @ObservedObject var store: Store
+  @State private var open = false
+  @State private var over = false
+  var body: some View {
+    let others = (store.vault?.vaults ?? []).filter { !$0.used }
+    Button {
+      open = true
+    } label: {
+      Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(.secondary).frame(width: 22, height: 20).contentShape(Rectangle())
+        .background(
+          Color.primary.opacity(over || open ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 5))
+    }.buttonStyle(.plain).onHover { over = $0 }.help("Add a vault").accessibilityLabel(
+      "Add a vault"
+    ).disabled(others.isEmpty)
+      .popover(isPresented: $open, arrowEdge: .trailing) {
+        VaultChoice(others: others) {
+          store.page = .vault($0.name)
+          open = false
+        }
+      }
+  }
+}
+
+struct VaultChoice: View {
+  let others: [Vault]
+  let choose: (Vault) -> Void
+  var body: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      group("On this Mac already", others.filter(\.found))
+      group("Needs something first", others.filter { !$0.found })
+    }.padding(8).frame(width: 232, alignment: .leading)
+  }
+  @ViewBuilder private func group(_ title: String, _ vaults: [Vault]) -> some View {
+    if !vaults.isEmpty {
+      Small(title).padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 3)
+      ForEach(vaults) { v in Choice(vault: v) { choose(v) } }
+    }
+  }
+}
+private struct Choice: View {
+  let vault: Vault
+  let choose: () -> Void
+  @State private var over = false
+  var body: some View {
+    Button(action: choose) {
+      HStack(spacing: 9) {
+        Image(nsImage: Mark.image(vault.name)).interpolation(.none)
+        Text(vault.title)
+        Spacer()
+      }.padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle()).background(
+        Color.primary.opacity(over ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 6))
+    }.buttonStyle(.plain).onHover { over = $0 }
+  }
+}
+
 /// A page's title, and what can be done on the page.
 struct Bar<C: View>: View {
   let title: String, detail: String?, mark: String?
@@ -146,7 +230,7 @@ struct Bar<C: View>: View {
     VStack(spacing: 0) {
       HStack(spacing: 10) {
         if let mark {
-          Image(nsImage: AgentMark.image(mark, pixel: 2)).interpolation(.none).accessibilityHidden(
+          Image(nsImage: Mark.image(mark, pixel: 1.5)).interpolation(.none).accessibilityHidden(
             true)
         }
         Text(title).font(.system(size: 15, weight: .bold)).accessibilityAddTraits(.isHeader)
@@ -223,19 +307,22 @@ struct Connections: View {
   @State private var light = 0.0
   private static let row = 34.0
   var body: some View {
-    let vault = store.vaultState
+    let vault = store.newKeys.map(store.state) ?? store.vaultState
     let agents = store.here
     let projects = store.projects
     let lines = [store.running && !projects.isEmpty] + agents.map { store.running && live($0) }
     let height = Self.row * Double(lines.count)
     Card {
       HStack(spacing: 0) {
-        tile("Vault", store.vaultName ?? "", "lock.fill", vault.text, vault.dot) {
-          store.page = .vault
+        tile(
+          store.vaults.count > 1 ? "New keys go to" : "Vault", store.newKeys?.title ?? "",
+          store.newKeys?.name, vault.text, vault.dot
+        ) {
+          if let v = store.newKeys { store.page = .vault(v.name) }
         }
         wire(store.running && store.vault?.error == nil, from: 0.5, to: 0.5).frame(width: 40)
         tile(
-          "On this Mac", "aquaman", "", store.running ? "Running" : "Not running",
+          "On this Mac", "aquaman", nil, store.running ? "Running" : "Not running",
           store.running ? .green : store.isOff ? .red : .secondary, main: true
         ) { store.page = .activity }
         ZStack {
@@ -310,18 +397,16 @@ struct Connections: View {
     }.accessibilityHidden(true)
   }
   private func tile(
-    _ over: String, _ title: String, _ symbol: String, _ state: String, _ dot: Color,
+    _ over: String, _ title: String, _ mark: String?, _ state: String, _ dot: Color,
     main: Bool = false, open: @escaping () -> Void
   ) -> some View {
     Button(action: open) {
       VStack(alignment: .leading, spacing: 3) {
         Group {
-          if main {
-            AppMark()
+          if let mark {
+            Image(nsImage: Mark.image(mark, pixel: 2)).interpolation(.none)
           } else {
-            Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(.teal).frame(width: 32, height: 32)
-              .background(Color.teal.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
+            AppMark()
           }
         }.padding(.bottom, 5).accessibilityHidden(true)
         Small(over)
@@ -420,7 +505,7 @@ struct Sea: View {
   private var moves: Bool { Motion.on && !still }
   var body: some View {
     let shown = here || !moves
-    TimelineView(.animation(minimumInterval: 1 / 30, paused: !moves || active == .inactive)) { t in
+    TimelineView(.animation(paused: !moves || active == .inactive)) { t in
       let now = moves ? tide.time(at: t.date) : 1
       HStack(spacing: 16) {
         Image(nsImage: now.truncatingRemainder(dividingBy: 5.2) > 5.04 ? Self.asleep : Self.awake)
@@ -439,9 +524,12 @@ struct Sea: View {
       .background {
         ZStack {
           sky
-          Swell(top: 46, height: 4, length: 210, shift: now * 16).fill(sea)
-            .offset(y: shown ? 0 : 90).animation(.easeOut(duration: 0.7), value: shown)
-          Swell(top: 97, height: 5, length: 290, shift: -now * 10).fill(deep)
+          // The nearer the water, the faster it goes by.
+          water(far, top: 36, now * 9 + 70)
+            .offset(y: shown ? 0 : 100).animation(.easeOut(duration: 0.6), value: shown)
+          water(sea, top: 50, now * 22)
+            .offset(y: shown ? 0 : 90).animation(.easeOut(duration: 0.75), value: shown)
+          water(deep, top: 118, now * 40 + 130)
             .offset(y: shown ? 0 : 40).animation(.easeOut(duration: 0.9), value: shown)
         }
       }
@@ -449,7 +537,21 @@ struct Sea: View {
     .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine)
     .onAppear { here = true }
   }
+  /// Water with a lighter edge along its steps.
+  private func water(_ color: Color, top: Double, _ gone: Double) -> some View {
+    ZStack {
+      Steps(top: top, gone: gone).fill(color)
+      Steps(top: top, gone: gone).fill(foam)
+      Steps(top: top + 3, gone: gone).fill(color)
+    }
+  }
   private var dark: Bool { scheme == .dark }
+  private var foam: Color {
+    Color(red: 0.62, green: 0.93, blue: 0.95).opacity(dark ? 0.35 : 0.7)
+  }
+  private var far: Color {
+    dark ? Color(red: 0.07, green: 0.44, blue: 0.53) : Color(red: 0.24, green: 0.64, blue: 0.71)
+  }
   private var sky: Color {
     dark ? Color(red: 0.07, green: 0.21, blue: 0.27) : Color(red: 0.75, green: 0.90, blue: 0.92)
   }
@@ -472,17 +574,25 @@ struct Sea: View {
   }
 }
 
-/// Water below a gentle wave that has moved on by `shift`.
-private struct Swell: Shape {
-  let top: Double, height: Double, length: Double, shift: Double
+/// Water whose surface goes up and down in square steps. The steps keep their
+/// form and glide along as one, by `gone` points, so nothing in it ticks.
+private struct Steps: Shape {
+  let top: Double, gone: Double
+  private static let square = 8.0
+  private static let rises = [0, 0, 1, 2, 3, 3, 2, 1, 0, 0, 0, 1, 1, 2, 2, 1, 1, 0].map {
+    Double($0) * 4
+  }
   func path(in r: CGRect) -> Path {
-    Path { p in
-      p.move(to: CGPoint(x: r.minX, y: r.maxY))
-      for x in stride(from: r.minX, through: r.maxX + 4, by: 4) {
-        let at = (x + shift) / length * 2 * .pi
-        p.addLine(to: CGPoint(x: x, y: r.minY + top + height * (sin(at) + 0.35 * sin(2 * at + 1))))
+    let first = Int((gone / Self.square).rounded(.down))
+    return Path { p in
+      p.move(to: CGPoint(x: r.minX - Self.square, y: r.maxY))
+      for i in first...(first + Int(r.width / Self.square) + 1) {
+        let x = r.minX + Double(i) * Self.square - gone
+        let y = r.minY + top - Self.rises[i % Self.rises.count]
+        p.addLine(to: CGPoint(x: x, y: y))
+        p.addLine(to: CGPoint(x: x + Self.square, y: y))
       }
-      p.addLine(to: CGPoint(x: r.maxX + 4, y: r.maxY))
+      p.addLine(to: CGPoint(x: r.maxX + Self.square, y: r.maxY))
       p.closeSubpath()
     }
   }
@@ -602,66 +712,133 @@ struct KeyLine: View {
 
 struct VaultPage: View {
   @ObservedObject var store: Store
+  let vault: Vault
+  @State private var leaving = false
   var body: some View {
-    let state = store.vaultState
-    let asks = store.vault?.vaultAsks == true
     VStack(spacing: 0) {
-      Bar("Vault", store.vaultName) {
-        if store.held != nil, store.running {
-          Button("Read again") { Task { await store.readVault(wanted: true) } }.disabled(
-            store.readingVault)
+      Bar(vault.title, mark: vault.name) {
+        if vault.added {
+          Button("Remove…") { leaving = true }.disabled(store.busy != nil)
+            .confirmationDialog("Stop using \(vault.title)?", isPresented: $leaving) {
+              Button("Remove \(vault.title)", role: .destructive) {
+                Task { await store.remove(vault) }
+              }
+              Button("Cancel", role: .cancel) {}
+            } message: {
+              Text(
+                "Projects and agents whose keys are in it stop working until you add it again. Nothing in \(vault.title) is changed."
+              )
+            }
         }
       }
-      PageBody {
-        Card {
-          VStack(spacing: 0) {
-            HStack(spacing: 11) {
-              Dot(state.dot)
-              VStack(alignment: .leading, spacing: 1) {
-                Text(state.text).font(.system(size: 13, weight: .semibold))
-                Small("Your keys are kept here: \(store.goesTo).")
-              }
-            }.padding(13)
-            if store.running, let e = store.vault?.error {
-              Divider()
-              let n = Notice(.problem, e, fix: store.vault?.fix)
-              Step(e, n.fix.map { [$0] } ?? [])
-            }
-          }
-        }
-        Section("What it holds") {
-          if let held = store.held?.held {
-            if held.isEmpty {
-              Small("No key yet.")
-            } else {
-              Rows(held) { h in
-                Row(
-                  title: "\(serviceName(h.service)) · \(h.key)", detail: store.users(of: h),
-                  dot: h.lastUsed == nil ? .secondary : .green,
-                  note: usage(h.lastUsed, h.usesToday),
-                  open: nil)
-              }
-            }
-            Small("Only names are shown. This app never gets a key.")
-          } else if store.readingVault {
-            Small("One moment…")
-          } else if !store.running {
-            Small("aquaman has to run to read it.")
-            Button("Start aquaman") { Task { await store.start() } }.disabled(store.busy != nil)
-          } else {
-            if asks { Small("\(store.vaultName ?? "Your vault") may ask you before it is read.") }
-            Button("Show what it holds") { Task { await store.readVault(wanted: true) } }
-          }
-        }
-        Section("Another vault") {
-          Card {
-            Step(
-              "To use another one, open the Terminal app and paste this. Keys that are in this vault stay in it.",
-              ["aquaman setup"])
-          }
-        }
-      }
+      PageBody { if vault.used { inUse } else { offer } }
     }.task(id: store.running) { await store.readVault() }
+  }
+
+  // MARK: one in use
+
+  @ViewBuilder private var inUse: some View {
+    let state = store.state(vault)
+    Card {
+      VStack(spacing: 0) {
+        HStack(spacing: 11) {
+          Dot(state.dot)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(state.text).font(.system(size: 13, weight: .semibold))
+            Small(vault.place)
+          }
+        }.padding(13).frame(maxWidth: .infinity, alignment: .leading)
+        if vault.main, store.running, let e = store.vault?.error {
+          Divider()
+          let n = Notice(.problem, e, fix: store.vault?.fix)
+          Step(e, n.fix.map { [$0] } ?? [])
+        }
+        if store.vaults.count > 1 {
+          Divider()
+          HStack(spacing: 11) {
+            VStack(alignment: .leading, spacing: 1) {
+              Text(
+                vault.newKeys ? "New keys go here" : "New keys go to \(store.newKeys?.title ?? "")"
+              )
+              .font(.system(size: 13, weight: .semibold))
+              Small("Keys that are stored already stay where they are.")
+            }
+            Spacer()
+            if !vault.newKeys {
+              Button("Use for new keys") { Task { await store.useForNewKeys(vault) } }.disabled(
+                store.busy != nil)
+            }
+          }.padding(13)
+        }
+      }
+    }
+    Section("What it holds") { holds }
+  }
+
+  @ViewBuilder private var holds: some View {
+    if let all = store.held?.held {
+      let held = all.filter { $0.vault == vault.name }
+      if held.isEmpty {
+        Small("No key yet.")
+      } else {
+        Rows(held) { h in
+          Row(
+            title: "\(serviceName(h.service)) · \(h.key)", detail: store.users(of: h),
+            dot: h.lastUsed == nil ? .secondary : .green, note: usage(h.lastUsed, h.usesToday),
+            open: nil)
+        }
+      }
+      HStack {
+        Small("Only names are shown. This app never gets a key.")
+        Spacer()
+        if store.running {
+          Button("Read again") { Task { await store.readVault(wanted: true) } }.controlSize(.small)
+            .disabled(store.readingVault)
+        }
+      }
+    } else if store.readingVault {
+      Small("One moment…")
+    } else if !store.running {
+      Small("aquaman has to run to read it.")
+      Button("Start aquaman") { Task { await store.start() } }.disabled(store.busy != nil)
+    } else {
+      // The list of all vaults is read through the main one, so that is the one that may ask.
+      if store.vault?.vaultAsks == true, let main = store.vaults.first {
+        Small("\(main.title) may ask you before it is read.")
+      }
+      Button("Show what it holds") { Task { await store.readVault(wanted: true) } }
+    }
+  }
+
+  // MARK: one that could be added
+
+  @ViewBuilder private var offer: some View {
+    if let needs = vault.needs {
+      Section("It needs this first") {
+        Card { Step("\(needs).", vault.install.map { [$0] } ?? []) }
+      }
+    }
+    Card {
+      VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 1) {
+          Text("Add \(vault.title)?").font(.system(size: 15, weight: .semibold))
+          Small(vault.place)
+        }
+        point("tray.and.arrow.down", "New keys can be stored there, if you want that.")
+        point("eye.slash", "aquaman uses only the keys it stored there itself.")
+        point("lock", "Keys in your other vaults stay where they are.")
+        if vault.asks { point("hand.raised", "\(vault.title) may ask you when a key is read.") }
+        Button("Add \(vault.title)") { Task { await store.add(vault) } }.buttonStyle(
+          .borderedProminent
+        ).controlSize(.large).disabled(store.busy != nil).padding(.top, 3)
+      }.padding(14)
+    }
+  }
+  private func point(_ symbol: String, _ text: String) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 9) {
+      Image(systemName: symbol).foregroundStyle(.teal).frame(width: 18).accessibilityHidden(true)
+      Text(text).fixedSize(horizontal: false, vertical: true)
+    }
   }
 }
 

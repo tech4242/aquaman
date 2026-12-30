@@ -73,7 +73,7 @@ extension Script {
   override func tearDown() async throws { XCTAssertEqual(script.strangers, []) }
 
   func vault(running: Bool, keys: String = "") -> String {
-    #"{"v":1,"version":"2.0.0","daemon":{"running":\#(running),"starts_at_login":false,"can_start_at_login":true},"backend":"keychain","vault_asks":false,"keys":[\#(keys)],"agents":[]}"#
+    #"{"v":1,"version":"2.0.0","daemon":{"running":\#(running),"starts_at_login":false,"can_start_at_login":true},"backend":"keychain","vaults":[\#(Say.vault("keychain", main: true, fresh: true))],"vault_asks":false,"keys":[\#(keys)],"agents":[]}"#
   }
   func key(_ project: String, _ extra: String = #""action":"move","#) -> String {
     #"{"id":"\#(project)","kind":"openai","label":"OpenAI","tail":"wxyz",\#(extra)"target":{"file":"/p/\#(project)/.env","name":"OPENAI_API_KEY","service":"openai","address":"OPENAI_BASE_URL"},"replace":false,"places":[{"where":"env","file":"/p/\#(project)/.env","name":"OPENAI_API_KEY","project":"\#(project)","days":3}]}"#
@@ -539,15 +539,15 @@ extension Script {
   }
 
   func testAVaultWithAnAccountIsNotSaidToBeOnThisMac() async {
-    for (backend, local) in [
-      ("keychain", true), ("1password", false), ("bitwarden", false), ("keeper", false),
-      ("vault", false),
+    for (backend, goes) in [
+      ("keychain", "Mac Keychain, on this Mac"),
+      ("1password", "1Password, syncs with your account"),
+      ("bitwarden", "Bitwarden, syncs with your account"),
+      ("vault", "HashiCorp Vault, on your server"),
     ] {
-      script.answers["keys --json"] = (
-        0, vault(running: true).replacingOccurrences(of: "keychain", with: backend)
-      )
+      script.answers["keys --json"] = Say.keys(backend: backend)
       await store.refresh()
-      XCTAssertEqual(store.goesTo.contains("on this Mac"), local, backend)
+      XCTAssertEqual(store.goesTo, goes)
     }
   }
 

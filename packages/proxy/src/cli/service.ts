@@ -12,6 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { getConfigDir, loadConfig, loadStoredConfig } from '../core/index.js';
 import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
+import { shownVaults } from '../core/credentials/vaults.js';
 import { stablePath } from '../stable-path.js';
 import { SERVICE_CONSENT_PATH } from '../service-consent.js';
 import {
@@ -30,6 +31,12 @@ export interface ServiceCliHelpers {
   readPidFile(): number | null;
   removePidFile(): void;
   isProcessRunning(pid: number): boolean;
+}
+
+/** The vaults a daemon would open: the main one, as the file and as this shell has it, and the added ones. */
+function backendsInUse(): string[] {
+  const main = loadConfig().credentials.backend;
+  return [loadStoredConfig().credentials.backend, main, ...(shownVaults(getConfigDir(), main)?.added ?? [])];
 }
 
 const INSTALL_IN_TERMINAL = 'Run in a terminal: aquaman service install';
@@ -79,7 +86,7 @@ export function buildDeps(helpers: ServiceCliHelpers, consent: 'terminal-or-dial
     env: { ...process.env, ...(process.env['AQUAMAN_CONFIG_DIR'] ? { AQUAMAN_CONFIG_DIR: configDir } : {}) },
     nodePath: stablePath(process.execPath),
     cliPath: helpers.cliPath,
-    backends: [loadStoredConfig().credentials.backend, loadConfig().credentials.backend],
+    backends: backendsInUse(),
     run: runTool,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     daemon: {
@@ -218,6 +225,6 @@ export function loginItemPresent(): boolean {
  */
 export async function loginItemForInit(helpers: ServiceCliHelpers, wanted: boolean): Promise<{ service?: Record<string, unknown>; humanStep?: string }> {
   if (wanted) return { service: (await installService(buildDeps(helpers, 'dialog', PROMPT_TIMEOUT_SECONDS))).result };
-  const step = loginItemStep(process.platform, [loadStoredConfig().credentials.backend, loadConfig().credentials.backend], loginItemPresent());
+  const step = loginItemStep(process.platform, backendsInUse(), loginItemPresent());
   return step ? { humanStep: step } : {};
 }

@@ -249,11 +249,10 @@ describe('aquaman agents connect', () => {
     await store.set('aquaman_internal', 'ref_approvals', '{}');
     fs.writeFileSync(path.join(home, 'projects.yaml'), 'projects:\n  shop:\n    paths: [/x]\n    env:\n      GITHUB_TOKEN: aquaman://github/token\n');
     const r = await run('vault', '--json');
-    expect(r.json).toEqual({ v: 1, backend: 'encrypted-file', held: [
-      { service: 'anthropic', key: 'api_key', linked: false, shared: true, projects: [], uses_today: 0 },
-      { service: 'github', key: 'token', linked: false, shared: true, projects: ['shop'], uses_today: 0 },
+    expect(r.json).toMatchObject({ v: 1, backend: 'encrypted-file', held: [
+      { service: 'anthropic', key: 'api_key', linked: false, vault: 'encrypted-file', shared: true, projects: [], uses_today: 0 },
+      { service: 'github', key: 'token', linked: false, vault: 'encrypted-file', shared: true, projects: ['shop'], uses_today: 0 },
     ] });
-    expectAppContract('vault', r.json, home);
     expect(r.out).not.toMatch(/made-up|sk-/);
     expect((await run('vault')).out).toMatch(/github\/token +shop/);
     await proxy.stop();

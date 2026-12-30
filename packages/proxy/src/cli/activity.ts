@@ -2,6 +2,7 @@
 
 import { unansweredIntents } from '../audit-record.js';
 import { AGENT_TITLE, isAgentHost } from '../core/credentials/agent-access.js';
+import { isVaultName, VAULT_TITLE } from '../core/credentials/vaults.js';
 import type { CredentialAccess } from '../core/types.js';
 import { createServiceRegistry, ServiceRegistry } from '../service-registry.js';
 
@@ -46,6 +47,7 @@ function changeSaid(where: string): string {
   const [, root, action, on, name] = where.split('/');
   if (root === '_keys') {
     if (action === 'agent') return `${isAgentHost(name) ? AGENT_TITLE[name] : name}'s access ${on === 'on' ? 'turned on' : 'ended'}`;
+    if (action === 'vault') return `${isVaultName(name) ? VAULT_TITLE[name] : name} ${{ add: 'added', use: 'takes new keys', remove: 'no longer used' }[on ?? ''] ?? on}`;
     const said = { move: 'key moved into the vault', restore: 'key put back into its file', replace: 'key replaced', revoke: 'access ended' }[action ?? ''];
     if (said) return action === 'replace' ? said : `${said}: ${on}`;
   }
