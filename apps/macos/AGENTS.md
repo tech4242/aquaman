@@ -15,4 +15,8 @@ A window and a menu bar item over what `aquaman … --json` prints. It decides n
 
 ## Homebrew (`packaging/homebrew`)
 
-The cask (app) depends on the formula (engine). The formula names the checksum of `aquaman-coder` and installs the rest with `npm ci` from the `npm-shrinkwrap.json` in that package. `scripts/lock-coder.mjs` writes that file at release from the versions in `package-lock.json`, after the proxy is published. `test-local.sh` tries both without publishing anything.
+The cask (app) depends on the formula (engine). The formula names the checksum of `aquaman-coder` and installs the rest with `npm ci` from the `npm-shrinkwrap.json` in that package. `scripts/lock-coder.mjs` writes that file at release from the versions in `package-lock.json`, after the proxy is published. `write-tap.sh` puts the version and the checksums into both. `test-local.sh` tries them without publishing anything.
+
+- The install command names both: Homebrew trusts only what is named, and refuses a formula that a cask merely depends on.
+- **One disk image** (`apps/macos/release.sh`) is what the website and the cask download. One that is published is never replaced, because the cask names its checksum.
+- The certificate is used by two CI jobs only, in the `release` environment, and no npm package runs there. `signing.sh` refuses to run outside CI.

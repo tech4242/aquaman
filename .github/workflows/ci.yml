@@ -92,6 +92,10 @@ jobs:
       - name: Mac app
         if: runner.os == 'macOS'
         run: apps/macos/check.sh
+      - name: Disk image, formula and cask
+        # As a release makes them, but unsigned and from this checkout.
+        if: runner.os == 'macOS'
+        run: packaging/homebrew/test-local.sh
 
   coverage:
     name: Coverage

@@ -28,7 +28,8 @@ class Aquaman < Formula
 
   test do
     ENV["AQUAMAN_CONFIG_DIR"] = testpath/"config"
-    (testpath/"app/.env").write "OPENAI_API_KEY=#{"sk-"}proj-#{"Zq7Lx2Vb9N" * 6}\n"
+    made_up = ["sk", "proj", "Zq7Lx2Vb9N" * 6].join("-")
+    (testpath/"app/.env").write "OPENAI_API_KEY=#{made_up}\n"
     assert_match "OPENAI_API_KEY", shell_output("#{bin}/aquaman scan #{testpath}/app")
     assert_match version.to_s, shell_output("#{bin}/aquaman-coder --version")
   end

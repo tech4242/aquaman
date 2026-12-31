@@ -47,19 +47,19 @@ sleep 1
 pack coder; npm_config_cache="$WORK/npm" npm_config_registry="http://127.0.0.1:$PORT" node scripts/lock-coder.mjs "$WORK/coder/package"
 (cd "$WORK/coder/package" && npm pack --silent --ignore-scripts --pack-destination "$WORK" >/dev/null)
 tar tzf "$WORK/aquaman-coder-$V.tgz" package/npm-shrinkwrap.json >/dev/null || { echo "the lockfile is not in the package"; exit 1; }
-apps/macos/build.sh --release >/dev/null
-ditto -c -k --keepParent apps/macos/build/Aquaman.app "$WORK/Aquaman-$V.zip"
+apps/macos/release.sh >/dev/null
+cp apps/macos/build/Aquaman-*.dmg "$WORK/Aquaman-$V.dmg"
 
 brew tap-new --no-git "$TAP" >/dev/null
-DIR="$(brew --repository "$TAP")"; mkdir -p "$DIR/Casks" "$DIR/Formula"
-sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
-sed -e "s|https://registry.npmjs.org/aquaman-coder/-/|file://$WORK/|" -e "s/sha256 \"0*\"/sha256 \"$(sum "$WORK/aquaman-coder-$V.tgz")\"/" \
-packaging/homebrew/Formula/aquaman.rb > "$DIR/Formula/aquaman.rb"
-sed -e "s|url \"https.*\",|url \"file://$WORK/Aquaman-$V.zip\"|" -e '/verified:/d' -e "s/sha256 \"0*\"/sha256 \"$(sum "$WORK/Aquaman-$V.zip")\"/" packaging/homebrew/Casks/aquaman-app.rb > "$DIR/Casks/aquaman-app.rb"
-brew trust --formula "$TAP/aquaman" >/dev/null; brew trust --cask "$TAP/aquaman-app" >/dev/null
+DIR="$(brew --repository "$TAP")"
+packaging/homebrew/write-tap.sh "$V" "$WORK/aquaman-coder-$V.tgz" "$WORK/Aquaman-$V.dmg" "$DIR"
+sed -i '' "s|https://registry.npmjs.org/aquaman-coder/-/|file://$WORK/|" "$DIR/Formula/aquaman.rb"
+sed -i '' -e "s|url \"https.*\",|url \"file://$WORK/Aquaman-$V.dmg\"|" -e '/verified:/d' "$DIR/Casks/aquaman-app.rb"
 
-brew style "$DIR/Formula/aquaman.rb" "$DIR/Casks/aquaman-app.rb" || echo "STYLE PROBLEMS"
-brew install --cask --appdir="$WORK/Applications" "$TAP/aquaman-app"
+brew style "$DIR/Formula/aquaman.rb" "$DIR/Casks/aquaman-app.rb"
+# As a person types it. Homebrew trusts what is named and nothing else, so the
+# formula has to be named beside the cask that depends on it.
+brew install --appdir="$WORK/Applications" "$TAP/aquaman" "$TAP/aquaman-app"
 P="$(brew --prefix)"
 "$P/bin/aquaman" --version; "$P/bin/aquaman-coder" --version
 "$P/bin/aquaman" move --help | head -2

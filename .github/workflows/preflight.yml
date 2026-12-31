@@ -2,8 +2,8 @@ name: Release Preflight
 
 # Validates every publishing credential WITHOUT publishing anything.
 #
-# Run this before cutting a release. CD publishes to four places in sequence
-# (npm x3 -> PyPI -> ClawHub) and a credential that expired since the last
+# Run this before cutting a release. CD publishes to several places in sequence
+# (npm x3 -> PyPI -> ClawHub, and the Mac app -> Homebrew) and a credential that expired since the last
 # release fails partway through, after npm has already accepted some of the
 # packages. Unpublishing npm packages is heavily restricted, so a half-done
 # release is expensive. Checking first is cheap.
@@ -85,6 +85,51 @@ jobs:
           out=$(clawhub whoami)
           echo "clawhub: ${out}"
           echo "- **ClawHub**: ${out}" >> "$GITHUB_STEP_SUMMARY"
+
+  mac-app:
+    name: Mac app (certificate and notary key)
+    runs-on: macos-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The certificate signs
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_TEXT: ${{ secrets.NOTARY_KEY }}
+        run: |
+          apps/macos/signing.sh up "$RUNNER_TEMP/signing" >> "$GITHUB_ENV"
+          until=$(security find-certificate -c "Developer ID Application" -p "$RUNNER_TEMP/signing/signing.keychain-db" | openssl x509 -noout -enddate | cut -d= -f2)
+          echo "- **Mac app**: Developer ID certificate valid until $until" >> "$GITHUB_STEP_SUMMARY"
+      - name: Apple's notary service takes the key
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          if ! xcrun notarytool history --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" >/dev/null 2>&1; then
+            echo "::error::Apple's notary service refused the key (revoked, wrong ids, or an agreement waits for a signature)"
+            exit 1
+          fi
+          echo "- **Mac app**: notary key accepted" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove the certificate
+        if: always()
+        run: apps/macos/signing.sh down "$RUNNER_TEMP/signing"
+
+  homebrew:
+    name: Homebrew tap (TAP_DEPLOY_KEY)
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tech4242/homebrew-tap
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
+      - name: The key may write
+        run: |
+          git push --dry-run origin HEAD
+          echo "- **Homebrew**: the deploy key can write to the tap" >> "$GITHUB_STEP_SUMMARY"
 
   pypi:
     name: PyPI (Trusted Publishing, no token)

@@ -1,6 +1,7 @@
 name: CD
 
-# Publishes aquaman to npm, PyPI, and ClawHub when a GitHub release is published.
+# Publishes aquaman to npm, PyPI, ClawHub and Homebrew, and the signed Mac app,
+# when a GitHub release is published.
 # A version gate runs first: every version field + inter-package dep pin must
 # equal the release tag, or nothing publishes.
 
@@ -265,13 +266,135 @@ jobs:
             --title "release: sync versions to $VERSION" \
             --body "Automated post-publish sync: stamps all version fields to match the released tag \`v$VERSION\`. The published npm/PyPI artifacts already carry this version; merge to keep \`main\` in sync."
 
+  # The Mac app: built, signed with the Developer ID, notarized by Apple, and
+  # attached to the release as one disk image. The website and the Homebrew cask
+  # both download that file. The secrets belong to the `release` environment, and
+  # no npm package runs in this job.
+  mac-app:
+    name: Mac app (sign, notarize, attach)
+    needs: validate-version
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: write            # upload the image to the release
+      id-token: write            # sign the attestation (Sigstore, OIDC)
+      attestations: write        # store it with the repository
+    env:
+      V: ${{ needs.validate-version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The cask names the checksum of the image, so one that is out stays as it is.
+      - name: Is it there already
+        id: there
+        run: |
+          names=$(gh release view "v$V" --json assets --jq '.assets[].name')
+          if grep -qx "Aquaman-$V.dmg" <<<"$names"; then
+            echo "Aquaman-$V.dmg is attached already: nothing to do."
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Stamp version from the release tag
+        if: steps.there.outputs.yes != '1'
+        run: node scripts/set-version.mjs "$V"
+      - name: Signing certificate
+        if: steps.there.outputs.yes != '1'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_TEXT: ${{ secrets.NOTARY_KEY }}
+        run: apps/macos/signing.sh up "$RUNNER_TEMP/signing" >> "$GITHUB_ENV"
+      - name: Build, sign and notarize
+        if: steps.there.outputs.yes != '1'
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: apps/macos/release.sh
+      - name: Remove the certificate
+        if: always()
+        run: apps/macos/signing.sh down "$RUNNER_TEMP/signing"
+      - name: Attest
+        if: steps.there.outputs.yes != '1'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: apps/macos/build/Aquaman-*.dmg
+      - name: Upload to the release
+        if: steps.there.outputs.yes != '1'
+        run: gh release upload "v$V" "apps/macos/build/Aquaman-$V.dmg"
+
+  # The formula (the commands, from npm) and the cask (the app), installed from
+  # what was just published before anyone else can. No secret in this job.
+  homebrew-try:
+    name: Homebrew (install what was published)
+    needs: [validate-version, npm-publish, mac-app]
+    if: ${{ !contains(needs.validate-version.outputs.version, '-') }}
+    runs-on: macos-latest
+    env:
+      V: ${{ needs.validate-version.outputs.version }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download what was published
+        run: |
+          mkdir published
+          get() { curl --fail --silent --show-error --location --retry 40 --retry-delay 15 --retry-all-errors -o "published/$1" "$2"; }
+          get coder.tgz "https://registry.npmjs.org/aquaman-coder/-/aquaman-coder-$V.tgz"
+          get app.dmg "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/Aquaman-$V.dmg"
+      - name: Write the formula and the cask, and install them
+        run: |
+          brew tap-new --no-git tech4242/tap
+          TAP="$(brew --repository tech4242/tap)"
+          packaging/homebrew/write-tap.sh "$V" published/coder.tgz published/app.dmg "$TAP"
+          brew style "$TAP/Formula/aquaman.rb" "$TAP/Casks/aquaman-app.rb"
+          brew install tech4242/tap/aquaman tech4242/tap/aquaman-app
+          brew test tech4242/tap/aquaman
+          spctl --assess --type execute -v /Applications/Aquaman.app
+          mkdir -p tap/Formula tap/Casks
+          cp "$TAP/Formula/aquaman.rb" tap/Formula/
+          cp "$TAP/Casks/aquaman-app.rb" tap/Casks/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tap
+          path: tap
+          if-no-files-found: error
+
+  homebrew-publish:
+    name: Homebrew (update the tap)
+    needs: [validate-version, homebrew-try]
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tech4242/homebrew-tap
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}   # a deploy key of that repository only
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tap
+      - name: Commit and push
+        env: { V: "${{ needs.validate-version.outputs.version }}" }
+        run: |
+          git add Formula/aquaman.rb Casks/aquaman-app.rb
+          if git diff --cached --quiet; then echo "The tap is at $V already."; exit 0; fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "aquaman $V"
+          git push
+
   # The site is deployed by Vercel on pushes to main, and a release tag is not
   # one, so without this the docs keep calling the new version unreleased until
   # the next merge. The hook URL is a Vercel Deploy Hook for the main branch;
   # without the secret this job does nothing.
   site-redeploy:
     name: Redeploy the website
-    needs: [npm-publish, pypi-publish]
+    # After the app, because the download button is made when its file is there.
+    # Without the app the site is still updated, and the button leads to the commands.
+    needs: [npm-publish, pypi-publish, mac-app]
+    if: ${{ !cancelled() && needs.npm-publish.result == 'success' && needs.pypi-publish.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}

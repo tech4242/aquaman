@@ -16,7 +16,7 @@
 **On a Mac**, the app:
 
 ```bash
-brew install --cask tech4242/tap/aquaman-app
+brew install tech4242/tap/aquaman tech4242/tap/aquaman-app
 ```
 
 **On Linux and WSL2**, or if you prefer the terminal (Node.js 18 or later):
@@ -79,7 +79,7 @@ The command that needs it gets the key. The agent reads `[REDACTED:injected-valu
 
 | Part | For | Install |
 |---|---|---|
-| [The Mac app](https://github.com/tech4242/aquaman/tree/main/apps/macos) | Finds the keys in your files, moves them, shows every agent and request | `brew install --cask tech4242/tap/aquaman-app` |
+| [The Mac app](https://github.com/tech4242/aquaman/tree/main/apps/macos) | Finds the keys in your files, moves them, shows every agent and request | `brew install tech4242/tap/aquaman tech4242/tap/aquaman-app` |
 | [`aquaman-proxy`](https://github.com/tech4242/aquaman/tree/main/packages/proxy) | The daemon and the `aquaman` command. Everything else talks to it | `npm install -g aquaman-proxy` |
 | [`aquaman-coder`](https://github.com/tech4242/aquaman/tree/main/packages/coder) | Claude Code, Codex, Copilot CLI, Grok Build, Antigravity | `npm install -g aquaman-coder` |
 | [`aquaman-plugin`](https://github.com/tech4242/aquaman/tree/main/packages/plugin) | OpenClaw | `openclaw plugins install clawhub:@tech4242/aquaman-plugin` |

@@ -41,13 +41,15 @@ export interface Versions {
   released: boolean;
   /** Earlier releases with docs, newest first; served at /docs/<version>/. */
   archived: string[];
+  /** Where the Mac app of `current` is downloaded, once its file is there. */
+  macApp: string | null;
 }
 
 export function getVersions(): Versions {
   try {
     return JSON.parse(readFileSync(path.resolve(process.cwd(), 'versioned/versions.json'), 'utf-8'));
   } catch {
-    return { current: packageVersion() ?? '0.0.0', released: false, archived: [] };
+    return { current: packageVersion() ?? '0.0.0', released: false, archived: [], macApp: null };
   }
 }
 

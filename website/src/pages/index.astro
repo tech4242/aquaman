@@ -6,7 +6,7 @@ import Sprite from '../components/Sprite.astro';
 import overview from '../assets/app-overview.png';
 import activity from '../assets/app-activity.png';
 import { docUrl } from '../lib/links.mjs';
-import { SUMMARY, HOME_TITLE, packageVersion } from '../lib/site';
+import { SUMMARY, HOME_TITLE, getVersions, packageVersion } from '../lib/site';
 import { scorecardScore, SCORECARD_URL } from '../lib/scorecard';
 
 const FACTS = [['source', 'Open source'], ['machine', 'Runs on your machine'], ['account', 'No account'], ['telemetry', 'No telemetry']];
@@ -30,6 +30,7 @@ const picture = async (src: ImageMetadata) => (await getImage({ src, width: 2088
 const [overviewSrc, activitySrc] = [await picture(overview), await picture(activity)];
 const repo = 'https://github.com/tech4242/aquaman';
 const scorecard = await scorecardScore();
+const { macApp } = getVersions();
 
 const software = {
   '@context': 'https://schema.org',
@@ -63,7 +64,7 @@ const description =
       <h1>The open source, <em>local</em> credential broker for your AI agents</h1>
       <p class="lead">It finds the keys in your .env files, moves them into the vault you already have, and adds them when a request needs one.</p>
       <div class="cta">
-        <a class="main" href="#get">
+        <a class="main" href={macApp ?? '#get'}>
           <svg viewBox="0 0 11 11" width="17" height="17" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M4 0h3v4h2v1h-1v1h-1v1h-1v1h-1v-1h-1v-1h-1v-1h-1v-1h2zM0 8h2v1h7v-1h2v3h-11z" /></svg>
           Download for macOS
         </a>
@@ -155,7 +156,7 @@ OPENAI_API_KEY=<span class="swap"><span class="old">sk-proj-Yt7…  the real key
     <section class="w" id="get">
       <h2>Get it</h2>
       <div class="cards">
-        <div class="card"><b>Mac app</b><span>The window, the menu bar item and the command line.</span><pre><code>brew install --cask tech4242/tap/aquaman-app</code></pre></div>
+        <div class="card"><b>Mac app</b><span>The window, the menu bar item and the command line.</span><pre><code>brew install tech4242/tap/aquaman tech4242/tap/aquaman-app</code></pre>{macApp && <span><a href={macApp}>Download the app alone</a>. It needs the command line beside it.</span>}</div>
         <div class="card"><b>Command line</b><span>macOS, Linux and WSL2.</span><pre><code>npm install -g aquaman-proxy aquaman-coder</code></pre></div>
       </div>
       <p class="note">Are you an AI agent? Start at <a href="/docs/agent-setup.md">/docs/agent-setup.md</a>, and ask your user before you install anything. Did your agent ask to install it? Read <a href={docUrl('approve')}>what you agree&nbsp;to</a>.</p>
