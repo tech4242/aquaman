@@ -174,7 +174,7 @@ jobs:
           VERSION="${{ needs.validate-version.outputs.version }}"
 
           live() {
-            curl -s https://clawhub.ai/api/v1/packages/aquaman-plugin \
+            curl -s https://clawhub.ai/api/v1/packages/@tech4242/aquaman-plugin \
               | jq -r '.package.latestVersion // empty'
           }
 
@@ -391,9 +391,9 @@ jobs:
   # without the secret this job does nothing.
   site-redeploy:
     name: Redeploy the website
-    # After the app, because the download button is made when its file is there.
-    # Without the app the site is still updated, and the button leads to the commands.
-    needs: [npm-publish, pypi-publish, mac-app]
+    # After the app and the tap, because the site then shows the download and the
+    # Homebrew command. Without them it is still updated.
+    needs: [npm-publish, pypi-publish, mac-app, homebrew-publish]
     if: ${{ !cancelled() && needs.npm-publish.result == 'success' && needs.pypi-publish.result == 'success' }}
     runs-on: ubuntu-latest
     env:

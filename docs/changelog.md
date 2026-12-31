@@ -5,7 +5,8 @@ What changed in each release of aquaman, newest first. The same notes are on [Gi
 To update:
 
 ```bash
-npm install -g aquaman-proxy aquaman-coder
+npm install -g aquaman-proxy aquaman-coder                  # or, if you installed with Homebrew:
+brew update && brew upgrade aquaman aquaman-app
 openclaw plugins install clawhub:@tech4242/aquaman-plugin   # OpenClaw users
 pip install -U aquaman-hermes                               # Hermes users
 aquaman stop && aquaman start                               # the running daemon is still the old version
@@ -36,6 +37,9 @@ aquaman now deals with the keys you already have: it finds the ones that lie in 
 - **`aquaman openclaw configure` is gone**, and `aquaman openclaw start` and the plugin set no variables for OpenClaw. `aquaman openclaw setup` does the routing, and `doctor` tells you when an old line is still in your shell.
 - **`aquaman openclaw doctor` fails** when no provider is routed through the proxy.
 - **In a sandbox that keeps a command from aquaman**, the command runs without its keys and says so, instead of not running.
+- **`aquaman setup` keeps the vault you use** when it runs again. Name another one with `--backend`.
+- **Hermes: a provider with an address of your own stays as it is.** `aquaman hermes setup` says which, and `--replace-keys` routes it.
+- **An agent's own `aquaman` commands and a lone `cd` are no longer wrapped** by the hook, except `aquaman get`.
 - **`aquaman coder status --json` has `agents` in place of `hooks`**, and `AQUAMAN_DISABLE_OUTPUT_REWRITE` is gone.
 
 **Fixed**
@@ -55,6 +59,10 @@ aquaman now deals with the keys you already have: it finds the ones that lie in 
 - **An app that leaves ends its request at the service too**, and an answer that breaks off at the service breaks off for the app.
 - **Your deny rules also hold** for a command an agent wrapped in `aquaman-coder exec` itself, and in Codex for commands with a quote in them. Claude Code's Monitor commands get their keys, and Codex reads shell output with secrets taken out.
 - **A settings file that is a link stays one** when `aquaman coder setup` writes to it, and `config.yaml` is replaced in one step.
+- **More kinds of keys are taken out of an agent's output:** Telegram, Hugging Face, Groq, xAI, Perplexity and SendGrid.
+- **A `config.yaml` with a mistake in it is left as it is**, and setup says where the mistake is.
+- **One locked vault no longer stops a command** whose other keys are there. The command says which one is missing.
+- **A `CLAUDE.md` that is a link to the project's `AGENTS.md`** gets aquaman's block there.
 - **Hermes that does not know its own version** (`vunknown`) is asked what it can do instead of being refused.
 
 ## 1.1.3

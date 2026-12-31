@@ -144,7 +144,7 @@ sudo aquaman polkit install
 - Until then every approval is `pending` with that command as `fix`.
 - The password is asked in the user's desktop, or in the terminal the command was run in. Without either, the answer is `pending`.
 - Typing a new value needs a desktop session (`zenity`). Without one, the user stores it with `aquaman credentials add` and you request it afterwards.
-- `aquaman polkit status` says whether approvals can be asked for. Run on polkit 0.105, 122 and 127 with the password typed at a terminal.
+- `aquaman polkit status` says whether approvals can be asked for.
 
 ## 3. Use it
 

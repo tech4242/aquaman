@@ -106,6 +106,20 @@ aquaman vault remove bitwarden  # stop using it; nothing in it is changed
 
 `add` and `use` ask you in a window. Stored keys stay where they are, and each is read only from the vault it is in. The main vault also keeps aquaman's own records, so it stays.
 
+## Stop using aquaman
+
+Put the keys back while aquaman still runs, because the files hold only tokens:
+
+```bash
+aquaman keys                 # what was moved, with its id
+aquaman keys restore <id>    # writes the key back into the file; asks you in a window
+aquaman agents               # who is connected; then: aquaman agents disconnect claude-code
+aquaman service uninstall    # the login item, if you added it
+aquaman stop
+```
+
+Then `brew uninstall aquaman-app aquaman` or `npm uninstall -g aquaman-proxy aquaman-coder`. Keys that are in your vault stay there.
+
 ## What leaves your machine
 
 No account, no server of ours, no usage statistics, no update check. aquaman listens on a socket only your user can open and, if turned on, on `127.0.0.1`. It connects to:

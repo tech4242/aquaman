@@ -11,7 +11,7 @@ Settings are in `~/.aquaman/config.yaml`. `aquaman setup` writes it, and `aquama
 | [`bitwarden`](bitwarden.md) | Keys in Bitwarden | The `bw` CLI, and `aquaman unlock` |
 | [`keeper`](keeper.md) | Keys in Keeper | Keeper Commander, logged in |
 | `vault` | HashiCorp Vault | `VAULT_ADDR` and `VAULT_TOKEN` |
-| `keepassxc` | A KeePass database | `npm i -g kdbxweb argon2`, and `AQUAMAN_KEEPASS_PASSWORD` or a key file; the paths are `credentials.keepassxcDatabasePath` and `credentials.keepassxcKeyFilePath` |
+| `keepassxc` | A KeePass database | aquaman installed with npm (not Homebrew), `npm install -g kdbxweb argon2`, and `AQUAMAN_KEEPASS_PASSWORD` or a key file; the paths are `credentials.keepassxcDatabasePath` and `credentials.keepassxcKeyFilePath` |
 | `systemd-creds` | Linux servers with systemd 256 or later | Nothing, no root. Uses the TPM2 if there is one |
 | `encrypted-file` | Linux and WSL2 without a keyring | A password of 12 characters or more in `AQUAMAN_ENCRYPTION_PASSWORD` |
 

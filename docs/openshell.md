@@ -10,6 +10,8 @@ aquaman stop; aquaman daemon &                # start or restart the daemon
 aquaman request aquaman://anthropic/api_key   # allow handing it to OpenShell, in a dialog
 ```
 
+The two `@grpc` packages are found only by an aquaman that was installed with npm, not by the one from Homebrew.
+
 Add the printed lines to your gateway config: `credential_drivers = ["aquaman"]` under `[openshell.gateway]`, and the `[openshell.credential_drivers.aquaman]` table. Then restart the gateway. Then create providers with a reference:
 
 ```bash

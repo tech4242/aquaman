@@ -9,6 +9,9 @@ class Aquaman < Formula
 
   depends_on "node"
 
+  # The commands of an npm install into Homebrew's own Node have the same place.
+  link_overwrite "bin/aquaman", "bin/aquaman-coder"
+
   def install
     # Everything comes from the lockfile inside the package, by checksum. keytar,
     # which talks to the Keychain, is built here by its install script.

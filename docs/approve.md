@@ -46,14 +46,17 @@ aquaman is not a sandbox: [what it does not do](compare.md#what-aquaman-does-not
 
 ## Undo
 
+If you moved keys out of `.env` files, [put them back first](move-keys.md#stop-using-aquaman): the apps need aquaman running until then.
+
 ```bash
+aquaman keys                                   # moved keys; then: aquaman keys restore <id>
 aquaman coder setup claude-code --uninstall    # the hook, if you added it; or: codex, grok-build, ...
 aquaman service uninstall                      # the login item, if you added it
 aquaman coder project remove <name>            # forget the project
 aquaman stop                                   # stop the daemon
 aquaman credentials delete <service> <key>     # remove a stored key
 aquaman credentials unlink <service>/<key>     # stop reading an item of yours; the item stays
-npm uninstall -g aquaman-proxy aquaman-coder
+npm uninstall -g aquaman-proxy aquaman-coder   # or: brew uninstall aquaman-app aquaman
 ```
 
 Then delete the skill folder, the marked block in `CLAUDE.md` or `AGENTS.md`, and `~/.aquaman`.

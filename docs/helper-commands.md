@@ -87,7 +87,7 @@ In `openclaw.json`:
 
 Refer to it with `"apiKey": { "source": "exec", "provider": "aquaman_openai", "id": "value" }`.
 
-- **`command` must be a real file, not a symlink**, so give Node's own path and the CLI file. `npm root -g` prints the folder that holds `aquaman-proxy`.
+- **`command` must be a real file, not a symlink**, so give Node's own path and the CLI file. `npm root -g` prints the folder that holds `aquaman-proxy`; with Homebrew it is in `$(brew --prefix aquaman)/libexec/node_modules`.
 - **`jsonOnly: false` and `passEnv` are both needed.** OpenClaw otherwise rejects the bare value and passes no `HOME`.
 - **A running gateway keeps the value** it read at start, also after you revoke it.
 - **On failure** OpenClaw sends nothing and reports the reference as unresolved, without aquaman's message.
