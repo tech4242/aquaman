@@ -25,4 +25,4 @@ By contributing you agree that your contribution is licensed under the project's
 - **Style:** TypeScript in strict mode, checked by `oxlint` and `tsc`. A comment states the current rule and why, not the history of the code.
 - **Documentation says what aquaman does.** State only what you have checked, and leave out how you checked it.
 
-[AGENTS.md](AGENTS.md) describes the architecture and the rules for each part of the code in detail; read the section for the area you change.
+[AGENTS.md](AGENTS.md) has the architecture and the rules for the whole repository. Each part has an `AGENTS.md` of its own in its folder; read the one for the part you change.
