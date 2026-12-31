@@ -94,6 +94,7 @@ import { SERVICE_CONSENT_PATH } from '../service-consent.js';
 import { backendsInUse, registerServiceCommands, loginItemForInit, loginItemPresent, type ServiceCliHelpers } from './service.js';
 import { loadPolicyFromConfig, validatePolicyConfig, lintPolicyConfig, getDefaultPolicyPresets, matchPolicy, type ServicePolicy } from '../request-policy.js';
 import { stringify as yamlStringify, parse as yamlParse } from 'yaml';
+import { aqua, colourConsole, grey, heading } from './look.js';
 
 // Read version from package.json (single source of truth)
 const __cliFilename = fileURLToPath(import.meta.url);
@@ -101,11 +102,7 @@ const __cliDirname = path.dirname(__cliFilename);
 const pkgJson = JSON.parse(fs.readFileSync(path.resolve(__cliDirname, '../../package.json'), 'utf-8'));
 const VERSION: string = pkgJson.version;
 
-// ANSI color helpers: the aqua of the website and the banner
-// Respects NO_COLOR (https://no-color.org/) and disables in piped/redirected output
-const noColor = process.env['NO_COLOR'] !== undefined ||
-                (!process.stdout.isTTY && process.env['FORCE_COLOR'] === undefined);
-const aqua = (s: string) => noColor ? s : `\x1b[38;2;63;193;192m${s}\x1b[0m`;
+colourConsole();
 
 // Credential name validation — shared pattern from daemon.ts and systemd-creds backend
 const SAFE_CRED_NAME = /^[a-z0-9][a-z0-9._-]*$/;
@@ -758,7 +755,7 @@ program
     console.log('');
     console.log(`  \u{1F419} aquaman ${VERSION} \u2014 health check`);
     console.log('');
-    console.log(`  ${aqua('Vault')}`);
+    console.log(`  ${heading('Vault')}`);
 
     // Vault \u2014 config file
     if (!fs.existsSync(configPath)) {
@@ -860,7 +857,7 @@ program
     if (!openclawDetected) openclawDetected = fs.existsSync(openclawStateDir);
 
     console.log('');
-    console.log(`  ${aqua('OpenClaw integration')}`);
+    console.log(`  ${heading('OpenClaw integration')}`);
     if (!openclawDetected) {
       console.log(`    \u2022 not detected (skipping \u2014 only relevant if you run an OpenClaw Gateway)`);
     } else {
@@ -878,7 +875,7 @@ program
     const projectsYaml = path.join(configDir, 'projects.yaml');
     const coderConfigured = fs.existsSync(projectsYaml) || (Object.keys(CODING) as CodingAgent[]).some((name) => wroteForCoding(name).length > 0);
     console.log('');
-    console.log(`  ${aqua('Coder integration')}`);
+    console.log(`  ${heading('Coder integration')}`);
     if (coderConfigured) {
       console.log(`    \u2713 configured   (deep: ${aqua('aquaman coder doctor')})`);
     } else {
@@ -897,7 +894,7 @@ program
     if (!hermesDetected) hermesDetected = fs.existsSync(hermesStateDir);
 
     console.log('');
-    console.log(`  ${aqua('Hermes integration')}`);
+    console.log(`  ${heading('Hermes integration')}`);
     if (!hermesDetected) {
       console.log(`    \u2022 not detected (skipping \u2014 only relevant if you run the Hermes agent host)`);
     } else {
@@ -956,7 +953,7 @@ program
 
     // Configuration
     console.log('');
-    console.log(`  ${aqua('Configuration')}`);
+    console.log(`  ${heading('Configuration')}`);
     console.log(`    Config dir:  ${getConfigDir()}`);
     console.log(`    Backend:     ${config.credentials.backend}`);
     console.log(`    Socket:      ${sockPath}`);
@@ -4876,33 +4873,30 @@ openclaw
       }
 
       // Display preview
-      const dim = noColor ? (s: string) => s : (s: string) => `\x1b[2m${s}\x1b[0m`;
-      const green = noColor ? (s: string) => s : (s: string) => `\x1b[32m${s}\x1b[0m`;
-
       console.log(`  Found ${allCredentials.length} credential${allCredentials.length > 1 ? 's' : ''}:\n`);
 
       if (fromConfig.length > 0) {
-        console.log(`    From ${dim('openclaw.json channels')}:`);
+        console.log(`    From ${grey('openclaw.json channels')}:`);
         for (const c of fromConfig) {
           if (allCredentials.some(a => a.service === c.service && a.key === c.key && a.source === c.source)) {
-            console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${dim(c.source)}`);
+            console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${grey(c.source)}`);
           }
         }
       }
 
       if (fromPlugins.length > 0) {
-        console.log(`    From ${dim('openclaw.json plugins')}:`);
+        console.log(`    From ${grey('openclaw.json plugins')}:`);
         for (const c of fromPlugins) {
           if (allCredentials.some(a => a.service === c.service && a.key === c.key && a.source === c.source)) {
-            console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${dim(c.source)}`);
+            console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${grey(c.source)}`);
           }
         }
       }
 
       if (fromDir.length > 0) {
-        console.log(`    From ${dim('~/.openclaw/credentials/')}:`);
+        console.log(`    From ${grey('~/.openclaw/credentials/')}:`);
         for (const c of fromDir) {
-          console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${dim(c.source.replace('credentials-dir.', ''))}`);
+          console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${grey(c.source.replace('credentials-dir.', ''))}`);
         }
       }
 
@@ -4926,7 +4920,7 @@ openclaw
             for (const svc of newServices) {
               const info = upstreamMap.get(svc);
               if (info) {
-                console.log(`    ${aqua(svc)}: upstream ${dim(info.upstream)} (from ${info.sourceField})`);
+                console.log(`    ${aqua(svc)}: upstream ${grey(info.upstream)} (from ${info.sourceField})`);
               }
             }
             console.log(`  Would add to proxiedServices: ${newServices.join(', ')}`);
@@ -4977,7 +4971,7 @@ openclaw
         }
       }
 
-      console.log(`\n  ${green('\u2713')} Migrated ${migrated} credential${migrated > 1 ? 's' : ''}\n`);
+      console.log(`\n  ${aqua('\u2713')} Migrated ${migrated} credential${migrated > 1 ? 's' : ''}\n`);
 
       // Auto-register unknown plugin services in services.yaml + proxiedServices
       if (!opts.dryRun && fromPlugins.length > 0) {
@@ -5031,9 +5025,9 @@ openclaw
             });
 
             if (info) {
-              console.log(`  ${green('\u2713')} Added ${aqua(serviceName)} to services.yaml (upstream: ${info.upstream})`);
+              console.log(`  ${aqua('\u2713')} Added ${aqua(serviceName)} to services.yaml (upstream: ${info.upstream})`);
             } else {
-              console.log(`  ${green('\u2713')} Added ${aqua(serviceName)} to services.yaml`);
+              console.log(`  ${aqua('\u2713')} Added ${aqua(serviceName)} to services.yaml`);
               todoServices.push(serviceName);
             }
           }
@@ -5053,13 +5047,13 @@ openclaw
           }
           if (addedToProxied) {
             saveConfig(updatedConfig);
-            console.log(`  ${green('\u2713')} Updated proxiedServices in config.yaml`);
+            console.log(`  ${aqua('\u2713')} Updated proxiedServices in config.yaml`);
           }
 
           if (todoServices.length > 0) {
             console.log('');
-            console.log(`  ${dim('Note: Set the upstream URL for new services in:')}`);
-            console.log(`  ${dim(servicesYamlPath)}`);
+            console.log(`  ${grey('Note: Set the upstream URL for new services in:')}`);
+            console.log(`  ${grey(servicesYamlPath)}`);
             console.log('');
           }
         }
@@ -5106,7 +5100,7 @@ openclaw
             env: { ...process.env, OPENCLAW_CONFIG_PATH: openclawConfigPath },
           }));
         for (const d of cleanupResult.deleted) {
-          console.log(`  ${green('\u2713')} ${d.description}`);
+          console.log(`  ${aqua('\u2713')} ${d.description}`);
         }
         for (const e of cleanupResult.errors) {
           console.log(`  \u2717 ${e.source}: ${e.error}`);

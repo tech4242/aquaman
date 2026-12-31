@@ -36,16 +36,12 @@ import { BrokerClient, BrokerError, defaultSocketPath } from '../broker-client.j
 import { runHook } from '../hook.js';
 import { assertPlainFileOrAbsent, writeAgentsBlock, installSkill, removeSkill, skillPath, type RunMode } from '../agent-setup.js';
 import type { Check } from '../adapters/host.js';
+import { aqua, colourConsole } from './look.js';
 import { agentChecks, agentState, CODING_AGENTS, HOSTS, isCodingAgent, type CodingAgent } from '../hosts.js';
 
 const AGENT_LIST = CODING_AGENTS.join(', ');
 
-// ANSI color helpers: the aqua of the website and the banner. Mirrors packages/proxy/src/cli/index.ts
-// so `aquaman coder doctor` matches `aquaman openclaw doctor`.
-// Respects NO_COLOR (https://no-color.org/) and disables in piped output.
-const noColor = process.env['NO_COLOR'] !== undefined ||
-                (!process.stdout.isTTY && process.env['FORCE_COLOR'] === undefined);
-const aqua = (s: string) => noColor ? s : `\x1b[38;2;63;193;192m${s}\x1b[0m`;
+colourConsole();
 
 const program = new Command();
 program

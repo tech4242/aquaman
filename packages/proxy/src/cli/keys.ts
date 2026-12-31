@@ -5,6 +5,7 @@
  * nothing it can do that they cannot.
  */
 
+import { aqua, grey } from './look.js';
 import { NO_LOGIN_ITEM } from '../service-unit.js';
 import { printJson } from './json.js';
 import type { Command } from 'commander';
@@ -70,7 +71,7 @@ export function renderScan(r: ScanResult, chats: boolean): string[] {
   const out: string[] = [];
   const line = (k: FoundKey): string => {
     const p = k.places[0]!;
-    return `  ${plain(p.name ?? k.label).padEnd(28)} ${k.label}${k.tail ? ` …${k.tail}` : ''}\n${' '.repeat(31)}${short(p.file)}${p.line ? `:${p.line}` : ''}`;
+    return `  ${plain(p.name ?? k.label).padEnd(28)} ${k.label}${k.tail ? grey(` …${k.tail}`) : ''}\n${' '.repeat(31)}${grey(`${short(p.file)}${p.line ? `:${p.line}` : ''}`)}`;
   };
   const group = (action: FoundKey['action'], title: string, note: (k: FoundKey) => string | undefined): void => {
     const mine = r.keys.filter((k) => k.action === action);
@@ -311,8 +312,8 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         else {
           for (const c of changes) {
             console.log(`\n${short(String(c['file']))}`);
-            for (const l of c['before'] as string[]) console.log(`  - ${l}`);
-            for (const l of c['after'] as string[]) console.log(`  + ${l}`);
+            for (const l of c['before'] as string[]) console.log(`  - ${grey(l)}`);
+            for (const l of c['after'] as string[]) console.log(`  + ${aqua(l)}`);
           }
           for (const p of problems) console.error(p);
           for (const i of items) if (!changes.some((c) => c['file'] === i.file && c['name'] === i.name)) console.error(`${i.name} in ${short(i.file)} cannot be moved. To see why: aquaman scan ${shellWord(short(i.file))}`);

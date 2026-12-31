@@ -538,7 +538,7 @@ describe('aquaman-coder CLI', () => {
       const child = await new Promise<Run>((resolve, reject) => {
         const c = spawn(process.execPath, [TSX, CLI_PATH, 'doctor'], {
           cwd: proj,
-          env: { ...env, HOME: home, AQUAMAN_CONFIG_DIR: cfg, CODEX_HOME: codexHome, PATH: `${bin}:/usr/bin:/bin`, FORCE_COLOR: '1' },
+          env: { ...env, HOME: home, AQUAMAN_CONFIG_DIR: cfg, CODEX_HOME: codexHome, PATH: `${bin}:/usr/bin:/bin`, FORCE_COLOR: '1', COLORTERM: 'truecolor', COLORFGBG: '15;0' },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
         let stdout = '';
@@ -547,7 +547,7 @@ describe('aquaman-coder CLI', () => {
         c.on('close', (code) => resolve({ code, stdout, stderr: '', out: stdout }));
       });
       expect(child.code).toBe(1);
-      expect(child.stdout).toContain('\x1b[38;2;63;193;192mprojects\x1b[0m');
+      expect(child.stdout).toContain('\x1b[38;2;47;201;195mprojects\x1b[0m');
     }, T);
 
     it('says a fail-closed Claude Code hook blocks the tool call', async () => {

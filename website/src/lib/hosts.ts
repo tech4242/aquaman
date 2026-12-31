@@ -1,7 +1,4 @@
-/**
- * The ways to start, one per agent host. The home page shows them as a
- * picker, and the Markdown version of the page lists them in this order.
- */
+/** The ways to start, one per agent host, as the Markdown version of the home page lists them. */
 export interface Host {
   id: string;
   name: string;
@@ -13,13 +10,13 @@ export interface Host {
   note?: string;
   /** Whether "hand it to your agent" applies: only where an agent runs the setup. */
   agentPrompt?: boolean;
-  /** The kind of host, which the picker groups by. */
+  /** The kind of host, which the list is grouped by. */
   group: HostGroup;
 }
 
 export type HostGroup = 'coding' | 'personal' | 'sandbox' | 'own';
 
-/** The picker's groups, in the order they are shown. */
+/** The groups, in the order they are listed. */
 export const HOST_GROUPS: { id: HostGroup; name: string }[] = [
   { id: 'coding', name: 'Coding assistants' },
   { id: 'personal', name: 'Personal agents' },
@@ -73,6 +70,16 @@ cd ~/code/my-app && aquaman init --agent grok-build --no-hooks`,
 cd ~/code/my-app && aquaman init --agent antigravity --no-hooks`,
     guide: 'antigravity',
     note: "In its sandbox a command cannot reach aquaman; the guide says what happens then.",
+    agentPrompt: true,
+  },
+  {
+    id: 'copilot',
+    group: 'coding',
+    name: 'Copilot CLI',
+    how: 'Copilot CLI asks for a key, you type it into a dialog, and each command that needs it gets it for as long as it runs. Output is redacted.',
+    commands: `npm install -g aquaman-proxy aquaman-coder
+cd ~/code/my-app && aquaman init --agent copilot --no-hooks`,
+    guide: 'copilot',
     agentPrompt: true,
   },
   {
@@ -140,10 +147,9 @@ aquaman-coder exec -- npm start`,
   },
 ];
 
-/** The same picker as Markdown, for the page's `.md` version. */
+/** The list as Markdown, for the home page's `.md` version. */
 export function hostsMarkdown(docLink: (slug: string) => string): string {
   const parts = ['## Start: pick your host', ''];
-  // In the picker's groups, as on the HTML page.
   for (const group of HOST_GROUPS) {
     parts.push(`### ${group.name}`, '');
     for (const h of HOSTS.filter((host) => host.group === group.id)) {
@@ -154,28 +160,4 @@ export function hostsMarkdown(docLink: (slug: string) => string): string {
     }
   }
   return parts.join('\n');
-}
-
-const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-/**
- * Shell commands marked up the way the page's other code windows are: a
- * prompt before each command, references in the reference colour, comments
- * dimmed. A line that continues the one above (after a trailing backslash)
- * gets no prompt.
- */
-export function shellHtml(commands: string): string {
-  let continued = false;
-  return commands
-    .split('\n')
-    .map((line) => {
-      const hash = line.search(/(^|\s)#\s/);
-      const code = hash === -1 ? line : line.slice(0, hash === 0 ? 0 : hash + 1);
-      const comment = hash === -1 ? '' : line.slice(code.length);
-      const prompt = !continued && code.trim() ? '<span class="prompt">&gt; </span>' : '';
-      continued = /\\\s*$/.test(code);
-      const body = escapeHtml(code).replace(/aquaman:\/\/[A-Za-z0-9._/-]+/g, '<span class="ref">$&</span>');
-      return prompt + body + (comment ? `<span class="prompt">${escapeHtml(comment)}</span>` : '');
-    })
-    .join('\n');
 }

@@ -1,3 +1,7 @@
+## The Mac app and the keys you already have in files
+
+`aquaman scan` lists the API keys that lie in `.env` files, and `aquaman move <file>` puts them into your vault after you agreed in a dialog. The file keeps a local token and aquaman's address, so the project works as before, and `aquaman keys restore` puts a key back. The Mac app does the same in a window, and shows your vaults, the connected agents and what each request was. Guide: [Move the keys out of your .env files](/docs/move-keys/).
+
 ## Works with the vault you already have
 
 aquaman runs no vault service of its own. It reads keys from, and writes them to, one of these. Pick one with `aquaman setup`; with no setup it uses the first that applies to your system.

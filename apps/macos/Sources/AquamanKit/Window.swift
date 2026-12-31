@@ -89,21 +89,18 @@ struct Sidebar: View {
       }.scrollBounceBehavior(.basedOnSize)
       Divider().padding(.bottom, 6)
       place(.feedback, "Feedback", "bubble.left", count: 0)
-      place(.settings, "Settings", "gearshape", count: 0).overlay(alignment: .trailing) {
-        if let version = store.appVersion {
-          Text("v\(version)").font(.system(size: 10.5, weight: .medium)).monospacedDigit()
-            .foregroundStyle(store.page == .settings ? Color.white : .secondary).fixedSize()
-            .padding(.horizontal, 6).padding(.vertical, 1.5)
-            .overlay(Capsule().strokeBorder(.secondary.opacity(0.35)))
-            .padding(.trailing, 6).allowsHitTesting(false)
-            .accessibilityLabel("Version \(version)")
-        }
-      }
+      place(.settings, "Settings", "gearshape", count: 0)
       HStack(alignment: .firstTextBaseline, spacing: 7) {
         Dot(store.running ? .green : store.isOff ? .red : .secondary)
         VStack(alignment: .leading, spacing: 1) {
           Text(store.running ? "Running on this Mac" : "Not running")
           if let keys = store.keysAreIn { Text(keys) }
+          if let version = store.appVersion {
+            Text("v\(version)").font(.system(size: 10.5, weight: .medium)).monospacedDigit()
+              .padding(.horizontal, 7).padding(.vertical, 1.5)
+              .overlay(Capsule().strokeBorder(.secondary.opacity(0.35))).padding(.top, 5)
+              .accessibilityLabel("Version \(version)")
+          }
         }.font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
       }.padding(.horizontal, 8).padding(.vertical, 5)
     }

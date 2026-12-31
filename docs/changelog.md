@@ -33,6 +33,7 @@ aquaman now deals with the keys you already have. It finds the ones that lie in 
 - **`aquaman vault`** shows which vaults are used and what they hold, by name, with when each key was used.
 - **Several vaults at once.** `aquaman vault add bitwarden` uses another vault as well, `aquaman vault use bitwarden` stores new keys there. You approve both in a window, and stored keys stay where they are. [Guide](move-keys.md#more-than-one-vault).
 - **The OpenClaw plugin is installed by its full name**, `clawhub:@tech4242/aquaman-plugin`. ClawHub does not find it by the short one, which made `aquaman openclaw setup` end without the plugin.
+- **Colours at the terminal that mean something:** aqua for what works and for commands to copy, pink for what is broken, orange for what needs a look. There are none in a pipe, with `--json` or with `NO_COLOR`.
 - **`aquaman start`** starts aquaman in the background with everything the above needs.
 - **The Claude Code hook no longer approves commands.** Until now it answered the permission prompt for every command it wrapped. Claude Code now asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). Codex is unchanged.
 - **One proxy per machine.** An OpenClaw gateway joins the daemon when one is running, and a daemon that starts takes over from a gateway's proxy. The two no longer take the socket from each other.

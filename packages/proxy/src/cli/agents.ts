@@ -4,6 +4,7 @@
  * asked for at any time.
  */
 
+import { aqua, grey, orange, pink } from './look.js';
 import { printJson } from './json.js';
 import type { Command } from 'commander';
 import { execFile } from 'node:child_process';
@@ -223,7 +224,8 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
       if (opts.json) { printJson({ agents: list }); process.exit(0); }
       for (const a of list) {
         const state = a.program === 'missing' ? 'not installed' : a.program === 'does_not_start' ? 'does not start' : a.access === 'off' ? 'cut off' : a.connected === null ? 'did not say' : a.connected ? 'connected' : 'not connected';
-        console.log(`${a.title.padEnd(12)} ${(a.version ?? '').padEnd(12)} ${state.padEnd(15)} ${a.routes?.join(', ') || (a.projects ?? []).map((p) => p.name).join(', ')}`);
+        const colour = state === 'connected' ? aqua : state === 'does not start' ? pink : state === 'not installed' ? grey : orange;
+        console.log(`${a.title.padEnd(12)} ${grey((a.version ?? '').padEnd(12))} ${colour(state.padEnd(15))} ${a.routes?.join(', ') || (a.projects ?? []).map((p) => p.name).join(', ')}`);
         for (const w of a.wrote ?? []) { console.log(`  aquaman wrote into ${w.file}:`); for (const l of w.lines) console.log(`    ${l}`); }
         if (a.problem) { console.log(`  ✗ ${a.problem.text}`); if (a.problem.fix) console.log(`    → ${a.problem.fix}`); }
       }
