@@ -16,6 +16,10 @@ public struct Notice: Equatable {
   public var fix: String?
   /// Whether the fix is a command to paste, and not a sentence.
   var isCommand: Bool { fix.map(isCommandLine) ?? false }
+  /// The proxy in a terminal window, which is all this app opens a terminal for.
+  var isForTerminal: Bool {
+    fix.map { ["aquaman daemon", "aquaman stop; aquaman daemon"].contains($0) } ?? false
+  }
   public init(_ kind: Kind, _ text: String, fix: String? = nil) {
     self.kind = kind
     self.text = text
@@ -79,6 +83,8 @@ public struct Notice: Equatable {
   public var openAtLogin: (Bool) -> Void = { _ in }
 
   private var refreshing: Task<Void, Never>?
+  /// Looks whether the proxy runs in its terminal window by now.
+  private(set) var waiting: Task<Void, Never>?
   /// How often something was changed, so that a reading begun before is known to be out of date.
   private var changes = 0
   /// Something changed while a scan was under way, so what it finds is out of date.
@@ -154,7 +160,7 @@ public struct Notice: Equatable {
   /// At launch: what was running before is started again; on a Mac that never used aquaman nothing is.
   public func open() async {
     await refresh()
-    if vault != nil, !running, memory.bool(forKey: "used") { await start() }
+    if vault != nil, !running, used, !memory.bool(forKey: "stopped") { await start() }
   }
 
   /// When the window opens, and when the person asks. Files are only looked at
@@ -425,6 +431,7 @@ public struct Notice: Equatable {
       return false
     }
     memory.set(true, forKey: "used")
+    memory.set(false, forKey: "stopped")
     if let step = r.humanSteps?.first { notice = Notice(.info, step) }
     // Only a running aquaman says who may use keys. A failure here is not the answer to what was asked for.
     if let now = try? await tool.ask(AgentsReply.self, ["agents", "--json"]) {
@@ -435,12 +442,49 @@ public struct Notice: Equatable {
 
   public func start() async { await working(Self.startingIt) { _ = try await started() } }
 
+  /// Runs the proxy in a terminal window, for a vault that asks the person per window. What runs there is this
+  /// app's own command by its path, never text from an answer.
+  func startInTerminal() async {
+    guard let n = notice, n.isForTerminal else { return }
+    do {
+      let tool = "'\(try await tool.path().replacingOccurrences(of: "'", with: #"'\''"#))'"
+      let first = n.fix?.contains("stop") == true ? "\(tool) stop\n" : ""
+      let file = FileManager.default.temporaryDirectory.appendingPathComponent("aquaman.command")
+      try? FileManager.default.removeItem(at: file)
+      guard
+        FileManager.default.createFile(
+          atPath: file.path, contents: Data("#!/bin/sh\n\(first)exec \(tool) daemon\n".utf8),
+          attributes: [.posixPermissions: 0o700])
+      else { throw CocoaError(.fileWriteUnknown) }
+      Outside.open(file)
+    } catch {
+      show(error)
+      return
+    }
+    let wait = Notice(
+      .info, "Approve 1Password in the window that opened, and leave that window open.")
+    notice = wait
+    waiting?.cancel()
+    waiting = Task {
+      for _ in 0..<90 where !running {
+        try? await Task.sleep(for: .seconds(Patience.terminal))
+        if Task.isCancelled { return }
+        if busy == nil { await refresh() }
+      }
+      guard running else { return }
+      memory.set(true, forKey: "used")
+      memory.set(false, forKey: "stopped")
+      if notice == wait { notice = nil }
+      await readAgents()
+    }
+  }
+
   /// Until the person starts it, or does something that needs it.
   func stop() async {
     await working("Stopping the aquaman proxy…") {
       let r = try await tool.ask(Outcome.self, ["stop", "--json"])
       if r.ok == true {
-        memory.set(false, forKey: "used")
+        memory.set(true, forKey: "stopped")
       } else {
         notice = Notice(.problem, r.error ?? Self.notUnderstood, fix: r.fix)
       }

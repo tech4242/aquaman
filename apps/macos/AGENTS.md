@@ -9,6 +9,7 @@ A window and a menu bar item over what `aquaman … --json` prints. It decides n
 - A change is `done` only with the expected status word and exit code 0.
 - It uses the engine in `Contents/Resources/engine/bin/aquaman`, else the installed one, and shows a version that differs.
 - **Without the command** the pages give way to `SetupPage`: Homebrew, then Apple's developer tools, then Install. Nothing is installed before the person presses it, and the app never asks for a password. The app does not ship Node or the engine's packages.
+- **A terminal** is opened for one thing: `startInTerminal` runs the app's own command as `daemon`, for a vault that asks per window (1Password). Nothing from an answer goes into that file.
 - The menu bar shows the state and at most three things that need the person, no list of keys.
 - A Copy button is offered for one plain command only (`isCommandLine()`).
 - Every control has a VoiceOver name; the tests press buttons by it. Motion asks `Motion.on` and the reduced motion setting. What leaves the window goes through `Outside`.

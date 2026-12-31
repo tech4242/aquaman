@@ -16,7 +16,9 @@ public struct Menu: View {
         Spacer(minLength: 0)
       }.padding(14)
       if let n = store.notice {
-        NoticeView(notice: n) { store.notice = nil }.padding(.horizontal, 14).padding(.bottom, 10)
+        NoticeView(notice: n, inTerminal: { Task { await store.startInTerminal() } }) {
+          store.notice = nil
+        }.padding(.horizontal, 14).padding(.bottom, 10)
       }
       if !todos.isEmpty {
         Divider()

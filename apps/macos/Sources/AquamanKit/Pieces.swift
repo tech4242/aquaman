@@ -4,6 +4,7 @@ import SwiftUI
 
 struct NoticeView: View {
   let notice: Notice
+  let inTerminal: () -> Void
   let close: () -> Void
   var body: some View {
     HStack(alignment: .top, spacing: 8) {
@@ -23,6 +24,9 @@ struct NoticeView: View {
               .textSelection(.enabled)
             Spacer(minLength: 4)
             if notice.isCommand { CopyButton("Copy", fix) }
+            if notice.isForTerminal {
+              Button("Open in Terminal", action: inTerminal).buttonStyle(.borderedProminent)
+            }
           }
         }
       }.frame(maxWidth: .infinity, alignment: .leading)
@@ -280,6 +284,8 @@ struct ChatSwitch: View {
 /// How long the window waits in silence before it says what may be holding things up.
 @MainActor enum Patience {
   static var seconds = 8.0
+  /// Between two looks whether the proxy runs in its terminal window.
+  static var terminal = 2.0
 }
 
 /// A part of the page that comes in when the page opens, one shortly after the other.

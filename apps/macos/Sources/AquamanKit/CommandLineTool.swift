@@ -35,7 +35,11 @@ public enum ToolError: LocalizedError {
   }
 }
 
-public protocol Tool: Sendable { func run(_ args: [String]) async throws -> Reply }
+public protocol Tool: Sendable {
+  func run(_ args: [String]) async throws -> Reply
+  /// Where the command is that `run` uses.
+  func path() async throws -> String
+}
 
 /// The installed `aquaman` command. The app does everything through it and nothing beside it.
 public final class CommandLineTool: Tool, @unchecked Sendable {
@@ -59,6 +63,14 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     try await withCheckedThrowingContinuation { done in
       DispatchQueue.global(qos: .userInitiated).async {
         do { done.resume(returning: try self.runNow(args)) } catch { done.resume(throwing: error) }
+      }
+    }
+  }
+
+  public func path() async throws -> String {
+    try await withCheckedThrowingContinuation { done in
+      DispatchQueue.global(qos: .userInitiated).async {
+        do { done.resume(returning: try self.locate().tool) } catch { done.resume(throwing: error) }
       }
     }
   }

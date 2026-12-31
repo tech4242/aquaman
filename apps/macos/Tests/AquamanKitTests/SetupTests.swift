@@ -25,6 +25,7 @@ final class FakeInstaller: Installer, Tool, @unchecked Sendable {
     waits = false
   }
   func getDeveloperTools() { asked.append("tools") }
+  func path() async throws -> String { throw ToolError.missing }
   func run(_ args: [String]) async throws -> Reply {
     if !there { throw ToolError.missing }
     return try await command.run(args)

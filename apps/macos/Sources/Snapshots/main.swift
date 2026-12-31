@@ -43,6 +43,7 @@ final class Nothing: Tool, Installer, @unchecked Sendable {
   var lack: Lack?
   var ends = false
   func run(_ args: [String]) async throws -> Reply { throw ToolError.missing }
+  func path() async throws -> String { throw ToolError.missing }
   func lacks() -> Lack? { lack }
   func install() async -> Installed {
     while !ends { try? await Task.sleep(for: .milliseconds(20)) }

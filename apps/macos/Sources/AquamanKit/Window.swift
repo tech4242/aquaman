@@ -15,7 +15,9 @@ public struct MainWindow: View {
       Divider()
       VStack(spacing: 0) {
         if let n = store.notice {
-          NoticeView(notice: n) { store.notice = nil }.padding(.horizontal, 20).padding(.top, 12)
+          NoticeView(notice: n, inTerminal: { Task { await store.startInTerminal() } }) {
+            store.notice = nil
+          }.padding(.horizontal, 20).padding(.top, 12)
         }
         page.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         if let b = store.busy ?? (store.scanning ? "Reading files on this Mac…" : nil) {

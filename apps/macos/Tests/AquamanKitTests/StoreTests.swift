@@ -20,6 +20,8 @@ final class Script: Tool, @unchecked Sendable {
     set { lock.withLock { holding = newValue } }
   }
   private var holding: Set<String> = []
+  var place = "/opt/it's here/aquaman"
+  func path() async throws -> String { place }
   func run(_ args: [String]) async throws -> Reply {
     lock.withLock { said.append(args) }
     let key = answers.keys.sorted { $0.count > $1.count }.first {
