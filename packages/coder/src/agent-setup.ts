@@ -95,7 +95,7 @@ aquaman init --agent claude-code --no-hooks --json    # or: codex, grok-build, a
 
 If the user asked you to set the project up, run it. Otherwise ask them first, and say what it does. With \`--no-hooks\` this registers the project, starts the aquaman daemon, installs this skill and adds a short block to the project's instructions file. It changes no setting of the agent host and no permission prompt, so it is the form to use unless the user has asked for more.
 
-Without \`--no-hooks\` it also installs a user-level hook that wraps every shell command in registered projects, so commands need no prefix. The user is still asked about each of those commands as their own permission settings have it. Ask the user before choosing it.
+Without \`--no-hooks\` it also installs a user-level hook that wraps every shell command in registered projects, so commands need no prefix. The user is still asked about each of those commands as their own permission settings have it (in Codex the hook answers that prompt). Ask the user before choosing it.
 
 After it, see which keys the project uses. For keys that already lie in its \`.env\` files offer \`aquaman move\` (see Rules); for others the code reads, ask for each with \`aquaman request\` as above.
 
@@ -109,7 +109,7 @@ By default the command you run holds the real value while it runs. If the app's 
 aquaman request aquaman://stripe/secret_key --env STRIPE_SECRET_KEY --via-proxy STRIPE_API_BASE --json
 \`\`\`
 
-The app then gets a local token in \`STRIPE_SECRET_KEY\` and aquaman's proxy URL in \`STRIPE_API_BASE\`; write it to use that variable as its API base URL when set. The proxy adds the real key and applies the user's request policies; the token only forwards requests and cannot be used to read a value. It needs \`aquaman init --agent <agent> --loopback\` once, which opens a token-gated listener on 127.0.0.1: tell the user. If the command answers with an error and a \`fix\`, follow the fix or drop \`--via-proxy\`.
+The app then gets a local token in \`STRIPE_SECRET_KEY\` and aquaman's proxy URL in \`STRIPE_API_BASE\`; write it to use that variable as its API base URL when set. The proxy adds the real key and applies the user's request policies; the token only forwards requests and cannot be used to read a value. It needs \`aquaman init --agent <agent> --no-hooks --loopback\` once, which opens a token-gated listener on 127.0.0.1: tell the user. If the command answers with an error and a \`fix\`, follow the fix or drop \`--via-proxy\`.
 
 ## Rules
 

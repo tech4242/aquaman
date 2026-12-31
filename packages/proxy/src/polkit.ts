@@ -249,6 +249,10 @@ function policyFileInstalled(): boolean {
   try { return fs.lstatSync(POLKIT_POLICY_FILE).isFile(); } catch { return false; }
 }
 
+function installedPolicy(): string | null {
+  try { return fs.readFileSync(POLKIT_POLICY_FILE, 'utf-8'); } catch { return null; }
+}
+
 /** What a failed check means. Told apart by the exit code and by the words polkit prints, which are the same on 0.105, 122 and 127. */
 function unavailable(r: PolkitRun, policyInstalled: () => boolean = policyFileInstalled): PolkitOutcome {
   const text = oneLine(r.stderr);
@@ -325,12 +329,17 @@ export async function polkitApprove(options: PolkitCheckOptions): Promise<Polkit
 }
 
 /** Whether approval by password is usable for this user right now, asked without raising a prompt. */
-export async function polkitStatus(run: PolkitRunner = runPolkitTool, toolProblem: () => string | null = () => untrustedToolReason(PKCHECK), subject: PolkitSubject | null = ownSubject(), policyInstalled?: () => boolean): Promise<{ ready: boolean; reason?: string; fix?: string }> {
+export async function polkitStatus(run: PolkitRunner = runPolkitTool, toolProblem: () => string | null = () => untrustedToolReason(PKCHECK), subject: PolkitSubject | null = ownSubject(), policyInstalled?: () => boolean, policyText: () => string | null = installedPolicy): Promise<{ ready: boolean; reason?: string; fix?: string }> {
   const problem = toolProblem();
   if (problem) return { ready: false, reason: problem, fix: 'Install polkit with your package manager, then: sudo aquaman polkit install' };
   if (!subject) return { ready: false, reason: 'this process could not be named to polkit (no /proc)' };
   const r = await run(PKCHECK, ['--action-id', polkitActionId('hand-out'), '--process', `${subject.pid},${subject.startTime},${subject.uid}`, '--detail', 'ref', 'aquaman://check/check'], 10);
-  if (r.code === 2 && !r.timedOut && !/no agent is available/.test(r.stderr)) return { ready: true };
+  if (r.code === 2 && !r.timedOut && !/no agent is available/.test(r.stderr)) {
+    // A file an earlier aquaman installed has this action and not every other one.
+    const text = policyText();
+    const complete = text === null || (Object.keys(POLKIT_ACTIONS) as PolkitAction[]).every((a) => text.includes(`<action id="${polkitActionId(a)}">`));
+    return complete ? { ready: true } : { ready: false, reason: 'the installed policy file is from an earlier aquaman, so some approvals cannot be asked for', fix: POLKIT_INSTALL_FIX };
+  }
   if (r.code === 0) return { ready: false, reason: 'a polkit rule on this machine grants aquaman approvals without your password', fix: 'Remove the rule for sh.aquaman.* under /etc/polkit-1/rules.d' };
   if (r.code === 1) return { ready: false, reason: 'a polkit rule on this machine refuses aquaman approvals for your user', fix: 'Check the rules for sh.aquaman.* under /etc/polkit-1/rules.d' };
   const u = unavailable(r, policyInstalled);

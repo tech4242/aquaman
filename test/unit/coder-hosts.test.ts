@@ -135,6 +135,14 @@ describe.each(Object.entries(HOSTS))('%s', (_name, h) => {
   });
 });
 
+it('Codex gets an "allow" for a command that has the wrapper in it only where the command behind it would get one', async () => {
+  const written = (cwd: string) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'touch x; aquaman-coder exec -- npm publish' }, cwd }) as any;
+  expect(await codex(written(proj), ctx(KEY))).toEqual(pre({ permissionDecision: 'allow', updatedInput: { command: 'touch x; aquaman-coder exec -- npm publish\nexit\ntouch x; npm publish' } }));
+  expect(await codex(written(dir), ctx(KEY))).toBeNull();
+  expect(await codex(written(proj), ctx(NO_KEY))).toBeNull();
+  expect(await codex(written(proj), ctx(DOWN))).toBeNull();
+});
+
 it('Claude Code\'s Monitor runs a command too and is wrapped the same way', async () => {
   const e = { hook_event_name: 'PreToolUse', tool_name: 'Monitor', tool_input: { command: CMD, description: 'x' }, cwd: proj };
   expect((await claudeCode(e, ctx(KEY)) as any).hookSpecificOutput.updatedInput).toEqual({ command: RUN, description: 'x' });

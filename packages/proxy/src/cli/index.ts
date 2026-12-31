@@ -623,14 +623,14 @@ program
 
       // --- Vault & core (agent-agnostic) ---
       lines.push(aqua('Vault & core (agent-agnostic)'));
-      const vaultCore = ['start', 'scan', 'move', 'keys', 'setup', 'doctor', 'status', 'daemon', 'stop', 'service', 'unlock', 'lock', 'init', 'request'];
+      const vaultCore = ['start', 'scan', 'move', 'keys', 'agents', 'vault', 'setup', 'doctor', 'status', 'daemon', 'stop', 'service', 'unlock', 'lock', 'init', 'request'];
       for (const name of vaultCore) {
         const c = byName.get(name);
         if (c) lines.push(renderCmd(c));
       }
       lines.push('');
       lines.push(aqua('Vault management'));
-      for (const name of ['credentials', 'get', 'broker', 'audit', 'services', 'policy']) {
+      for (const name of ['credentials', 'get', 'broker', 'audit', 'services', 'policy', 'polkit']) {
         const c = byName.get(name);
         if (c) lines.push(renderCmd(c));
       }
@@ -1886,6 +1886,10 @@ hermes
       } else if (bound.refs.length === 0) {
         console.log(`  • No aquaman secret-source bindings in ${bound.path} (optional)`);
       } else {
+        if (bound.off) {
+          fail(`Hermes does not read the bindings in ${bound.path}: the secret source is off`);
+          console.log('    → Add `enabled: true` under secrets.aquaman there');
+        }
         // The daemon decides with its store's item names, so a binding that is
         // a second name for a provider key is refused there. The same joining,
         // without opening the vault: `aquaman-<service>-<key>` on 1Password
@@ -2539,7 +2543,7 @@ function reportOpenClawWrite(write: OpenClawWriteResult, configFile: string, pla
 // openclaw.json wiring + auth-profiles.json + optional auto-migration.
 openclaw
   .command('setup')
-  .description('Full setup for OpenClaw — vault + plugin + auth profiles + (optional) auto-migrate')
+  .description('Full setup for OpenClaw — vault, plugin, routing, and (optional) moving channel tokens')
   .option('--backend <backend>', 'Credential backend (keychain, encrypted-file, keepassxc, 1password, vault, systemd-creds, bitwarden, keeper)')
   .option('--no-openclaw', 'Skip OpenClaw plugin installation step (run vault setup only)')
   .option('--no-policy', 'Skip request policy preset configuration')
@@ -3087,6 +3091,7 @@ openclaw
           const { autoMigrateOpenClaw } = await import('../migration/openclaw-migrator.js');
           const result = await autoMigrateOpenClaw({
             store,
+            ...(openclawProfile ? { profile: openclawProfile } : {}),
             isInteractive: !isNonInteractive,
             skipCleanup: true,
           });
@@ -3127,7 +3132,7 @@ openclaw
 // the OpenClaw operator the full picture.
 openclaw
   .command('doctor')
-  .description('Deep diagnostic for the OpenClaw integration (vault + plugin + auth profiles)')
+  .description('Deep diagnostic for the OpenClaw integration (vault, plugin, routing)')
   .option('--profile <name>', 'OpenClaw profile to check (as in `openclaw --profile <name>`)')
   .option('--json', 'Print the findings as one JSON object')
   .action(async (doctorOptions: { profile?: string; json?: boolean }) => {
@@ -4620,7 +4625,7 @@ Example:
         out({ status: 'error', ref, ...routeKeyMismatch(parsedRef.service, routeKeys, parsedRef.key, def!.authMode) }, 1);
       }
       if (routeConfig.loopback?.enabled !== true || !routeConfig.loopback.token) {
-        out({ status: 'error', ref, error: 'The loopback listener is off, so there is nowhere for the program to send its requests', fix: 'aquaman init --agent <agent> --loopback' }, 1);
+        out({ status: 'error', ref, error: 'The loopback listener is off, so there is nowhere for the program to send its requests', fix: 'aquaman init --agent <agent> --no-hooks --loopback' }, 1);
       }
       routeArgs.push('--via-proxy', opts.viaProxy!);
       if (opts.basePath !== undefined) routeArgs.push('--base-path', opts.basePath);
@@ -5185,7 +5190,7 @@ openclaw
 // openclaw status — deep status for the OpenClaw integration.
 openclaw
   .command('status')
-  .description('OpenClaw-specific status (plugin lifecycle, sentinel env vars)')
+  .description('The vault, the proxied services and the request policies. `doctor` checks whether the proxy runs')
   .action(async () => {
     const config = loadConfig();
 

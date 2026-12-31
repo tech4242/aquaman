@@ -26,9 +26,13 @@ The GitHub star count in the header is read from the GitHub API once per build (
 
 ## Share image
 
-`/og.png`, the picture shown when a link to the site is shared, is drawn at every build by `src/pages/og.png.ts`: the sky and the sprites as SVG, the text as outlines of the installed fonts, and the app's picture from `src/assets/`. The version in it, and in the header, is the one in `packages/proxy/package.json`, so a release changes both without a step of its own.
+`/og.png`, the picture shown when a link to the site is shared, is drawn at every build by `src/pages/og.png.ts` (the picture itself is `src/lib/preview.ts`): the sky and the sprites as SVG, the text as outlines of the installed fonts, and the app's picture from `src/assets/`. The version in it, and in the header, is the one in `packages/proxy/package.json`, so a release changes both without a step of its own.
 
 `src/assets/app-overview.png` and `app-activity.png` are pictures of the Mac app with made-up data.
+
+## The README's pictures
+
+`node scripts/draw-readme.mjs` writes the two pictures GitHub shows into `../docs/assets/`: `aquaman.gif`, the share image moving and without a version, and `how-it-fits.svg`, the one diagram (`src/lib/diagram.ts`), which the guide of that name shows as well. Run it after a change to either drawing or to the app's pictures.
 
 ## Deploying
 

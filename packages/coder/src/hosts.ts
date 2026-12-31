@@ -3,6 +3,9 @@
  * and a line in each of the two lists here.
  */
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { host as claudeCode } from './adapters/claude-code/index.js';
 import { host as codex } from './adapters/codex/index.js';
 import { host as grokBuild } from './adapters/grok-build/index.js';
@@ -46,6 +49,10 @@ export function agentState(name: CodingAgent): AgentState {
 export function agentChecks(agents: readonly CodingAgent[], folders: string[]): Check[] {
   const states = agents.map(agentState);
   if (states.every((a) => a.connected === false)) {
+    // Set up with --no-hooks: nothing is in the agent's settings, on purpose, and the skill says how to run a command.
+    if (agents.length > 1 && folders.length > 0 && agents.some((a) => fs.existsSync(path.join(HOSTS[a].skills(os.homedir()), 'aquaman-credentials', 'SKILL.md')))) {
+      return [{ name: 'agent hooks', ok: true, detail: 'none, so agents run a command that needs a key as `aquaman-coder exec -- <command>`' }];
+    }
     return [{
       name: 'agent hooks', ok: false,
       detail: agents.length === 1 ? `${states[0]!.title} is not connected to aquaman` : 'no coding agent is connected to aquaman',

@@ -2544,7 +2544,7 @@ export class CredentialProxy {
     }
     const address = this.getLoopbackAddress();
     if (!address) {
-      refuse('route_listener_off', 'The loopback listener is not running, so there is nowhere to send requests', 'Run: aquaman init --agent <agent> --loopback');
+      refuse('route_listener_off', 'The loopback listener is not running, so there is nowhere to send requests', 'Run: aquaman init --agent <agent> --no-hooks --loopback');
       return;
     }
     const serviceDef = this.serviceRegistry.get(service);

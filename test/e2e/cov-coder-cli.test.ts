@@ -522,6 +522,17 @@ describe('aquaman-coder CLI', () => {
       expect(r.stdout).not.toContain('\x1b[');
     }, T);
 
+    it('passes for a project set up with --no-hooks, and says how its commands are run', async () => {
+      vault['github/token'] = 'stored-value-3';
+      await startBroker();
+      expect((await run(['init', '--agent', 'claude-code', '--no-hooks'])).code).toBe(0);
+      writeProjects({ app: { paths: [proj], env: { GITHUB_TOKEN: 'aquaman://github/token' } } });
+
+      const r = await run(['doctor']);
+      expect(r.stdout).toContain('✓ agent hooks  none, so agents run a command that needs a key as `aquaman-coder exec -- <command>`');
+      expect(r.code).toBe(0);
+    }, T);
+
     it('in plain text lists each failure with its fix and counts them', async () => {
       const r = await run(['doctor']);
       expect(r.code).toBe(1);

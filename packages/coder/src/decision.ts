@@ -21,8 +21,8 @@ export type Verdict =
   | { deny: string }
   /** The command runs as it is; the agent is told why it has no keys. */
   | { tell: string }
-  /** The command runs in this form instead. */
-  | { run: string; tell?: string }
+  /** The command runs in this form instead. `own`: the agent wrote the wrapper itself, and this is what stands behind it. */
+  | { run: string; tell?: string; own?: string }
   | null;
 
 const WRAPPER = 'aquaman-coder exec --';
@@ -73,7 +73,7 @@ export async function decide(agent: CodingAgent, command: unknown, cwd: string, 
   // The agent put the wrapper there itself: nothing to wrap, but the host's
   // rules have to see the command behind it all the same.
   const inside = command.replace(WRITTEN_WRAPPER, '');
-  if (inside !== command) return { run: withPermissionTail(command, inside) };
+  if (inside !== command) return { run: withPermissionTail(command, inside), own: inside };
 
   let match: ReturnType<typeof projectAt>;
   try {

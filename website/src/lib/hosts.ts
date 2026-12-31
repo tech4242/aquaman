@@ -128,9 +128,9 @@ sbx secret set github \\
     how: 'OpenShell injects the key outside the sandbox. aquaman is its credential driver, so the key comes from your vault by reference and OpenShell keeps no copy.',
     commands: `npm install -g aquaman-proxy @grpc/grpc-js @grpc/proto-loader
 aquaman setup                                        # pick your vault
-aquaman request aquaman://anthropic/api_key   # a dialog asks you to allow handing it to OpenShell
 aquaman openshell setup                              # enable the driver, prints the gateway config
-aquaman daemon &                                     # start or restart the daemon`,
+aquaman stop; aquaman daemon &                       # start or restart the daemon
+aquaman request aquaman://anthropic/api_key          # a dialog asks you to allow handing it to OpenShell`,
     guide: 'openshell',
   },
   {

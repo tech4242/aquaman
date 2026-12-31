@@ -62,6 +62,21 @@ describe('OpenClaw migrator: failure and edge paths', () => {
     });
   });
 
+  it('autoMigrateOpenClaw reads the profile it is given, not the default one', async () => {
+    const home = process.env['HOME'];
+    process.env['HOME'] = dir;
+    try {
+      writeConfig({ channels: { slack: { botToken: 'of-the-default' } } });
+      fs.mkdirSync(path.join(dir, '.openclaw-work'));
+      fs.writeFileSync(path.join(dir, '.openclaw-work', 'openclaw.json'), JSON.stringify({ channels: { slack: { botToken: 'of-work' } } }));
+      const store = new MemoryStore();
+      await autoMigrateOpenClaw({ store, profile: 'work', isInteractive: false, skipCleanup: true });
+      expect(await store.get('slack', 'bot_token')).toBe('of-work');
+    } finally {
+      process.env['HOME'] = home;
+    }
+  });
+
   describe('scanCredentialsDir', () => {
     it('returns nothing when the credentials path is a file, not a directory', () => {
       fs.writeFileSync(credentialsDir, 'not a directory');

@@ -377,7 +377,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
         const cfg = await runCli(sb, ['hermes', 'configure', '--method', 'dotenv']);
         expect(cfg.code).toBe(0);
         fs.writeFileSync(path.join(sb.hermesHome, 'config.yaml'), [
-          'secrets:', '  aquaman:', '    env:',
+          'secrets:', '  aquaman:', '    enabled: true', '    env:',
           '      GITHUB_TOKEN: aquaman://github/token',
           // Provider keys are refused by the source, so they are not bindings to check.
           '      ANTHROPIC_API_KEY: aquaman://anthropic/api_key',
@@ -425,6 +425,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('the proxy is BYPASSED for these keys');
       expect(r.stdout).toContain('✗ Secret-source binding(s) not declared to the broker, so the daemon refuses them: aquaman://github/token, aquaman://stripe/api_key');
       expect(r.stdout).toContain('→ aquaman request aquaman://github/token');
+      expect(r.stdout).toContain('the secret source is off');
     }, T);
 
     it('fails when bindings exist but the broker is switched off', async () => {

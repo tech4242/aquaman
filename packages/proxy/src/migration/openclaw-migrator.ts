@@ -765,6 +765,8 @@ export { PROVIDER_CREDENTIAL_FIELDS, CREDENTIAL_FIELD_PATTERN };
  * and `aquaman setup`.
  */
 export interface AutoMigrateOptions {
+  /** The OpenClaw profile to read; the default one when it is not given. */
+  profile?: string;
   configPath?: string;
   store: CredentialStore;
   servicesConfigPath?: string;
@@ -790,8 +792,8 @@ export interface AutoMigrateResult {
  * Returns count of migrated credentials.
  */
 export async function autoMigrateOpenClaw(options: AutoMigrateOptions): Promise<AutoMigrateResult> {
-  const openclawStateDir = openclawPaths().stateDir;
-  const openclawConfigPath = options.configPath || openclawPaths().configPath;
+  const { stateDir: openclawStateDir, configPath } = openclawPaths(options.profile);
+  const openclawConfigPath = options.configPath || configPath;
   const credentialsDir = path.join(openclawStateDir, 'credentials');
 
   const allCredentials: Array<{ service: string; key: string; value: string; source: string }> = [];

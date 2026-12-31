@@ -111,7 +111,7 @@ export function getHermesEnvPath(homeDir: string, profile?: string): string {
  * declared to the daemon's broker and approved by a person (`aquaman request`),
  * and `aquaman hermes doctor` uses this to say which ones aren't.
  */
-export function hermesSecretSourceRefs(homeDir: string = os.homedir()): { path: string; refs: string[]; error?: string } {
+export function hermesSecretSourceRefs(homeDir: string = os.homedir()): { path: string; refs: string[]; off?: true; error?: string } {
   const configPath = path.join(process.env['HERMES_HOME'] || path.join(homeDir, '.hermes'), 'config.yaml');
   let raw: string;
   try {
@@ -134,7 +134,8 @@ export function hermesSecretSourceRefs(homeDir: string = os.homedir()): { path: 
       if (typeof ref === 'string' && parseAquamanRef(ref)) refs.add(ref);
     }
   }
-  return { path: configPath, refs: [...refs].sort() };
+  // Hermes starts a secret source only where it is switched on.
+  return { path: configPath, refs: [...refs].sort(), ...(refs.size > 0 && !parsed.secrets.aquaman.enabled ? { off: true as const } : {}) };
 }
 
 /**

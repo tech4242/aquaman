@@ -53,9 +53,9 @@ describe('a command in a project', () => {
     ['aquaman-coder exec --raw -- touch x', 'touch x'],
     ['cd a && aquaman-coder exec -- touch x', 'cd a && touch x'],
   ])('the agent wrote the wrapper itself: %s stays, and the host\'s rules see what is behind it', async (command, inside) => {
-    expect(await ask(command)).toEqual({ run: `${command}\nexit\n${inside}` });
+    expect(await ask(command)).toEqual({ run: `${command}\nexit\n${inside}`, own: inside });
     // Also outside a project and with no proxy: the rules are the person's either way.
-    expect(await ask(command, DOWN, dir)).toEqual({ run: `${command}\nexit\n${inside}` });
+    expect(await ask(command, DOWN, dir)).toEqual({ run: `${command}\nexit\n${inside}`, own: inside });
   });
 
   it('one key that is there is enough, also while the vault is locked for the rest', async () => {

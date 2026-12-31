@@ -8,48 +8,48 @@ To update:
 npm install -g aquaman-proxy aquaman-coder
 openclaw plugins install clawhub:@tech4242/aquaman-plugin   # OpenClaw users
 pip install -U aquaman-hermes                               # Hermes users
+aquaman stop && aquaman start                               # the running daemon is still the old version
 ```
 
 ## 2.0.0
 
-aquaman now deals with the keys you already have. It finds the ones that lie in plain text and moves them into your vault, and your projects keep working.
+aquaman now deals with the keys you already have: it finds the ones that lie in plain text and moves them into your vault, and your projects keep working. And there is a Mac app.
 
-- **`aquaman scan` finds keys in plain text:** in the `.env` files of your projects, shell start-up files and the settings of coding agents, Hermes and OpenClaw, and with `--chats` in what you typed to Claude Code and Codex. It reads only, needs no daemon and prints no key.
-- **`aquaman move .env` moves them into your vault.** The file gets a local token and aquaman's address in their place, so the app needs no change. You approve it in a window that names every key and project. `--preview` shows the lines before and after, and changes nothing.
-- **`aquaman move hermes` and `aquaman move openclaw`** do the same for an agent's keys, through the agent's own program.
-- **`aquaman keys`** lists what was moved and when it was used, and replaces, restores or ends one.
-- **A Mac app.** One window over all of this: what needs you, your keys with the lines before and after, every request, and a page per agent. The menu bar shows the state and what needs you.
-- **Each agent has a local token of its own, and can be cut off.** `aquaman agents off openclaw` (or `hermes`) takes effect at once, also for requests under way; turning it on again asks you. The log now says which of the two sent a request. Run `aquaman openclaw setup` and `aquaman hermes setup` once to give each its own.
-- **[What leaves your machine](move-keys.md#what-leaves-your-machine)** is written down, with a way to check it, and a test keeps it that way.
-- **Grok Build (formerly Cursor), Antigravity and GitHub Copilot CLI** are supported like Claude Code and Codex: `aquaman init --agent grok-build`, `antigravity` or `copilot`. Guides: [Grok Build](grok-build.md), [Antigravity](antigravity.md), [Copilot CLI](copilot.md).
-- **Coding agents need less from you.** After `aquaman agents connect`, open a project in the agent and say "Set this project up with aquaman". The app shows for each key whether it is ready, waits for you or is missing, and `aquaman coder doctor --agent <name>` checks one agent.
-- **More of what agents run is covered.** Claude Code's Monitor commands get their keys; Codex reads the output of a shell command with secrets taken out; your deny rules also hold for a command an agent wrapped in `aquaman-coder exec` itself, and in Codex for commands with a quote in them.
-- **In a sandbox that keeps a command from aquaman** the command now runs without its keys and says so, instead of not running.
-- **`aquaman scan` also reads the settings agents keep inside a project** (`.mcp.json` and the like) and settings kept elsewhere with `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`.
-- **`aquaman coder status --json` has `agents` in place of `hooks`**, and `AQUAMAN_DISABLE_OUTPUT_REWRITE` is gone.
-- **What aquaman wrote into an agent's settings is shown**, file by file, by `aquaman agents` and in the app, and `aquaman agents disconnect <name>` takes a coding agent's hook out again.
-- **A settings file that is a link stays one.** Until now `aquaman coder setup` replaced a linked `settings.json` (dotfiles kept elsewhere) with a file of its own.
-- **`aquaman agents connect <name>`** connects OpenClaw, Hermes or a coding agent: `--preview` says what will change, and each agent's own program makes the change. The app has a Connect button for it.
-- **`aquaman vault`** shows which vaults are used and what they hold, by name, with when each key was used.
-- **Several vaults at once.** `aquaman vault add bitwarden` uses another vault as well, `aquaman vault use bitwarden` stores new keys there. You approve both in a window, and stored keys stay where they are. [Guide](move-keys.md#more-than-one-vault).
-- **The OpenClaw plugin is installed by its full name**, `clawhub:@tech4242/aquaman-plugin`. ClawHub does not find it by the short one, which made `aquaman openclaw setup` end without the plugin.
-- **Colours at the terminal that mean something:** aqua for what works and for commands to copy, pink for what is broken, orange for what needs a look. There are none in a pipe, with `--json` or with `NO_COLOR`.
+**New**
+
+- **A Mac app.** What needs you, your keys, every request, and a page per vault and agent. The menu bar shows the state.
+- **`aquaman scan`** finds keys in `.env` files, shell start-up files and agents' settings, with `--chats` also in what you typed to an agent. It only reads and prints no key.
+- **`aquaman move .env`** moves them into your vault and leaves a local token in the file, so the app needs no change. `--preview` shows the lines first. `aquaman move hermes` and `move openclaw` do the same for an agent's keys. [Guide](move-keys.md).
+- **`aquaman keys`** lists, replaces, restores and ends moved keys. **`aquaman vault`** shows what your vaults hold, by name.
+- **[Grok Build](grok-build.md) (formerly Cursor), [Antigravity](antigravity.md) and [Copilot CLI](copilot.md)** are supported like Claude Code and Codex.
+- **`aquaman agents`** shows who can use your keys and what aquaman wrote into their settings. `connect` sets one up, with `--preview`; `disconnect` takes a coding agent's hook out; `off openclaw` (or `hermes`) cuts one off at once, also for requests under way.
+- **[Several vaults at once](move-keys.md#more-than-one-vault):** `aquaman vault add bitwarden`.
 - **`aquaman start`** starts aquaman in the background with everything the above needs.
-- **The Claude Code hook no longer approves commands.** Until now it answered the permission prompt for every command it wrapped. Claude Code now asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). Codex is unchanged.
-- **One proxy per machine.** An OpenClaw gateway joins the daemon when one is running, and a daemon that starts takes over from a gateway's proxy. The two no longer take the socket from each other.
-- **OpenClaw with 1Password (service account or Connect), Keeper, or a Linux keyring:** the proxy that the plugin starts did not get the variables those vaults need, so it could not read a key. It gets them now, and an HTTP proxy's and a company certificate's settings too. Other variables of the gateway are still not passed on.
-- **OpenClaw 2026.6.5 is the oldest version aquaman works with,** as the plugin's manifest already says. `aquaman openclaw setup` and `doctor` now say so instead of writing the settings of older versions. The plugin writes no file and sets no environment variable any more.
-- **`aquaman openclaw configure` is gone, and `aquaman openclaw start` sets no variables for OpenClaw.** They pointed clients at `http://aquaman.local/`, which current OpenClaw does not use for models, and which would have broken Discord there. `aquaman openclaw setup` does the routing. `doctor` tells you when such a line is still in your shell.
-- **A `Trailer` header no longer stops the daemon.** A request from a program that holds a local token, or an answer from a service, could end the process with it. Such headers are not passed on now, and neither is a status that is none.
-- **An app that leaves ends its request at the service too.** Until now a model went on answering after the app had gone.
-- `aquaman openclaw doctor` fails when no provider is routed through the proxy. Until now it suggested setup and passed.
-- **Hermes that does not know its own version** (`vunknown`, which Hermes 1.1 prints when git is missing) is asked what it can do. Until now `aquaman hermes setup` refused it as too old.
-- **An answer that breaks off at the upstream breaks off for the client too.** Until now the client waited for the rest until it gave up. Headers about the connection itself (`Connection`, `Upgrade`) are no longer passed on in either direction.
-- `config.yaml` is replaced in one step, so a running proxy never reads half of it.
-- Google's Gemini API is a builtin service (`gemini`), 28 in all.
-- `aquaman start` and `init --agent --loopback` with 1Password's desktop app write the local address into the config before they ask you to start the daemon in a terminal, so that the daemon you start has it.
+- Google's Gemini API is a built-in service (`gemini`), 28 in all. Output at the terminal has colours, except in a pipe, with `--json` or with `NO_COLOR`.
 
-Guide: [Move the keys out of your .env files](move-keys.md).
+**Changed: check these when you update**
+
+- **The Claude Code hook no longer approves commands.** Claude Code asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). The Codex hook still answers for the commands it changes, because Codex takes a change only that way.
+- **OpenClaw and Hermes each have a token of their own.** Run `aquaman openclaw setup` and `aquaman hermes setup` once to give each its own; the log then says which of them sent a request.
+- **OpenClaw 2026.6.5 is the oldest version aquaman works with.** `setup` and `doctor` say so.
+- **On Linux, run `sudo aquaman polkit install` again.** Moving a key, adding a vault and giving an agent access again are new questions, which the policy file of 1.x does not have. `aquaman doctor` says so.
+- **`aquaman openclaw configure` is gone**, and `aquaman openclaw start` and the plugin set no variables for OpenClaw. `aquaman openclaw setup` does the routing, and `doctor` tells you when an old line is still in your shell.
+- **`aquaman openclaw doctor` fails** when no provider is routed through the proxy.
+- **In a sandbox that keeps a command from aquaman**, the command runs without its keys and says so, instead of not running.
+- **`aquaman coder status --json` has `agents` in place of `hooks`**, and `AQUAMAN_DISABLE_OUTPUT_REWRITE` is gone.
+
+**Fixed**
+
+- **`aquaman openclaw setup --profile`** copies the tokens of that profile, not of the default one.
+- **`aquaman hermes doctor`** says when project secrets are bound and their source is switched off.
+- **One proxy per machine.** An OpenClaw gateway joins the daemon when one is running, and a daemon that starts takes over from a gateway's proxy.
+- **OpenClaw with 1Password (service account or Connect), Keeper or a Linux keyring:** the plugin's proxy now gets the variables those vaults need.
+- **The plugin is installed by its full name**, `clawhub:@tech4242/aquaman-plugin`, which ClawHub finds.
+- **A `Trailer` header no longer stops the daemon.** A request from a program that holds a local token, or an answer from a service, could end the process with it. Headers about the connection itself are no longer passed on.
+- **An app that leaves ends its request at the service too**, and an answer that breaks off at the service breaks off for the app.
+- **Your deny rules also hold** for a command an agent wrapped in `aquaman-coder exec` itself, and in Codex for commands with a quote in them. Claude Code's Monitor commands get their keys, and Codex reads shell output with secrets taken out.
+- **A settings file that is a link stays one** when `aquaman coder setup` writes to it, and `config.yaml` is replaced in one step.
+- **Hermes that does not know its own version** (`vunknown`) is asked what it can do instead of being refused.
 
 ## 1.1.3
 

@@ -101,9 +101,10 @@ export const NAV: { heading: string; slugs: string[]; labels?: Record<string, st
   },
   {
     heading: 'Reference',
-    slugs: ['how-it-fits', 'autostart', 'changelog', 'compare', 'security', 'compliance/atlas-mapping', 'compliance/nist-800-53', 'compliance/bsi-tr-02102', 'compliance/agentic-ai-guidance'],
+    slugs: ['how-it-fits', 'configuration', 'autostart', 'changelog', 'compare', 'security', 'compliance/atlas-mapping', 'compliance/nist-800-53', 'compliance/bsi-tr-02102', 'compliance/agentic-ai-guidance'],
     labels: {
       'how-it-fits': 'How it fits together',
+      configuration: 'Configuration',
       autostart: 'Start the daemon at login',
       changelog: 'Changelog',
       compare: 'Compared with alternatives',
@@ -142,6 +143,7 @@ const META: Record<string, { title?: string; description: string }> = {
   'bitwarden': { title: 'Bitwarden keys for Claude Code and Codex', description: 'Use the keys in your Bitwarden vault from Claude Code or Codex through aquaman: read with the bw CLI, set per command, and each use written to a local log.' },
   'keeper': { title: 'Keeper secrets for Codex and Claude Code', description: 'Use Keeper records from Codex or Claude Code through aquaman and Keeper Commander, without the Secrets Manager add-on: set per command, never in your shell.' },
   'how-it-fits': { description: 'How aquaman fits together: one daemon reading your vault, and the three ways it hands a key off, with what each gives you.' },
+  'configuration': { description: "aquaman's settings: vaults, request policies, services, the audit log, and how each part connects to the daemon." },
   'autostart': { description: 'Keep the aquaman daemon running across logins and reboots with a launchd agent or systemd user unit that a person approves, and how to remove it.' },
   'changelog': { description: 'What changed in each release of aquaman, newest first: fixes, new commands, breaking changes and what to check when you update.' },
   'compare': { title: 'aquaman vs other agent credential tools', description: 'Where aquaman fits among agent credential tools such as op run, Infisical, Doppler and fnox, and when something else is the better choice.' },
@@ -267,8 +269,8 @@ export function navGroups(pages: Page[]) {
 /** A page's Markdown with links to other pages pointing at their .md twins, as full URLs so they still resolve once the text is pasted somewhere else. */
 export function markdownFor(page: Page, site: URL): string {
   const twin = (slug: string) => new URL(docTwin(slug, page.version), site).href;
-  // The diagram is a picture for the site; the numbered list under it says the same in text.
-  const body = (page.entry.body ?? '').replace(/^<!-- diagram: [a-z-]+ -->\n\n/gm, '');
+  // The diagram is for the eye; the page says the same in text. Docs of earlier releases have a comment in its place.
+  const body = (page.entry.body ?? '').replace(/^(<!-- diagram: [a-z-]+ -->|!\[[^\]]*\]\(assets\/[^)]*\))\n\n/gm, '');
   return rewriteMarkdownLinks(body, page.repoPath, twin, page.version ? `v${page.version}` : 'main').trim() + '\n';
 }
 

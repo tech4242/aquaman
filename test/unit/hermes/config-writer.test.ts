@@ -298,6 +298,14 @@ describe('hermesSecretSourceRefs (v0.15.0 doctor input)', () => {
     expect(r.error).toBeUndefined();
     expect(r.refs).toEqual(['aquaman://github/token', 'aquaman://supabase/db_url']);
     expect(r.path).toBe(path.join(home, '.hermes', 'config.yaml'));
+    expect(r.off).toBeUndefined();
+  });
+
+  it('says when the source they are bound in is off, which it is until it is switched on', () => {
+    for (const enabled of ['', '    enabled: false\n']) {
+      fs.writeFileSync(path.join(home, '.hermes', 'config.yaml'), `secrets:\n  aquaman:\n${enabled}    env:\n      GITHUB_TOKEN: aquaman://github/token\n`);
+      expect(hermesSecretSourceRefs(home)).toMatchObject({ refs: ['aquaman://github/token'], off: true });
+    }
   });
 
   it('is empty without a config file and reports a malformed one', () => {
