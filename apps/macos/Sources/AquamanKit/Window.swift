@@ -11,7 +11,7 @@ public struct MainWindow: View {
 
   public var body: some View {
     HStack(spacing: 0) {
-      Sidebar(store: store).frame(width: 208)
+      Sidebar(store: store).frame(width: 228)
       Divider()
       VStack(spacing: 0) {
         if let n = store.notice {
@@ -68,7 +68,7 @@ struct Sidebar: View {
   @ObservedObject var store: Store
   var body: some View {
     VStack(alignment: .leading, spacing: 1) {
-      place(.overview, "Overview", "water.waves", count: store.todos.count)
+      place(.overview, "Overview", "square.grid.2x2", count: store.todos.count)
       place(.keys, "Keys", "key", count: store.entries.count)
       place(.activity, "Activity", "list.bullet.rectangle", count: 0)
       ScrollView {
@@ -89,7 +89,16 @@ struct Sidebar: View {
       }.scrollBounceBehavior(.basedOnSize)
       Divider().padding(.bottom, 6)
       place(.feedback, "Feedback", "bubble.left", count: 0)
-      place(.settings, "Settings", "gearshape", count: 0)
+      place(.settings, "Settings", "gearshape", count: 0).overlay(alignment: .trailing) {
+        if let version = store.appVersion {
+          Text("v\(version)").font(.system(size: 10.5, weight: .medium)).monospacedDigit()
+            .foregroundStyle(store.page == .settings ? Color.white : .secondary).fixedSize()
+            .padding(.horizontal, 6).padding(.vertical, 1.5)
+            .overlay(Capsule().strokeBorder(.secondary.opacity(0.35)))
+            .padding(.trailing, 6).allowsHitTesting(false)
+            .accessibilityLabel("Version \(version)")
+        }
+      }
       HStack(alignment: .firstTextBaseline, spacing: 7) {
         Dot(store.running ? .green : store.isOff ? .red : .secondary)
         VStack(alignment: .leading, spacing: 1) {
@@ -123,10 +132,11 @@ struct Sidebar: View {
     let takesNew = v.newKeys && store.vaults.count > 1
     return line(.vault(v.name)) { on in
       Image(nsImage: Mark.image(v.name)).interpolation(.none).frame(width: 18)
-      Text(v.title)
+      Text(v.title).lineLimit(1).fixedSize()
       Spacer(minLength: 4)
       if takesNew {
         Text("new keys").font(.system(size: 11)).foregroundStyle(on ? Color.white : .secondary)
+          .lineLimit(1).fixedSize()
       }
       Dot(state.dot)
     }.accessibilityLabel(v.title).accessibilityValue(

@@ -47,6 +47,11 @@ import XCTest
     try await screen.until("the hint to go") { !screen.shows(hint) }
   }
 
+  func testTheSidebarSaysWhichVersionThisIs() async throws {
+    await store.lookAround()
+    try await screen.expect("Version 2.0.0")
+  }
+
   // MARK: moving a key and back
 
   func testTheFirstLookThenAMoveThenBackIntoTheFile() async throws {
