@@ -397,14 +397,16 @@ const plugin: OpenClawPluginDefinition = {
           aquamanCmd
             .command("status")
             .description("Show aquaman proxy status")
-            .action(() => {
+            .action(async () => {
+              // This command is a process of its own, so what runs is asked for and not known.
               const status = getStatus(configuredServices);
+              const running = await isProxyRunning(status.socketPath);
               console.log("\nAquaman Status:");
               console.log(`  Proxy binary: ${status.cliInstalled ? "found" : "NOT FOUND"}`);
-              console.log(`  Proxy running: ${status.proxyRunning}`);
+              console.log(`  Proxy running: ${running ? "yes" : "no (it starts with the gateway)"}`);
               console.log(`  Socket path: ${status.socketPath}`);
               console.log(`  Services: ${configuredServices.join(", ")}`);
-              if (status.fix) {
+              if (status.fix && !status.cliInstalled) {
                 console.log(`\n  Action needed: ${status.fix}`);
               }
               for (const service of status.modelTraffic.notRouted) {

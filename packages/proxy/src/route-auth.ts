@@ -35,15 +35,17 @@ export function routableKeys(def: Pick<ServiceDefinition, 'authMode' | 'credenti
 
 /**
  * The vault keys that must be stored before a route is handed out: every key
- * the proxy needs to authenticate a request. For sigv4 that adds the secret
- * access key, which is not routable itself. A session token is optional.
+ * the proxy adds to a request. For sigv4 that is the secret access key too,
+ * which is not routable itself; a session token is optional. A header the
+ * definition names (Twitch's `Client-Id`) counts, because the API refuses a
+ * request without it.
  */
-export function routeRequiredKeys(def: Pick<ServiceDefinition, 'authMode' | 'credentialKey' | 'additionalCredentialKeys'>): string[] {
+export function routeRequiredKeys(def: Pick<ServiceDefinition, 'authMode' | 'credentialKey' | 'additionalCredentialKeys' | 'additionalHeaders'>): string[] {
   if (def.authMode === 'sigv4') {
     const secret = def.additionalCredentialKeys?.[0];
     return secret ? [def.credentialKey, secret] : [def.credentialKey];
   }
-  return routableKeys(def);
+  return [...new Set([...routableKeys(def), ...Object.values(def.additionalHeaders ?? {}).map((h) => h.credentialKey)])];
 }
 
 /** What to tell someone who routed a key the proxy does not inject for the service. */

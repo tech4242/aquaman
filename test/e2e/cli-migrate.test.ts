@@ -144,7 +144,7 @@ describe('aquaman migrate openclaw --auto E2E', () => {
     expect(existsSync(credFile)).toBe(false);
   }, TEST_TIMEOUT);
 
-  it('--cleanup replaces config tokens with placeholder', async () => {
+  it('--cleanup leaves the token of a channel, which OpenClaw sends itself, and says so', async () => {
     tempEnv = createTempEnv({
       withConfig: true,
       withOpenClaw: true,
@@ -163,13 +163,12 @@ describe('aquaman migrate openclaw --auto E2E', () => {
 
     expect(exitCode).toBe(0);
     expect(stdout).toContain('Migrated');
-    expect(stdout).toContain('Replaced');
-    expect(stdout).toContain('placeholder');
+    expect(stdout).not.toContain('Replaced');
+    expect(stdout).toContain('still in openclaw.json, because OpenClaw sends it itself');
 
-    // Verify the config was updated
     const configPath = path.join(tempEnv.openclawDir, 'openclaw.json');
     const updated = JSON.parse(readFileSync(configPath, 'utf-8'));
-    expect(updated.channels.telegram.accounts.mybot.botToken).toBe('aquaman-proxy-managed');
+    expect(updated.channels.telegram.accounts.mybot.botToken).toBe('123456:CLEANUP-TEST');
   }, TEST_TIMEOUT);
 
   it('--no-cleanup skips plaintext removal', async () => {

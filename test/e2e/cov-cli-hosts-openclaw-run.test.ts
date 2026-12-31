@@ -245,7 +245,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       expect(r.stdout).toContain('Would migrate 2 credential(s):');
       expect(r.stdout).toContain('telegram:bot_token ← channels.telegram.accounts.mybot.botToken');
       expect(r.stdout).toContain('slack:bot_token ← channels.slack.accounts.ws1.botToken');
-      expect(r.stdout).not.toContain('Credentials stored securely');
+      expect(r.stdout).not.toContain('Copied into your vault');
       expect(r.all).not.toContain('PLAIN-TELEGRAM-TOKEN');
       expect(await storedCount()).toBe(0);
     }, T);
@@ -257,7 +257,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       const first = await runCli(sb, ['openclaw', 'migrate', '-c', cfg]);
       expect(first.code).toBe(0);
       expect(first.stdout).toContain('Migrated 2 credential(s):');
-      expect(first.stdout).toContain('Credentials stored securely. You can now remove plaintext tokens from openclaw.json.');
+      expect(first.stdout).toContain('Leave the tokens of channels in openclaw.json');
       expect(first.all).not.toContain('xoxb-plain-slack-token');
       expect(await storedCount()).toBe(2);
       // The plain form never edits openclaw.json.
@@ -316,14 +316,14 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
 
     it('--cleanup reports a plaintext source it could not rewrite, and the credential is still in the vault', async () => {
       sb.writeConfig(baseConfig(sb));
-      const cfg = sb.writeOpenClawJson({ channels: { telegram: { accounts: { a: { botToken: '123456:PLAIN-TELEGRAM-TOKEN' } } } } });
+      const cfg = sb.writeOpenClawJson({ plugins: { entries: { 'notion-skill': { config: { apiToken: 'ntn-PLAIN-TOKEN' } } } } });
       const before = fs.readFileSync(cfg, 'utf-8');
-      installFakeOpenClaw(sb.bin, { refusePatch: 'Config validation failed: channels.telegram: nope' });
+      installFakeOpenClaw(sb.bin, { refusePatch: 'Config validation failed: plugins: nope' });
       const r = await runCli(sb, ['openclaw', 'migrate', '--auto', '--cleanup']);
       // The plaintext is still on disk, so the run does not claim otherwise and does not exit 0.
       expect(r.code).toBe(1);
       expect(r.stdout).toContain('Migrated 1 credential');
-      expect(r.stdout).toContain('✗ openclaw.json: OpenClaw refused the change: Config change declined. No settings were saved. Config validation failed: channels.telegram: nope.');
+      expect(r.stdout).toContain('✗ openclaw.json: OpenClaw refused the change: Config change declined. No settings were saved. Config validation failed: plugins: nope.');
       expect(r.stdout).not.toContain('Replaced');
       expect(r.stdout).toContain('Plaintext originals remain where removal failed.');
       expect(fs.readFileSync(cfg, 'utf-8')).toBe(before);
@@ -333,24 +333,24 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
 
     it('--cleanup hands the replacement to OpenClaw as a patch for the file it read', async () => {
       sb.writeConfig(baseConfig(sb));
-      const cfg = sb.writeOpenClawJson({ gateway: { port: 18789 }, channels: { telegram: { accounts: { a: { botToken: '123456:PLAIN-TELEGRAM-TOKEN' } } } } });
+      const cfg = sb.writeOpenClawJson({ gateway: { port: 18789 }, plugins: { entries: { 'notion-skill': { config: { apiToken: 'ntn-PLAIN-TOKEN' } } } } });
       installFakeOpenClaw(sb.bin);
       const r = await runCli(sb, ['openclaw', 'migrate', '--auto', '--cleanup']);
       expect(r.code).toBe(0);
-      expect(r.stdout).toContain('✓ Replaced telegram/bot_token with placeholder');
+      expect(r.stdout).toContain('✓ Replaced notion-skill/api_token with placeholder');
       const call = fakeOpenClawCalls(sb.bin).find((c) => c.stdin !== undefined)!;
       expect(call.argv).toEqual(['config', 'patch', '--stdin']);
-      expect(JSON.parse(call.stdin!)).toEqual({ channels: { telegram: { accounts: { a: { botToken: 'aquaman-proxy-managed' } } } } });
+      expect(JSON.parse(call.stdin!)).toEqual({ plugins: { entries: { 'notion-skill': { config: { apiToken: 'aquaman-proxy-managed' } } } } });
       expect(call.env!.OPENCLAW_CONFIG_PATH).toBe(cfg);
       expect(JSON.parse(fs.readFileSync(cfg, 'utf-8'))).toEqual({
         gateway: { port: 18789 },
-        channels: { telegram: { accounts: { a: { botToken: 'aquaman-proxy-managed' } } } },
+        plugins: { entries: { 'notion-skill': { config: { apiToken: 'aquaman-proxy-managed' } } } },
       });
     }, T);
 
     it('--cleanup without an openclaw program leaves the plaintext, says so, and exits 1', async () => {
       sb.writeConfig(baseConfig(sb));
-      const cfg = sb.writeOpenClawJson({ channels: { telegram: { accounts: { a: { botToken: '123456:PLAIN-TELEGRAM-TOKEN' } } } } });
+      const cfg = sb.writeOpenClawJson({ plugins: { entries: { 'notion-skill': { config: { apiToken: 'ntn-PLAIN-TOKEN' } } } } });
       const before = fs.readFileSync(cfg, 'utf-8');
       const r = await runCli(sb, ['openclaw', 'migrate', '--auto', '--cleanup']);
       expect(r.code).toBe(1);
@@ -360,7 +360,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       // The patch names the path and the placeholder, never the token.
       const patch = fs.readFileSync(path.join(sb.configDir, 'openclaw-setup.patch.json'), 'utf-8');
       expect(patch).toContain('aquaman-proxy-managed');
-      expect(patch).not.toContain('PLAIN-TELEGRAM-TOKEN');
+      expect(patch).not.toContain('PLAIN-TOKEN');
     }, T);
 
     it('adds a migrated plugin service to an existing services.yaml without dropping what is there', async () => {

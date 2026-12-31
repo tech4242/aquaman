@@ -57,12 +57,13 @@ aquaman does not write `openclaw.json` itself: it hands OpenClaw one patch (`ope
 - **A key already in `openclaw.json` stays there** and that provider is not routed. `aquaman move openclaw` moves it ([guide](move-keys.md#hermes-and-openclaw)). It was readable by everything in the gateway, so rotate it if you are unsure what ran there.
 - **The patch is saved instead of applied** when `openclaw` is not on the `PATH`, the config is read-only (`OPENCLAW_CONFIG_READONLY=1`, `OPENCLAW_NIX_MODE=1`) or uses `$include`. Setup prints where it is and how to apply it.
 - **Keep the config one file of standard JSON.** With comments, trailing commas or `$include` the plugin cannot see where a key would go, answers with a placeholder, and routed calls fail with 401.
-- **Profiles:** `aquaman openclaw setup --profile <name>`, and the same for `doctor`. These two also honour `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH`; `openclaw aquaman setup` does not.
+- **Profiles:** `aquaman openclaw setup --profile <name>`, and the same for `doctor`. `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` are honoured, by `openclaw aquaman setup` too.
 
 ## Day to day
 
 - **Rotate a key:** `aquaman credentials add anthropic api_key`, then restart the gateway. `openclaw.json` does not change.
 - **Use a key already in your vault:** `aquaman credentials link anthropic/api_key '<locator>'` ([forms](agent-setup.md#an-item-that-is-already-in-the-vault)). The dialog is shown by `aquaman daemon`: run it beside the gateway, link, then stop it.
+- **Tokens of other channels stay in `openclaw.json`.** OpenClaw sends them itself. `aquaman openclaw migrate --auto` copies them into your vault and leaves them there.
 - **Limit what a key can do:** [request policies](configuration.md#request-policies).
 - **Cut OpenClaw off:** `aquaman agents off openclaw`, or the switch in the Mac app.
 

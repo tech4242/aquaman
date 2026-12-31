@@ -14,7 +14,7 @@ aquaman-coder exec -- npm start
 
 - `--loopback` turns on a listener on `127.0.0.1` (port 8585) that answers only requests with one of aquaman's tokens.
 - `--via-proxy STRIPE_API_BASE` makes `STRIPE_API_BASE` the proxy's address (`http://127.0.0.1:8585/stripe`) and `STRIPE_SECRET_KEY` a token. The token is new after each daemon start, so restart a long-running app then.
-- A reference bound only this way is not handed out: `aquaman get` refuses it. If you approved it for direct use before, run `aquaman broker revoke <ref>` first. Binding the variable again without `--via-proxy` goes back to setting the value.
+- A reference bound only this way is not handed out: `aquaman get` refuses it. If you allowed it for direct use before, that still holds, and `aquaman request` says so: run `aquaman broker revoke <ref>`, then the request again. Binding the variable again without `--via-proxy` goes back to setting the value.
 
 **In the app**, read the address from the environment and fall back to the vendor's. The same code then works in CI and production, where the variable is unset and the key comes from that platform's secrets.
 

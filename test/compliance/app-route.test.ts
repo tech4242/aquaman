@@ -339,6 +339,17 @@ describe('routing a program through the proxy', () => {
     }
   });
 
+  it('refuses a service that sends a second stored value until that one is stored too', async () => {
+    routed.add('twitch/access_token');
+    await store.set('twitch', 'access_token', REAL_KEY);
+    await start();
+    const missing = await route('twitch', 'access_token');
+    expect(missing.status).toBe(404);
+    expect(missing.body).toContain('twitch/client_id');
+    await store.set('twitch', 'client_id', 'made-up-client-id');
+    expect((await route('twitch', 'access_token')).status).toBe(200);
+  });
+
   it('refuses when the credential is not stored, with the same code a resolve gives', async () => {
     await start();
     store.clear();

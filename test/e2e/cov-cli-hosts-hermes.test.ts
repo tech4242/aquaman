@@ -405,6 +405,19 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       }
     }, T);
 
+    it('--profile looks at the bindings of that profile', async () => {
+      sb.writeConfig(baseConfig(sb, loopback(await deadPort())));
+      fakeHermes(sb);
+      const work = path.join(sb.hermesHome, 'profiles', 'work');
+      fs.mkdirSync(work, { recursive: true });
+      const binding = (name: string) => `secrets:\n  aquaman:\n    enabled: true\n    env:\n      X: aquaman://${name}/token\n`;
+      fs.writeFileSync(path.join(sb.hermesHome, 'config.yaml'), binding('github'));
+      fs.writeFileSync(path.join(work, 'config.yaml'), binding('gitlab'));
+      const r = await runCli(sb, ['hermes', 'doctor', '--profile', 'work']);
+      expect(r.stdout).toContain('aquaman://gitlab/token');
+      expect(r.stdout).not.toContain('aquaman://github/token');
+    }, T);
+
     it('fails on a missing token, a dead listener, a managed-scope override and undeclared bindings', async () => {
       sb.writeConfig(baseConfig(sb, loopback(await deadPort(), null)));
       fs.mkdirSync(sb.managedDir, { recursive: true });

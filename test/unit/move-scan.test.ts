@@ -259,6 +259,14 @@ describe('scanForKeys', () => {
       expect([r.keys.length, r.chats]).toEqual([0, 0]);
     });
 
+    it('are read beside a folder that was named, when asked', () => {
+      chat(typed(`my key is ${key.openai()}`));
+      put('shop/.env', 'PORT=3000\n');
+      const r = (chats: boolean) => scanForKeys({ home, roots: [path.join(home, 'shop')], chats });
+      expect([r(false).chats, r(false).keys.length]).toEqual([0, 0]);
+      expect([r(true).chats, r(true).keys.length]).toEqual([1, 1]);
+    });
+
     it('a key a person typed is found, and has to be replaced', () => {
       chat(typed(`my key is ${key.openai()}, wire it up`));
       expect(scan(true).keys).toMatchObject([{ kind: 'openai', replace: true, places: [{ where: 'chat' }] }]);

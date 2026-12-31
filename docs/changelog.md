@@ -42,6 +42,11 @@ aquaman now deals with the keys you already have: it finds the ones that lie in 
 
 - **`aquaman openclaw setup --profile`** copies the tokens of that profile, not of the default one.
 - **`aquaman hermes doctor`** says when project secrets are bound and their source is switched off.
+- **`aquaman openclaw migrate --cleanup` leaves the tokens of channels in `openclaw.json`**, and `doctor` no longer asks you to remove them: OpenClaw sends them itself, so a placeholder there stops the channel. `doctor` names a channel that has one. Telegram can be routed, with `aquaman move openclaw`.
+- **`openclaw aquaman setup`** works on the OpenClaw that `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` name, and `openclaw aquaman status` says whether the proxy really runs.
+- **`aquaman policy test aws ...`** takes `--aws-service` and `--aws-action`.
+- **`aquaman request --via-proxy`** says when the key was allowed for direct use before and still is.
+- **`aquaman hermes doctor --profile`** checks the project secrets of that profile.
 - **One proxy per machine.** An OpenClaw gateway joins the daemon when one is running, and a daemon that starts takes over from a gateway's proxy.
 - **OpenClaw with 1Password (service account or Connect), Keeper or a Linux keyring:** the plugin's proxy now gets the variables those vaults need.
 - **The plugin is installed by its full name**, `clawhub:@tech4242/aquaman-plugin`, which ClawHub finds.

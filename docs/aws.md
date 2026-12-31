@@ -66,6 +66,7 @@ policy:
 - **`awsActions`** lists actions, `"*"` for all. An allow rule covers a request that names an action only if it lists it; a deny rule without the field covers every action.
 - **S3 copy and multi-object delete** are checked object by object: the source of a copy as a `GET`, each deleted key as a `DELETE`. One the proxy cannot read with certainty is refused.
 - Leave `methodInBody` off for `aws`.
+- Try a rule: `aquaman policy test aws POST / --aws-service dynamodb --aws-action GetItem`.
 
 ## What is refused
 

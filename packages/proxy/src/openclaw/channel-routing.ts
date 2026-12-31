@@ -66,6 +66,27 @@ function isAquamanChannelBaseUrl(value: unknown): boolean {
   return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/[a-z0-9-]+\/?$/.test(value);
 }
 
+/** Whether a channel's token can come from the vault: its requests can be sent to the proxy, and nothing of the person's own is in the way. */
+export function channelCanBeRouted(config: Record<string, any>, channel: string): boolean {
+  const entry = config?.channels?.[channel];
+  if (!(CHANNEL_ROUTING_SUPPORTED as readonly string[]).includes(channel) || !entry || typeof entry !== 'object') return false;
+  const accounts = entry.accounts;
+  return !(accounts && typeof accounts === 'object' && Object.keys(accounts).length > 0)
+    && !(typeof entry.tokenFile === 'string' && entry.tokenFile)
+    && (entry.apiRoot === undefined || isAquamanChannelBaseUrl(entry.apiRoot));
+}
+
+/** Settings of channels aquaman cannot route that hold its placeholder, which only the proxy would swap for the token. */
+export function channelsWithPlaceholder(config: Record<string, any>): string[] {
+  const found: string[] = [];
+  const look = (value: unknown, at: string): void => {
+    if (value === 'aquaman-proxy-managed') found.push(at);
+    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) look(v, `${at}.${k}`);
+  };
+  for (const [name, entry] of Object.entries(config?.channels ?? {})) if (!channelCanBeRouted(config, name)) look(entry, `channels.${name}`);
+  return found;
+}
+
 /** Why a configured channel was left alone. */
 export type ChannelSkipReason =
   | 'no-vault-credential'

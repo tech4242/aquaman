@@ -65,6 +65,8 @@ import {
   CHANNEL_ROUTING_SUPPORTED,
   wireChannelRouting,
   channelRoutingStatus,
+  channelCanBeRouted,
+  channelsWithPlaceholder,
   type ChannelSkipReason
 } from '../openclaw/channel-routing.js';
 import { createHermesIntegration, detectHermes, type HermesIntegration, type HermesApplyResult } from '../hermes/integration.js';
@@ -1817,7 +1819,8 @@ hermes
       else fail('Loopback listener not responding — start the daemon: aquaman daemon');
     }
 
-    // 3. Hermes holds the settings that point it at the proxy
+    // 3. Hermes holds the settings that point it at the proxy. Where they are says which profile's folder it is.
+    let hermesConfigDir: string | undefined;
     const integration = createHermesIntegration({
       port: lb?.port || DEFAULT_LOOPBACK_PORT,
       token: agentToken(lb, 'hermes') || '',
@@ -1827,6 +1830,7 @@ hermes
     });
     {
       const wiring = await hermesWiringOf(integration, profile);
+      if (wiring.installed) hermesConfigDir = path.dirname(wiring.envPath);
       const fix = hermesCommand('setup', profile);
       const ask = `hermes ${hermesConfigGetArgs(wiring.unknown[0] ?? 'ANTHROPIC_BASE_URL', profile).join(' ')}`;
       if (!wiring.installed) {
@@ -1880,7 +1884,7 @@ hermes
     // daemon only materializes declared refs, so a binding in Hermes'
     // config.yaml alone now resolves to a "not declared" warning at startup.
     {
-      const bound = hermesSecretSourceRefs();
+      const bound = hermesSecretSourceRefs(undefined, hermesConfigDir);
       if (bound.error) {
         fail(`Hermes config unreadable (${bound.error}) — can't check secret-source bindings`);
       } else if (bound.refs.length === 0) {
@@ -3584,6 +3588,10 @@ openclaw
         const credentialsDir = path.join(openclawStateDir, 'credentials');
 
         let plaintext: { source: string; service: string; key: string }[] = [];
+        // A channel's token is OpenClaw's to send. Only one whose requests can go through the proxy can leave the file.
+        const inUse: typeof plaintext = [];
+        const toMove: typeof plaintext = [];
+        const lost: string[] = [];
 
         // Scan openclaw.json channels + plugin configs
         if (fs.existsSync(openclawJsonPath)) {
@@ -3591,8 +3599,9 @@ openclaw
             const openclawConfig = JSON.parse(fs.readFileSync(openclawJsonPath, 'utf-8'));
             const channelCreds = extractCredentials(openclawConfig);
             for (const c of channelCreds) {
-              plaintext.push({ source: 'openclaw.json', service: c.service, key: c.key });
+              (channelCanBeRouted(openclawConfig, c.jsonPath[1]!) ? toMove : inUse).push({ source: 'openclaw.json', service: c.service, key: c.key });
             }
+            lost.push(...channelsWithPlaceholder(openclawConfig));
             const pluginCreds = extractPluginCredentials(openclawConfig);
             for (const c of pluginCreds) {
               plaintext.push({ source: 'openclaw.json', service: c.service, key: c.key });
@@ -3640,11 +3649,27 @@ openclaw
           for (const c of needsCleanup) {
             console.log(`    ${c.service}/${c.key} \u2190 ${c.source}`);
           }
-          console.log('    \u2192 Remove plaintext sources listed above (credentials are already in secure store)');
+          console.log('    \u2192 Run: aquaman openclaw migrate --auto --cleanup');
           issues++;
         }
 
-        if (unmigrated.length === 0 && needsCleanup.length === 0) {
+        if (toMove.length > 0) {
+          console.log(`  \u2717 ${aqua('Channel token in openclaw.json:')} ${toMove.map((c) => `${c.service}/${c.key}`).join(', ')}`);
+          console.log('    \u2192 Run: aquaman move openclaw   (moves it into your vault and routes the channel)');
+          issues++;
+        }
+
+        if (lost.length > 0) {
+          console.log(`  \u2717 ${aqua('Placeholder instead of a token:')} ${lost.join(', ')}. OpenClaw sends it as it is, so the channel cannot sign in`);
+          console.log('    \u2192 Put the token back in openclaw.json; `aquaman credentials list` shows whether your vault has it');
+          issues++;
+        }
+
+        if (inUse.length > 0) {
+          console.log(`  \u2022 ${aqua('Used by OpenClaw itself:')} ${inUse.map((c) => `${c.service}/${c.key}`).join(', ')}. These stay in openclaw.json; aquaman cannot route them`);
+        }
+
+        if (unmigrated.length === 0 && needsCleanup.length === 0 && toMove.length === 0 && inUse.length === 0 && lost.length === 0) {
           console.log(`  \u2713 ${aqua('Unmigrated:')} none (all credentials secured)`);
         }
       } catch {
@@ -4175,11 +4200,21 @@ policy
 policy
   .command('test <service> <method> <path>')
   .description('Test whether a request would be allowed or denied')
-  .action(async (service: string, method: string, reqPath: string) => {
+  .option('--aws-service <name>', 'For aws: the service the request is signed for, such as s3 or dynamodb')
+  .option('--aws-action <name>', 'For aws: the action the request names, such as GetItem')
+  .action(async (service: string, method: string, reqPath: string, opts: { awsService?: string; awsAction?: string }) => {
     const config = loadConfig();
     const policyConfig = loadPolicyFromConfig(config);
 
-    const result = matchPolicy(service, method.toUpperCase(), reqPath, policyConfig);
+    const signed = createServiceRegistry({ configPath: config.services.configPath }).get(service)?.authMode === 'sigv4';
+    if (signed && policyConfig[service] && !opts.awsService) {
+      console.error('Rules for AWS are about a service, and the path does not name it.');
+      console.error(`Run: aquaman policy test ${service} ${method} ${reqPath} --aws-service s3   (and --aws-action <name> for an API with actions)`);
+      process.exitCode = 1;
+      return;
+    }
+    const result = matchPolicy(service, method.toUpperCase(), reqPath, policyConfig,
+      signed && opts.awsService ? { service: opts.awsService, ...(opts.awsAction ? { action: opts.awsAction } : {}) } : undefined);
 
     if (!policyConfig[service]) {
       console.log(`  \u2713 ALLOWED (no policy for service "${service}")`);
@@ -4577,6 +4612,7 @@ Example:
         stream(`${result.status}: ${ref}${result.reason ? ` (${result.reason})` : ''}`);
         if (result.error) stream(String(result.error));
         if (result.env) stream(result.via_proxy ? `Bound to ${result.env} for this project, through the proxy` : `Bound to ${result.env} for this project`);
+        if (result.note) stream(String(result.note));
         if (result.fix) stream(`Fix: ${result.fix}`);
       }
       process.exit(code);
@@ -4715,6 +4751,11 @@ Example:
         result.env = opts.env;
         if (opts.viaProxy) {
           try { result.via_proxy = JSON.parse(bind.stdout).via_proxy; } catch { result.via_proxy = { url_env: opts.viaProxy }; }
+          // Read after the binding, which may have been the last thing that declared it.
+          if (daemonBrokerScope(loadConfig())?.check(parsed!.service, parsed!.key, 'uds').allowed) {
+            result.also_direct = true;
+            result.note = `The app is routed, but commands can still be given the key itself, because it was allowed for that too. To end it: aquaman broker revoke ${ref}, then this command again`;
+          }
         }
       } else {
         result.env_error = bind.error
@@ -4746,7 +4787,8 @@ openclaw
       scanCredentialsDir,
       readCredentialFromFile,
       getCleanupCommands,
-      cleanupSources
+      cleanupSources,
+      staysInConfig
     } = await import('../migration/openclaw-migrator.js');
     const appConfig = loadConfig();
     const os = await import('node:os');
@@ -5071,6 +5113,13 @@ openclaw
         source: c.source
       }));
 
+      const staying = allCredentials.filter((c) => staysInConfig(c.source));
+      if (staying.length > 0) {
+        console.log(`  ${staying.map((c) => aqua(c.source)).join(', ')}: copied, and still in openclaw.json, because OpenClaw sends it itself.`);
+        if (staying.some((c) => c.service === 'telegram')) console.log('  For Telegram: aquaman move openclaw   (routes it, so the token can leave the file)');
+        console.log('');
+      }
+
       // Determine whether to clean up
       let shouldCleanup = false;
       if (opts.cleanup === true) {
@@ -5078,7 +5127,7 @@ openclaw
       } else if (opts.cleanup === false) {
         // --no-cleanup: skip
         shouldCleanup = false;
-      } else if (isTTY) {
+      } else if (isTTY && migratedResults.some((m) => !staysInConfig(m.source))) {
         // Interactive: prompt
         const readline = await import('node:readline');
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -5181,7 +5230,7 @@ openclaw
     }
 
     if (!opts.dryRun && result.migrated.length > 0) {
-      console.log('\nCredentials stored securely. You can now remove plaintext tokens from openclaw.json.');
+      console.log('\nCopied into your vault. Leave the tokens of channels in openclaw.json: OpenClaw sends them itself. Telegram can be routed: aquaman move openclaw');
       console.log('Add the migrated services to your aquaman config: services: [...]');
     }
   });

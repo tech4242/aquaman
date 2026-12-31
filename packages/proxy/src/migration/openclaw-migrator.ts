@@ -534,11 +534,10 @@ export function getCleanupCommands(
     }
   }
 
-  // Tokens in openclaw.json (channels + plugins) — can't auto-remove without breaking config
-  const hasConfigMigrations = migrated.some(m => m.source.startsWith('channels.') || m.source.startsWith('plugins.'));
+  const hasConfigMigrations = migrated.some(m => m.source.startsWith('plugins.'));
   if (hasConfigMigrations) {
     commands.push(`# Tokens in ${configPath} — edit manually or run:`);
-    commands.push('# aquaman migrate openclaw --auto --cleanup');
+    commands.push('# aquaman openclaw migrate --auto --cleanup');
   }
 
   return commands;
@@ -551,6 +550,14 @@ export interface CleanupResult {
   deleted: Array<{ source: string; description: string }>;
   errors: Array<{ source: string; error: string }>;
 }
+
+/**
+ * A channel's token is not cleaned up. OpenClaw sends it to the channel's
+ * service itself, so a placeholder in its place would stop the channel.
+ * Telegram's is replaced by `aquaman move openclaw`, together with the address
+ * its requests go to.
+ */
+export const staysInConfig = (source: string): boolean => source.startsWith('channels.');
 
 /**
  * Set a nested value on an object given a path of keys.
@@ -572,7 +579,8 @@ function setNestedValue(obj: any, jsonPath: string[], value: any): boolean {
  * Remove plaintext credential sources after successful migration.
  *
  * - Credential files (from ~/.openclaw/credentials/): deleted entirely
- * - Config tokens (from openclaw.json): replaced with "aquaman-proxy-managed" placeholder
+ * - Plugins' tokens (from openclaw.json): replaced with "aquaman-proxy-managed" placeholder
+ * - Channels' tokens stay (`staysInConfig`)
  *
  * The config is OpenClaw's file, so it is not written here: the config as
  * read and as it should be go to `writeConfig`, which hands the difference to
@@ -608,8 +616,8 @@ export async function cleanupSources(
     }
   }
 
-  // 2. Replace config tokens with placeholder (channels + plugin configs)
-  const configMigrations = migrated.filter(m => m.source.startsWith('channels.') || m.source.startsWith('plugins.'));
+  // 2. Replace plugins' tokens with a placeholder
+  const configMigrations = migrated.filter(m => m.source.startsWith('plugins.'));
   if (configMigrations.length > 0 && fs.existsSync(configPath)) {
     try {
       const content = fs.readFileSync(configPath, 'utf-8');

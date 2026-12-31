@@ -111,8 +111,8 @@ export function getHermesEnvPath(homeDir: string, profile?: string): string {
  * declared to the daemon's broker and approved by a person (`aquaman request`),
  * and `aquaman hermes doctor` uses this to say which ones aren't.
  */
-export function hermesSecretSourceRefs(homeDir: string = os.homedir()): { path: string; refs: string[]; off?: true; error?: string } {
-  const configPath = path.join(process.env['HERMES_HOME'] || path.join(homeDir, '.hermes'), 'config.yaml');
+export function hermesSecretSourceRefs(homeDir: string = os.homedir(), stateDir: string = process.env['HERMES_HOME'] || path.join(homeDir, '.hermes')): { path: string; refs: string[]; off?: true; error?: string } {
+  const configPath = path.join(stateDir, 'config.yaml');
   let raw: string;
   try {
     raw = fs.readFileSync(configPath, 'utf-8');

@@ -476,7 +476,7 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
   });
 
   describe('plaintext credentials left in OpenClaw', () => {
-    const PLAINTEXT = { channels: { telegram: { accounts: { mybot: { botToken: '123456:PLAINTEXT-BOT-TOKEN' } } } } };
+    const PLAINTEXT = { channels: { telegram: { botToken: '123456:PLAINTEXT-BOT-TOKEN' } } };
     const writeCredFile = () => {
       const dir = path.join(sb.openclawDir, 'credentials');
       fs.mkdirSync(dir, { recursive: true });
@@ -499,10 +499,10 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       writeCredFile();
       const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
       expect(r.code).toBe(1);
-      expect(r.stdout).toContain('✗ Unmigrated: 3 plaintext credentials exposed in OpenClaw config');
+      expect(r.stdout).toContain('✗ Unmigrated: 2 plaintext credentials exposed in OpenClaw config');
       expect(r.stdout).toContain('notion-skill/api_token ← openclaw.json');
       expect(r.all).not.toContain('ntn_plaintext_plugin_token');
-      expect(r.stdout).toContain('telegram/bot_token ← openclaw.json');
+      expect(r.stdout).toContain('✗ Channel token in openclaw.json: telegram/bot_token\n    → Run: aquaman move openclaw');
       expect(r.stdout).toContain('xai/api_key ← credentials/xai.json');
       expect(r.stdout).toContain('→ Run: aquaman openclaw migrate --auto');
       expect(r.stdout).not.toContain('Cleanup needed');
@@ -519,8 +519,8 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       writeCredFile();
       const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
       expect(r.code).toBe(1);
-      expect(r.stdout).toContain('✗ Cleanup needed: 2 plaintext sources remain after migration');
-      expect(r.stdout).toContain('→ Remove plaintext sources listed above (credentials are already in secure store)');
+      expect(r.stdout).toContain('✗ Cleanup needed: 1 plaintext sources remain after migration');
+      expect(r.stdout).toContain('→ Run: aquaman openclaw migrate --auto --cleanup');
       expect(r.stdout).not.toContain('✗ Unmigrated');
     }, T);
 
@@ -528,10 +528,26 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       sb.writeConfig(['credentials:', '  backend: keeper', '  proxiedServices:', '    - anthropic']);
       installPlugin(sb);
       sb.writeOpenClawJson(wired(PLAINTEXT));
+      writeCredFile();
       const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
       expect(r.code).toBe(1);
       expect(r.stdout).toContain('✗ Backend not accessible');
       expect(r.stdout).toContain('✗ Unmigrated: 1 plaintext credentials exposed in OpenClaw config');
+    }, T);
+
+    it('never asks for the token of a channel OpenClaw has to send itself, and fails on a placeholder in its place', async () => {
+      sb.writeConfig(baseConfig(sb));
+      await addCredential(sb, 'slack', 'bot_token', 'xoxb-in-the-vault');
+      installPlugin(sb);
+      sb.writeOpenClawJson(wired({ channels: { slack: { botToken: 'xoxb-in-the-file' }, telegram: { accounts: { a: { botToken: '1:two-accounts' } } } } }));
+      const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
+      expect(r.stdout).toContain('• Used by OpenClaw itself: telegram/bot_token, slack/bot_token. These stay in openclaw.json');
+      expect(r.stdout).not.toMatch(/Unmigrated|Cleanup needed|Channel token|migrate --auto/);
+
+      sb.writeOpenClawJson(wired({ channels: { slack: { botToken: 'aquaman-proxy-managed' } } }));
+      const broken = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
+      expect(broken.stdout).toContain('✗ Placeholder instead of a token: channels.slack.botToken');
+      expect(broken.code).toBe(1);
     }, T);
   });
 });

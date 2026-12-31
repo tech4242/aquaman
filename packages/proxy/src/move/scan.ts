@@ -681,10 +681,10 @@ export function scanForKeys(options: ScanOptions = {}): ScanResult {
       if (got) scan.seen.push(...keysInSettings(got.text, { where: 'shell', file, days: got.days }));
     }
     for (const file of hostFiles(scan)) readHostFile(scan, file);
-    if (options.chats) {
-      const known = new Map(scan.seen.map((s) => [s.value, s]));
-      for (const file of chatFiles(scan)) { if (scan.over()) break; scanChat(scan, file, known); }
-    }
+  }
+  if (options.chats) {
+    const known = new Map(scan.seen.map((s) => [s.value, s]));
+    for (const file of chatFiles(scan)) { if (scan.over()) break; scanChat(scan, file, known); }
   }
   return result(scan);
 }

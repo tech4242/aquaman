@@ -11,6 +11,11 @@ import { describe, it, expect } from 'vitest';
 import { pickProxyEnv } from '../../packages/plugin/src/proxy-manager.js';
 
 describe('pickProxyEnv', () => {
+  it('says which OpenClaw it is and whether its config may be changed, and no secret of the gateway', () => {
+    const which = { OPENCLAW_STATE_DIR: '/s', OPENCLAW_CONFIG_PATH: '/s/openclaw.json', OPENCLAW_CONFIG_READONLY: '1', OPENCLAW_NIX_MODE: '1' };
+    expect(pickProxyEnv({ ...which, OPENCLAW_GATEWAY_TOKEN: 'made-up', OPENCLAW_GATEWAY_PASSWORD: 'made-up' })).toEqual(which);
+  });
+
   it('forwards process basics (HOME, PATH, USER, SHELL, TMPDIR, LOGNAME)', () => {
     const out = pickProxyEnv({
       HOME: '/home/test',

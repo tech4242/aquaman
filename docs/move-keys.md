@@ -27,7 +27,7 @@ aquaman move .env             # move the keys that can be moved
 `aquaman scan` looks through the `.env` files of your projects, your shell's start-up files and the settings of Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, Claude Desktop, Hermes and OpenClaw. It changes nothing, sends nothing and prints at most a key's last four characters.
 
 - `aquaman scan ~/code/shop` looks only there.
-- `--chats`, without a folder, also reads the messages you typed to Claude Code, Codex, OpenClaw, `agy` and Copilot CLI.
+- `--chats` also reads the messages you typed to Claude Code, Codex, OpenClaw, `agy` and Copilot CLI.
 - Folders named `build`, `dist`, `env`, `out`, `target`, `vendor` or `node_modules` are skipped.
 
 | Group | What to do |

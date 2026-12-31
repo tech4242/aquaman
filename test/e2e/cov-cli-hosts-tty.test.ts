@@ -139,29 +139,40 @@ describe.skipIf(!findPython3())('aquaman prompts on a terminal (cli-hosts covera
       expect(fs.existsSync(path.join(sb.configDir, 'credentials.enc'))).toBe(false);
     }, T);
 
-    it('migrates on y, then removes the plaintext only when that is confirmed too', async () => {
+    it('copies the token of a channel on y, leaves it in the file, and does not ask about removing it', async () => {
       seed();
       installFakeOpenClaw(sb.bin);
-      const kept = await runCliOnTty(sb, ['openclaw', 'migrate', '--auto'], [
+      const r = await runCliOnTty(sb, ['openclaw', 'migrate', '--auto'], [
         ['Migrate these 1 credentials? (y/N): ', `y${ENTER}`],
-        ['Remove plaintext originals? (y/N): ', `n${ENTER}`],
       ]);
-      expect(kept.code).toBe(0);
-      expect(kept.output).toContain('Migrated 1 credential');
-      expect(kept.output).toContain('Cleanup — remove plaintext sources:');
+      expect(r.code).toBe(0);
+      expect(r.output).toContain('Migrated 1 credential');
+      expect(r.output).not.toContain('Remove plaintext originals?');
       expect(await vault().get('telegram', 'bot_token')).toBe(PLAIN);
       expect(sb.readOpenClawJson().channels.telegram.accounts.mybot.botToken).toBe(PLAIN);
+    }, T);
 
-      const removed = await runCliOnTty(sb, ['openclaw', 'migrate', '--auto'], [
-        ['Migrate these 1 credentials? (y/N): ', `Y${ENTER}`],
-        ['Remove plaintext originals? (y/N): ', `y${ENTER}`],
+    it('removes a credential file only when that is confirmed too', async () => {
+      seed();
+      sb.writeOpenClawJson({});
+      const file = path.join(sb.openclawDir, 'credentials', 'xai.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ api_key: PLAIN }));
+      const answer = (last: string) => runCliOnTty(sb, ['openclaw', 'migrate', '--auto'], [
+        ['Migrate these 1 credentials? (y/N): ', `y${ENTER}`],
+        ['Remove plaintext originals? (y/N): ', `${last}${ENTER}`],
       ]);
+      const kept = await answer('n');
+      expect(kept.code).toBe(0);
+      expect(kept.output).toContain('Cleanup — remove plaintext sources:');
+      expect(fs.existsSync(file)).toBe(true);
+
+      const removed = await answer('Y');
       expect(removed.code).toBe(0);
       expect(removed.output).not.toContain('Cleanup — remove plaintext sources:');
-      expect(sb.readOpenClawJson().channels.telegram.accounts.mybot.botToken).toBe('aquaman-proxy-managed');
-      expect(await vault().get('telegram', 'bot_token')).toBe(PLAIN);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(await vault().get('xai', 'api_key')).toBe(PLAIN);
 
-      // Nothing left to find.
       const again = await runCli(sb, ['openclaw', 'migrate', '--auto']);
       expect(again.stdout).toContain('No plaintext credentials found. Nothing to migrate.');
     }, T);

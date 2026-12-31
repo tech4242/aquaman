@@ -418,21 +418,20 @@ describe('aquaman-plugin register(api)', () => {
       expect(creds.commands.map((c) => c.name()).sort()).toEqual(['add', 'list']);
     });
 
-    it('status: before the proxy runs it names the action needed; while it runs it does not', async () => {
+    it('status: says whether a proxy answers, whoever started it', async () => {
       const made = await register({ mode: 'full', version: '2026.9.37', config: { services: ['anthropic', 'openai', 'slack'] } });
       const cli = await cliFor(made);
       await cli('status');
       expect(out).toContain('  Proxy binary: found');
-      expect(out).toContain('  Proxy running: false');
+      expect(out).toContain('  Proxy running: no (it starts with the gateway)');
       expect(out).toContain(`  Socket path: ${defaultSock()}`);
       expect(out).toContain('  Services: anthropic, openai, slack');
-      expect(out).toContain('\n  Action needed: Run: aquaman openclaw setup');
       expect(out).toContain('  openai: not routed through the proxy. Run: aquaman openclaw setup');
 
       out.length = 0;
       await startService(made);
       await cli('status');
-      expect(out).toContain('  Proxy running: true');
+      expect(out).toContain('  Proxy running: yes');
       expect(out).toContain(`  Socket path: ${fake.socketPath}`);
       expect(out.join('\n')).not.toContain('Action needed');
     }, T);

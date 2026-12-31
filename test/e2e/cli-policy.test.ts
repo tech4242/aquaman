@@ -144,6 +144,27 @@ describe('aquaman policy E2E', () => {
       expect(write.stderr).not.toContain('TypeError');
     }, TEST_TIMEOUT);
 
+    it('for AWS asks which service the request is for, and tests the rule about that one', () => {
+      tempEnv = createTempEnv({ withConfig: true });
+      const configPath = path.join(tempEnv.aquamanDir, 'config.yaml');
+      writeFileSync(configPath, readFileSync(configPath, 'utf-8') + [
+        'policy:',
+        '  aws:',
+        '    defaultAction: deny',
+        '    rules:',
+        '      - { method: POST, path: "/**", action: allow, awsService: dynamodb, awsActions: [GetItem] }',
+        '',
+      ].join('\n'));
+      const unnamed = runCli('policy test aws POST /', tempEnv);
+      expect(unnamed.exitCode).toBe(1);
+      expect(unnamed.stderr).toContain('--aws-service s3');
+      expect(unnamed.stdout).not.toMatch(/ALLOWED|DENIED/);
+      const verdict = (more: string) => runCli(`policy test aws POST / ${more}`, tempEnv).stdout;
+      expect(verdict('--aws-service dynamodb --aws-action GetItem')).toContain('ALLOWED');
+      expect(verdict('--aws-service dynamodb --aws-action DeleteItem')).toContain('DENIED');
+      expect(verdict('--aws-service s3')).toContain('DENIED');
+    }, TEST_TIMEOUT);
+
     it('shows ALLOWED when no rule matches', () => {
       tempEnv = createTempEnv({ withConfig: true });
       writeConfigWithPolicy(tempEnv);
