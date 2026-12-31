@@ -38,7 +38,7 @@ struct FoundDetail: View {
       if Store.hostArguments(key) != nil {
         FromTo(store: store, key: key)
         Main("Move to your vault", store) { await store.moveHost(key) }
-      } else if let c = key.command {
+      } else if let c = key.command, isCommandLine(c) {
         CopyButton("Copy the command", c, main: true)
       }
     default:

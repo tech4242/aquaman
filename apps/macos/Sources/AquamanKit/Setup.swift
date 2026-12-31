@@ -20,6 +20,12 @@ public protocol Installer: Sendable {
 
 /// Runs the person's Homebrew. It needs no password: Homebrew's folder is theirs.
 public final class Homebrew: Installer, @unchecked Sendable {
+  /// Whether something is where Homebrew keeps what it installed.
+  static func brought(_ what: String) -> Bool {
+    ["/opt/homebrew", "/usr/local"].contains {
+      FileManager.default.fileExists(atPath: "\($0)/\(what)")
+    }
+  }
   static let formula = "tech4242/tap/aquaman"
   static let command = "brew install \(formula)"
   /// Its installer is for Apple silicon only; on other Macs its page says what to do.

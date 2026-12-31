@@ -378,7 +378,9 @@ struct Connections: View {
         }.frame(width: 76, height: height)
         VStack(spacing: 0) {
           user(
-            "Projects", projects.isEmpty ? "None yet" : plural(projects.count, "project"),
+            "Projects",
+            !store.keysKnown
+              ? "Not known" : projects.isEmpty ? "None yet" : plural(projects.count, "project"),
             projects.isEmpty ? .secondary : .green
           ) {
             store.filter = .vault
@@ -583,7 +585,7 @@ struct Standing: View {
         }.fixedSize(horizontal: false, vertical: true)
       }.accessibilityElement(children: .combine)
       HStack(spacing: 10) {
-        let kept = store.vault == nil ? nil : store.entries.filter(\.inVault).count
+        let kept = !store.keysKnown ? nil : store.entries.filter(\.inVault).count
         let plain = store.scan?.keys.count
         Figure(
           kept.map(String.init), kept == 1 ? "key in your vault" : "keys in your vault"
@@ -659,7 +661,17 @@ struct Keys: View {
           if !search.isEmpty {
             Empty("No key has that name.")
           } else if store.filter == .vault {
-            Empty("Nothing is in your vault yet.")
+            if store.keysKnown || store.vault == nil {
+              Empty("Nothing is in your vault yet.")
+            } else if store.running {
+              Empty("Your vault did not say what it holds.", "Try again") {
+                Task { await store.refresh() }
+              }
+            } else {
+              Empty("The aquaman proxy has to run to show what is in your vault.", "Start") {
+                Task { await store.start() }
+              }
+            }
           } else if store.scanning && store.scan == nil {
             Empty("Looking…")
           } else if store.scan == nil {
@@ -1336,18 +1348,22 @@ struct SettingsPage: View {
           VStack(spacing: 0) {
             Switch(
               "Start at login",
-              "Apps and agents whose keys are in your vault need the aquaman proxy running.",
+              store.canLogin
+                ? "Apps and agents whose keys are in your vault need the aquaman proxy running."
+                : "Not with a vault that has to ask you when the proxy starts.",
               isOn: Binding(
                 get: { store.vault?.daemon.startsAtLogin ?? false },
                 set: { on in Task { await store.setLogin(on) } })
-            ).disabled(store.busy != nil || store.vault == nil).padding(13)
+            ).disabled(store.busy != nil || store.vault == nil || !store.canLogin).padding(13)
             Divider()
             ChatSwitch(store: store).padding(13)
           }
         }
         Card {
           VStack(spacing: 0) {
-            line("aquaman command", store.vault?.version ?? "not found")
+            line(
+              "aquaman command",
+              store.vault?.version ?? (store.update != nil ? "too old" : "not found"))
             if let v = store.appVersion {
               Divider()
               line("This app", v)

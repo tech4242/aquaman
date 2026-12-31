@@ -78,6 +78,14 @@ final class FakeInstaller: Installer, Tool, @unchecked Sendable {
     try await screen.until("the person is told") { seen == 1 }
   }
 
+  func testACommandThatWasInstalledInTerminalIsNoticedAndLookedAround() async throws {
+    await store.lookAround()
+    brew.there = true
+    // As the timer does.
+    await store.refresh()
+    try await screen.until("the agents are read") { store.agents != nil && store.activity != nil }
+  }
+
   func testWhatHomebrewNeedsComesFirst() async throws {
     brew.lack = .homebrew
     await store.lookAround()

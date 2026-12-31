@@ -12,7 +12,9 @@ public struct Reply {
 }
 
 public enum ToolError: LocalizedError {
-  case missing, old, newer, stuck
+  case missing, newer, stuck
+  /// With the command that updates it, which depends on how it was installed.
+  case old(String)
   case unclear(String)
   public var errorDescription: String? {
     switch self {
@@ -28,8 +30,10 @@ public enum ToolError: LocalizedError {
   public var fix: String? {
     switch self {
     case .missing: return Homebrew.command
-    case .old: return "brew upgrade aquaman"
-    case .newer: return "brew upgrade --cask aquaman-app"
+    case .old(let update): return update
+    case .newer:
+      return Homebrew.brought("Caskroom/aquaman-app")
+        ? "brew upgrade --cask aquaman-app" : "Download the app again from aquaman.sh."
     case .stuck, .unclear: return nil
     }
   }
@@ -211,6 +215,16 @@ extension JSONDecoder {
 }
 
 extension Tool {
+  /// How the command is updated: by what installed it.
+  func update() async -> String {
+    let real = (try? await path()).map {
+      URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
+    }
+    return real?.contains("/Cellar/") == true
+      ? "brew upgrade aquaman" : "npm install -g aquaman-proxy aquaman-coder"
+  }
+  private func tooOld() async -> ToolError { .old(await update()) }
+
   /// Runs a command and reads the one JSON object it prints, whatever its exit code.
   func ask<T: Decodable>(_ type: T.Type, _ args: [String]) async throws -> T {
     try await answer(type, args).value
@@ -221,13 +235,15 @@ extension Tool {
   ) {
     let r = try await run(args)
     if let form = try? JSONDecoder.answers.decode(Form.self, from: r.out) {
-      guard let v = form.v else { throw ToolError.old }
+      guard let v = form.v else { throw await tooOld() }
       if v > Form.known { throw ToolError.newer }
       if let value = try? JSONDecoder.answers.decode(T.self, from: r.out) { return (value, r.code) }
       // It has the version this app knows and not the form, so one of the two is out of date.
-      throw ToolError.old
+      throw await tooOld()
     }
-    if r.err.contains("unknown command") || r.err.contains("unknown option") { throw ToolError.old }
+    if r.err.contains("unknown command") || r.err.contains("unknown option") {
+      throw await tooOld()
+    }
     throw ToolError.unclear(r.err.trimmingCharacters(in: .whitespacesAndNewlines))
   }
 }

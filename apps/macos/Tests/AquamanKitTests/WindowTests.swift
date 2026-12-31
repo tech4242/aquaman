@@ -860,7 +860,9 @@ import XCTest
   func testAnAnswerInAFormTheAppCannotReadSaysWhatToUpdate() async throws {
     script.answers["keys --json"] = (0, #"{"v":1,"version":"2.0.0","keys":"none"}"#)
     await store.refresh()
-    XCTAssertEqual(store.notice?.fix, "brew upgrade aquaman")
+    try await screen.expect("The aquaman command is older than this app")
+    store.page = .settings
+    try await screen.expect("too old")
   }
 
   func testWhatAVaultHoldsIsReadAgainAfterAChange() async throws {
@@ -1005,7 +1007,8 @@ import XCTest
     Patience.terminal = 0.05
     defer { Patience.terminal = 2 }
     script.answers["keys --json"] = Say.keys(running: false, backend: "1password")
-    for (fix, stops) in [("aquaman daemon", ""), ("aquaman stop; aquaman daemon", "stop")] {
+    script.answers["stop --json"] = (0, #"{"ok":true,"stopped":true}"#)
+    for (fix, stops) in [("aquaman daemon", 0), ("aquaman stop; aquaman daemon", 1)] {
       script.answers["start --json"] = (1, #"{"ok":false,"error":"Not from here","fix":"\#(fix)"}"#)
       await store.start()
       outer.opened = []
@@ -1015,7 +1018,8 @@ import XCTest
       let me = #"'/opt/it'\''s here/aquaman'"#
       XCTAssertEqual(
         try String(contentsOf: file, encoding: .utf8),
-        "#!/bin/sh\n\(stops.isEmpty ? "" : "\(me) stop\n")exec \(me) daemon\n")
+        "#!/bin/sh\nexec \(me) daemon\n")
+      XCTAssertEqual(asked("stop").count, stops)
       XCTAssertEqual(
         try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int,
         0o700)
@@ -1024,6 +1028,61 @@ import XCTest
     await store.waiting?.value
     try await screen.expect("Running on this Mac")
     try await screen.gone("Approve 1Password in the window that opened")
+  }
+
+  func testARestartInATerminalWaitsForTheNewProxyAndSaysWhenItDoesNotCome() async throws {
+    Patience.terminal = 0.01
+    defer { Patience.terminal = 2 }
+    script.answers["keys --json"] = Say.keys(backend: "1password")
+    script.answers["stop --json"] = (0, #"{"ok":true,"stopped":true}"#)
+    script.after["stop"] = ["keys --json": Say.keys(running: false, backend: "1password")]
+    await store.lookAround()
+    store.notice = Notice(.problem, "Not from here", fix: "aquaman stop; aquaman daemon")
+    await store.startInTerminal()
+    XCTAssertEqual(outer.opened.count, 1)
+    XCTAssertFalse(store.running)
+    try await screen.expect("Approve 1Password in the window that opened")
+    await store.waiting?.value
+    try await screen.expect("The aquaman proxy did not start")
+    // One that cannot be stopped is not started beside.
+    script.answers["stop --json"] = (1, #"{"ok":false,"error":"Another program started it"}"#)
+    store.notice = Notice(.problem, "Not from here", fix: "aquaman stop; aquaman daemon")
+    await store.startInTerminal()
+    XCTAssertEqual(outer.opened.count, 1)
+    try await screen.expect("Another program started it")
+  }
+
+  func testAListThatCouldNotBeReadIsNotAnEmptyOne() async throws {
+    let off = Say.keys(running: false, more: #""error":"aquaman is not running","#)
+    script.answers["keys --json"] = Say.keys(Say.kept("a", "shop"))
+    await store.lookAround()
+    script.answers["keys --json"] = off
+    store = Store(tool: script, memory: memory)
+    screen.close()
+    screen = Screen(MainWindow(store: store))
+    await store.lookAround()
+    XCTAssertTrue(store.isOff, "it had keys when it was last read")
+    try await screen.expect("The aquaman proxy is not running", "Not known")
+    store.list(.vault)
+    try await screen.expect("The aquaman proxy has to run to show what is in your vault.")
+    try await screen.gone("Nothing is in your vault yet.")
+  }
+
+  func testWhatNeedsTheProxyStartsItFirst() async throws {
+    script.answers["keys --json"] = Say.keys(Say.kept("a", "shop"), running: false)
+    script.answers["keys revoke"] = (0, #"{"status":"revoked"}"#)
+    await store.lookAround()
+    await store.revoke(try XCTUnwrap(store.vault?.keys.first))
+    XCTAssertEqual(script.asked.map { $0[0] }.filter { $0 == "start" }.count, 1)
+    XCTAssertEqual(store.notice?.kind, .done)
+  }
+
+  func testTheLoginSwitchIsOffWhereItCannotWork() async throws {
+    script.answers["keys --json"] = Say.keys(canLogin: false)
+    await store.lookAround()
+    store.page = .settings
+    try await screen.expect("Not with a vault that has to ask you when the proxy starts.")
+    XCTAssertFalse(store.canLogin)
   }
 
   func testOnlyTheProxyIsOfferedForATerminal() async throws {

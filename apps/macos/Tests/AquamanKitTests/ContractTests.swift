@@ -6,12 +6,11 @@ import XCTest
 final class ContractTests: XCTestCase {
   private func answer<T: Decodable>(_ type: T.Type, _ name: String) async throws -> T {
     let script = Script()
-    script.answers["x"] = (
-      0,
-      try String(
-        contentsOf: Script.fixtures.appendingPathComponent("\(name).json"),
-        encoding: .utf8)
-    )
+    let text = try String(
+      contentsOf: Script.fixtures.appendingPathComponent("\(name).json"), encoding: .utf8)
+    // The pretend command adds it where a test leaves it out, so here it has to be in the file.
+    XCTAssertTrue(text.contains(#""v":"#), name)
+    script.answers["x"] = (0, text)
     return try await script.ask(type, ["x"])
   }
 
@@ -44,6 +43,9 @@ final class ContractTests: XCTestCase {
     XCTAssertEqual([plan.changes?.count, plan.pluginMay?.count, plan.after?.count], [3, 4, 1])
     let connected = try await answer(Outcome.self, "connect")
     XCTAssertEqual(connected.status, "connected")
+    let on = try await answer(Outcome.self, "start")
+    let end = try await answer(Outcome.self, "stop")
+    XCTAssertEqual([on.ok, end.ok], [true, true])
     let whole = try await answer(VerifyReply.self, "verify")
     XCTAssertTrue(whole.valid)
     let doctor = try await answer(CheckReply.self, "doctor")

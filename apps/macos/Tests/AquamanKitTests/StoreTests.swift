@@ -255,8 +255,28 @@ extension Script {
 
   func testAnOlderCommandIsSaidToBeOlder() async {
     script.answers = [:]
-    await store.refresh()
-    XCTAssertEqual(store.notice?.fix, "brew upgrade aquaman")
+    await store.lookAround()
+    XCTAssertEqual(store.update, "npm install -g aquaman-proxy aquaman-coder")
+    XCTAssertEqual(store.todos.map(\.copies), ["npm install -g aquaman-proxy aquaman-coder"])
+    XCTAssertEqual(store.headline, "1 thing to look at")
+  }
+
+  func testTheCommandIsUpdatedByWhatInstalledIt() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let kept = folder.appendingPathComponent("Cellar/aquaman/1.1.3/bin")
+    try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+    let real = kept.appendingPathComponent("aquaman")
+    try Data().write(to: real)
+    let link = folder.appendingPathComponent("aquaman")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+    script.place = link.path
+    let brew = await script.update()
+    XCTAssertEqual(brew, "brew upgrade aquaman")
+    script.place = "/Users/ada/.nvm/versions/node/v24/bin/aquaman"
+    let npm = await script.update()
+    XCTAssertEqual(npm, "npm install -g aquaman-proxy aquaman-coder")
+    XCTAssertTrue(isCommandLine(npm))
   }
 
   func testOnlyAMoveOfAnAgentsSettingsIsRunFromAScan() throws {
@@ -295,13 +315,15 @@ extension Script {
   }
 
   func testAnAnswerInAnotherFormSaysWhatToUpdate() async {
-    for (v, fix) in [("2", "brew upgrade --cask aquaman-app"), ("null", "brew upgrade aquaman")] {
+    for (v, fix) in [
+      ("2", ToolError.newer.fix), ("null", "npm install -g aquaman-proxy aquaman-coder"),
+    ] {
       script.answers["keys --json"] = (
         0, vault(running: true).replacingOccurrences(of: #""v":1"#, with: #""v":\#(v)"#)
       )
       store = Store(tool: script, memory: memory)
       await store.refresh()
-      XCTAssertEqual(store.notice?.fix, fix)
+      XCTAssertEqual(store.notice?.fix ?? store.update, fix)
       XCTAssertNil(store.vault)
     }
   }
@@ -397,7 +419,8 @@ extension Script {
     for (app, older) in [("2.0.0", false), ("1.9.9", false), ("2.0.1", true), ("10.0.0", true)] {
       let s = Store(tool: script, memory: memory, appVersion: app)
       await s.refresh()
-      XCTAssertEqual(s.todos.contains { $0.detail.contains("brew upgrade aquaman") }, older, app)
+      XCTAssertEqual(
+        s.todos.contains { $0.copies == "npm install -g aquaman-proxy aquaman-coder" }, older, app)
     }
   }
 

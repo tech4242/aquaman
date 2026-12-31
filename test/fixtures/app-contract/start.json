@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "ok": true,
+  "version": "2.0.0",
+  "human_steps": [],
+  "config": {
+    "path": "/Users/ada/config.yaml",
+    "created": false,
+    "backend": "encrypted-file"
+  },
+  "loopback": {
+    "enabled": true,
+    "url": "http://127.0.0.1:29646",
+    "changed": false
+  },
+  "daemon": {
+    "running": true,
+    "started": true,
+    "socket": "/Users/ada/proxy.sock",
+    "log": "/Users/ada/daemon.log"
+  }
+}

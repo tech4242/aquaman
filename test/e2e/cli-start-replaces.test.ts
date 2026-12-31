@@ -8,6 +8,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { expectAppContract } from '../helpers/app-contract.js';
 
 const CLI = path.resolve(__dirname, '../../packages/proxy/dist/cli/index.js');
 const OTHER = `const [, sock, health] = process.argv; require('http').createServer((q, r) => { if (q.url === '/_health') return r.end(JSON.stringify({ ...JSON.parse(health), pid: process.pid })); r.statusCode = 404; r.end('Not found'); }).listen(sock, () => console.log('up'));`;
@@ -78,10 +79,15 @@ describe('aquaman start beside another proxy', () => {
     } finally { child.kill('SIGTERM'); }
   }, 60_000);
 
+  it('start and stop answer in the form the Mac app reads', async () => {
+    other = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+    for (const command of ['start', 'stop']) expectAppContract(command, (await run(command)).json, home);
+  }, 60_000);
+
   it('stop says whether it stopped something', async () => {
     await start({ status: 'ok', version: '2' }, true);
     expect(await run('stop')).toMatchObject({ code: 0, json: { ok: true, stopped: true } });
-    expect(await run('stop')).toEqual({ code: 0, json: { ok: true, stopped: false } });
+    expect(await run('stop')).toEqual({ code: 0, json: { v: 1, ok: true, stopped: false } });
     await start({ status: 'ok', version: '2', role: 'openclaw' }, false);
     expect(await run('stop')).toMatchObject({ code: 1, json: { ok: false, stopped: false, fix: expect.stringContaining('OpenClaw gateway') } });
     // The number in the file is a process that does not answer as the proxy.

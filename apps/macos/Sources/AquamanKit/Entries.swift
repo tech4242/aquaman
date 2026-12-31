@@ -122,14 +122,11 @@ extension Store {
       ]
     }
     var out: [Todo] = []
-    if let app = appVersion, let tool = vault?.version,
-      tool.compare(app, options: .numeric) == .orderedAscending
-    {
+    if let update {
       out.append(
         Todo(
           title: "The aquaman command is older than this app",
-          detail: "Open the Terminal app and paste: brew upgrade aquaman",
-          copies: "brew upgrade aquaman", urgent: true))
+          detail: "Open the Terminal app and paste: \(update)", copies: update, urgent: true))
     }
     if isOff {
       out.append(
@@ -322,7 +319,7 @@ extension Store {
   public var summary: String {
     if settingUp { return "" }
     let kept = entries.filter(\.inVault).count
-    let held = "\(plural(kept, "key")) in your vault"
+    let held = keysKnown ? "\(plural(kept, "key")) in your vault" : "The proxy is off"
     guard let scan else { return kept > 0 ? held : looked ? "" : "Let's see where your keys are." }
     return "\(held), \(scan.keys.isEmpty ? "none" : "\(scan.keys.count)") in plain text"
   }

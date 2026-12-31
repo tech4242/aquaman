@@ -532,7 +532,8 @@ function judgeHost(place: KeyPlace): Pick<FoundKey, 'action' | 'why' | 'command'
 
 function judgeHostKey(place: KeyPlace, host?: string, profile?: string): Pick<FoundKey, 'action' | 'why' | 'command'> {
   const name = place.name ?? '';
-  const flag = profile ? ` --profile ${profile}` : '';
+  // A profile is a folder's name, which can be anything, and this line is there to be pasted.
+  const flag = !profile ? '' : /^[\w.][\w.-]*$/.test(profile) ? ` --profile ${profile}` : ` --profile='${profile.replace(/'/g, `'\\''`)}'`;
   if (host === 'Hermes') {
     if (name === 'ANTHROPIC_API_KEY' || name === 'OPENAI_API_KEY') return { action: 'host', command: `aquaman move hermes${flag}`, why: 'Hermes gets a local token in its place, and aquaman adds the key to its requests.' };
     return { action: 'stays', why: 'Hermes hands this value to its tools, so it needs the value itself.' };

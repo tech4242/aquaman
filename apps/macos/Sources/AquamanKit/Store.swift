@@ -67,6 +67,8 @@ public struct Notice: Equatable {
 
   /// The command is not on this Mac, so there is nothing to show yet.
   @Published public private(set) var missing = false
+  /// The command that updates `aquaman`, when that is older than this app.
+  @Published private(set) var update: String?
   /// What has to be there before it can be installed.
   @Published private(set) var lacks: Lack?
   @Published private(set) var installing = false
@@ -117,17 +119,24 @@ public struct Notice: Equatable {
   func setReplaced(_ key: FoundKey) { if !replaced.contains(key.ref) { replaced.append(key.ref) } }
   func agent(_ name: String) -> Agent? { agents?.first { $0.name == name } }
   var running: Bool { vault?.daemon.running ?? false }
+  /// The list of the vault was read at least once. Before that no key is not the same as none.
+  var keysKnown: Bool { vault.map { $0.error == nil || !$0.keys.isEmpty } ?? false }
   var used: Bool { memory.bool(forKey: "used") }
   var looked: Bool { scan != nil || memory.bool(forKey: "looked") }
   /// Something on this Mac gets its keys through the proxy.
   var needed: Bool {
-    !(scan?.moved.isEmpty ?? true) || !projects.isEmpty || !(vault?.agents.isEmpty ?? true)
+    (!keysKnown && memory.bool(forKey: "hasKeys")) || !(scan?.moved.isEmpty ?? true)
+      || !projects.isEmpty || !(vault?.agents.isEmpty ?? true)
       || (agents ?? []).contains { $0.connected == true && $0.access != "off" }
   }
   /// It is needed and does not run, which is a problem. Without the first it is only off.
   public var isOff: Bool { vault != nil && !running && needed }
   var starting: Bool { busy == Self.startingIt }
   static let startingIt = "Starting the aquaman proxy…"
+  /// Whether the switch for the login does something: one that is on can always be switched off.
+  var canLogin: Bool {
+    vault.map { $0.daemon.canStartAtLogin || $0.daemon.startsAtLogin } ?? true
+  }
   /// Whether it can be started, as far as is known.
   var canStart: Bool { vault != nil && !running && !starting }
 
@@ -359,8 +368,19 @@ public struct Notice: Equatable {
       // Without an answer from the vault the list is not known, which is not the same as empty.
       if now.error != nil, now.keys.isEmpty { now.keys = vault?.keys ?? [] }
       if now != vault { vault = now }
-      if missing { missing = false }
+      let old = appVersion.map { now.version.compare($0, options: .numeric) == .orderedAscending }
+      let how = old == true ? await tool.update() : nil
+      if how != update { update = how }
+      if missing {
+        missing = false
+        // It was installed beside this app. After the Install button the look comes by itself.
+        if !installing { Task { await lookAround() } }
+      }
+      if now.error == nil { memory.set(!now.keys.isEmpty, forKey: "hasKeys") }
       if let v = vault, !v.keys.isEmpty || !v.agents.isEmpty { memory.set(true, forKey: "used") }
+    } catch ToolError.old(let how) {
+      if missing { missing = false }
+      if how != update { update = how }
     } catch ToolError.missing {
       let now = installer.lacks()
       if now != lacks { lacks = now }
@@ -446,14 +466,18 @@ public struct Notice: Equatable {
   /// app's own command by its path, never text from an answer.
   func startInTerminal() async {
     guard let n = notice, n.isForTerminal else { return }
+    // Ended first, so that the one that is waited for below is the new one.
+    if n.fix?.contains("stop") == true {
+      guard await stopped() else { return }
+      await refresh()
+    }
     do {
       let tool = "'\(try await tool.path().replacingOccurrences(of: "'", with: #"'\''"#))'"
-      let first = n.fix?.contains("stop") == true ? "\(tool) stop\n" : ""
       let file = FileManager.default.temporaryDirectory.appendingPathComponent("aquaman.command")
       try? FileManager.default.removeItem(at: file)
       guard
         FileManager.default.createFile(
-          atPath: file.path, contents: Data("#!/bin/sh\n\(first)exec \(tool) daemon\n".utf8),
+          atPath: file.path, contents: Data("#!/bin/sh\nexec \(tool) daemon\n".utf8),
           attributes: [.posixPermissions: 0o700])
       else { throw CocoaError(.fileWriteUnknown) }
       Outside.open(file)
@@ -471,7 +495,14 @@ public struct Notice: Equatable {
         if Task.isCancelled { return }
         if busy == nil { await refresh() }
       }
-      guard running else { return }
+      guard running else {
+        if notice == wait {
+          notice = Notice(
+            .problem, "The aquaman proxy did not start. The Terminal window says why.",
+            fix: "Press Start to try again.")
+        }
+        return
+      }
       memory.set(true, forKey: "used")
       memory.set(false, forKey: "stopped")
       if notice == wait { notice = nil }
@@ -481,14 +512,17 @@ public struct Notice: Equatable {
 
   /// Until the person starts it, or does something that needs it.
   func stop() async {
+    waiting?.cancel()
+    if await stopped() { memory.set(true, forKey: "stopped") }
+  }
+  private func stopped() async -> Bool {
+    var ok = false
     await working("Stopping the aquaman proxy…") {
       let r = try await tool.ask(Outcome.self, ["stop", "--json"])
-      if r.ok == true {
-        memory.set(true, forKey: "stopped")
-      } else {
-        notice = Notice(.problem, r.error ?? Self.notUnderstood, fix: r.fix)
-      }
+      ok = r.ok == true
+      if !ok { notice = Notice(.problem, r.error ?? Self.notUnderstood, fix: r.fix) }
     }
+    return ok
   }
 
   public func move(_ keys: [FoundKey]) async {
@@ -605,6 +639,7 @@ public struct Notice: Equatable {
   }
   func revoke(_ key: VaultKey) async {
     await working("Ending access…") {
+      if !running { guard try await started() else { return } }
       let (_, not) = try await act(["keys", "revoke", key.id], done: "revoked", "removed")
       notice =
         not
@@ -620,6 +655,7 @@ public struct Notice: Equatable {
   private func question(_ args: [String], word: String, done: String, rescan: Bool = false) async {
     var ok = false
     await working("Answer the question that just appeared…") {
+      if !running { guard try await started() else { return } }
       let (_, not) = try await act(args + ["--timeout", Self.waits], done: word)
       notice = not ?? Notice(.done, done)
       ok = notice?.kind == .done
@@ -678,6 +714,8 @@ public struct Notice: Equatable {
   private func show(_ error: Error) {
     // A page of its own says that, from the reading of the keys.
     if case ToolError.missing = error { return }
+    // The first thing in the list of what needs the person says that one already.
+    if case ToolError.old = error, update != nil { return }
     notice = Self.notice(for: error)
   }
   private static func notice(for error: Error) -> Notice {
@@ -687,10 +725,13 @@ public struct Notice: Equatable {
 
 /// Only what starts one of the programs aquaman works with is offered for copying.
 func isCommandLine(_ text: String) -> Bool {
-  ["aquaman ", "brew ", "openclaw ", "hermes ", "claude ", "codex ", "grok ", "agy ", "copilot "]
-    .contains {
-      text.hasPrefix($0)
-    }
+  [
+    "aquaman ", "brew ", "npm install ", "openclaw ", "hermes ", "claude ", "codex ", "grok ",
+    "agy ", "copilot ",
+  ]
+  .contains {
+    text.hasPrefix($0)
+  }
     && text.unicodeScalars.allSatisfy(plain.contains)
 }
 private let plain = Set(

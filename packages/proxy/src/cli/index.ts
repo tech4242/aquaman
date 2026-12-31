@@ -1211,7 +1211,7 @@ program
     const say = (line: string): void => { if (!json) console.log(line); };
     /** What was done, for a program: `stopped` is false when nothing was running. */
     const answer = (result: { ok: boolean; stopped: boolean; error?: string; fix?: string }): void => {
-      if (json) console.log(JSON.stringify(result));
+      if (json) printJson(result);
       if (!result.ok) process.exitCode = 1;
     };
     const pid = readPidFile();
