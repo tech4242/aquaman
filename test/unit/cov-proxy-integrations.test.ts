@@ -158,19 +158,19 @@ describe('host integrations', () => {
         const integration = withHermes();
         const env = integration.configureHermes();
         const result = await integration.applyConfiguration(env);
-        expect(result).toEqual({ status: 'applied', envPath: path.join(hermesHome(), '.env'), set: Object.keys(env) });
+        expect(result).toEqual({ status: 'applied', envPath: path.join(hermesHome(), '.env'), set: Object.keys(env), own: [] });
         expect(setCalls()).toEqual(Object.entries(env).map(([k, v]) => ['config', 'set', k, v]));
         expect(fs.readFileSync(path.join(hermesHome(), '.env'), 'utf-8')).toBe(Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(''));
         const gets = fakeHermesCalls(dir).filter((c) => c[1] === 'get');
         // The key names before anything is stored, every setting after.
-        expect(gets.map((c) => c[2]).sort()).toEqual([...Object.keys(env), 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'].sort());
+        expect(gets.map((c) => c[2]).sort()).toEqual([...Object.keys(env), 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'].sort());
         expect(gets.every((c) => c.length === 4 && c[3] === '--raw')).toBe(true);
         expect(fs.statSync(path.join(hermesHome(), '.env')).mode & 0o777).toBe(0o600);
       });
 
       it('leaves the rest of the file to Hermes and is the same on a second run', async () => {
         fs.mkdirSync(hermesHome(), { recursive: true });
-        fs.writeFileSync(path.join(hermesHome(), '.env'), '# mine\nMY_OWN_VAR=keep-me\nANTHROPIC_BASE_URL=https://old.example\n');
+        fs.writeFileSync(path.join(hermesHome(), '.env'), '# mine\nMY_OWN_VAR=keep-me\nANTHROPIC_BASE_URL=https://api.anthropic.com\n');
         const integration = withHermes();
         const env = integration.configureHermes();
         expect((await integration.applyConfiguration(env)).status).toBe('applied');
@@ -178,6 +178,21 @@ describe('host integrations', () => {
         expect(once.startsWith('# mine\nMY_OWN_VAR=keep-me\nANTHROPIC_BASE_URL=http://127.0.0.1:8585/anthropic\n')).toBe(true);
         expect((await integration.applyConfiguration(env)).status).toBe('applied');
         expect(fs.readFileSync(path.join(hermesHome(), '.env'), 'utf-8')).toBe(once);
+      });
+
+      it('leaves a provider alone whose requests go to an address of the person\'s own, unless told to replace it', async () => {
+        fs.mkdirSync(hermesHome(), { recursive: true });
+        const file = path.join(hermesHome(), '.env');
+        fs.writeFileSync(file, 'OPENAI_BASE_URL=http://localhost:11434/v1\n');
+        const integration = withHermes();
+        const env = integration.configureHermes();
+        expect(await integration.applyConfiguration(env)).toMatchObject({ status: 'applied', own: ['openai'] });
+        const text = fs.readFileSync(file, 'utf-8');
+        expect(text).toContain('OPENAI_BASE_URL=http://localhost:11434/v1\n');
+        expect(text).not.toContain('OPENAI_API_KEY');
+        expect(text).toContain(`ANTHROPIC_BASE_URL=${env['ANTHROPIC_BASE_URL']}\n`);
+        expect(await integration.applyConfiguration(env, { replaceKeys: true })).toMatchObject({ status: 'applied', own: [] });
+        expect(fs.readFileSync(file, 'utf-8')).toContain(`OPENAI_BASE_URL=${env['OPENAI_BASE_URL']}\n`);
       });
 
       it('stores into the named profile and nowhere else', async () => {

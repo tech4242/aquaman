@@ -15,7 +15,7 @@ import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS,
 import { shownVaults } from '../core/credentials/vaults.js';
 import { stablePath } from '../stable-path.js';
 import { SERVICE_CONSENT_PATH } from '../service-consent.js';
-import {
+import { NO_LOGIN_ITEM,
   askAtTerminal, installService, uninstallService, serviceStatus, runTool, unitFilePath, loginItemStep,
   type Consent, type ServiceDeps, type ServiceOutcome,
 } from '../service-unit.js';
@@ -145,7 +145,7 @@ export function renderStatus(r: any): string[] {
   // A daemon the service keeps starting and that keeps stopping: the usual cause is a config file it refuses.
   if (r.config_problem) lines.push(`  The daemon does not start: ${r.config_problem}. Correct the file, or move it away to start from the defaults.`);
   for (const step of r.human_steps ?? []) lines.push(`  A person needs to: ${step}`);
-  if (!r.unit.present) lines.push(`  \u2192 ${INSTALL_IN_TERMINAL}`);
+  if (!r.unit.present && !backendsInUse().some((b) => NO_LOGIN_ITEM.has(b))) lines.push(`  \u2192 ${INSTALL_IN_TERMINAL}`);
   return lines;
 }
 

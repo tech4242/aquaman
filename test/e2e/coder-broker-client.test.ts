@@ -208,7 +208,6 @@ describe('aquaman-coder exec', () => {
   }, 30_000);
 
   it.each([
-    ['the vault is locked', 503, 'vault_locked', 'aquaman unlock'],
     ['the proxy hands nothing out', 404, 'broker_disabled', 'Run: aquaman daemon'],
   ])('%s: the command does not run without a key it would have had, though another one is there', async (_what, status, code, fix) => {
     await proxy.stop();

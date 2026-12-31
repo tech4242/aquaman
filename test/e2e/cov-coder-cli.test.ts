@@ -17,6 +17,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
+const SHELL = ['/bin/bash', '/usr/bin/bash'].some((p) => fs.existsSync(p)) ? 'bash' : 'sh';
+const VERSION: string = JSON.parse(fs.readFileSync(path.resolve('packages/coder/package.json'), 'utf-8')).version;
 const CLI_PATH = path.resolve('packages/coder/src/cli/index.ts');
 const TSX = path.resolve('node_modules/tsx/dist/cli.mjs');
 const T = 120_000;
@@ -96,7 +98,7 @@ describe('aquaman-coder CLI', () => {
           res.writeHead(status, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(payload));
         };
-        if (req.url === '/_health') return send(200, { status: 'ok', version: '9.9.9' });
+        if (req.url === '/_health') return send(200, { status: 'ok', version: VERSION });
         if (req.url === '/broker/resolve') {
           const entry = vault[`${body.service}/${body.key}`];
           if (typeof entry === 'string') return send(200, { value: entry, expires_at: new Date(Date.now() + 60_000).toISOString() });
@@ -422,7 +424,7 @@ describe('aquaman-coder CLI', () => {
       expect(out.permissionDecision).toBeUndefined();
       // tool_input is spread, only `command` is replaced.
       expect(out.updatedInput.description).toBe('d');
-      expect(out.updatedInput.command).toBe(`aquaman-coder exec -- sh -c 'git push '"'"'origin'"'"''\nexit\ngit push 'origin'`);
+      expect(out.updatedInput.command).toBe(`aquaman-coder exec -- ${SHELL} -c 'git push '"'"'origin'"'"''\nexit\ngit push 'origin'`);
       expect(out.additionalContext).toContain('GITHUB_TOKEN');
       // The hook asked whether anything would resolve, and no value travelled.
       expect(requests.map((q) => q.url)).toEqual(['/_health', '/broker/available']);
@@ -448,7 +450,7 @@ describe('aquaman-coder CLI', () => {
       writeProjects({ app: { paths: [proj], env: { GITHUB_TOKEN: 'aquaman://github/token' } } });
       await startBroker();
       const wrapped = await run(['hook', '--host', 'codex'], { stdin: pre('git push') });
-      expect(JSON.parse(wrapped.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: "aquaman-coder exec -- sh -c 'git push'\nexit\ngit push" } } });
+      expect(JSON.parse(wrapped.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: `aquaman-coder exec -- ${SHELL} -c 'git push'\nexit\ngit push` } } });
       const event = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: `token=${token}` });
       const [claude, codex] = await Promise.all([run(['hook'], { stdin: event }), run(['hook', '--host', 'codex'], { stdin: event })]);
       expect(JSON.parse(claude.stdout).hookSpecificOutput.updatedToolOutput).toBe('token=[REDACTED:github-token]');
@@ -512,7 +514,7 @@ describe('aquaman-coder CLI', () => {
       expect(r.code).toBe(0);
       expect(r.stdout).toContain('Welcome to the doctor’s office.');
       expect(r.stdout).toContain(`✓ projects  1 in ${projectsPath()}`);
-      expect(r.stdout).toContain('✓ proxy running  version 9.9.9');
+      expect(r.stdout).toContain(`✓ proxy running  version ${VERSION}`);
       expect(r.stdout).toContain('✓ project app: GITHUB_TOKEN  aquaman://github/token');
       expect(r.stdout).toContain(`✓ Claude Code hooks  ${settingsPath()} (a hook that cannot run lets the command through without credentials`);
       expect(r.stdout).toContain('✓ Claude Code sandbox  not enabled');
@@ -668,7 +670,7 @@ describe('aquaman-coder CLI', () => {
       expect(r.stdout).toMatch(/Claude Code: connected\n    \S*settings\.json/);
       expect(r.stdout).toMatch(/Codex: connected\n    Codex does not run aquaman's hook until you trust it/);
       expect(r.stdout).toContain(hooksPath());
-      expect(r.stdout).toContain('Broker: reachable (proxy v9.9.9)');
+      expect(r.stdout).toContain(`Broker: reachable (proxy v${VERSION})`);
 
       fs.writeFileSync(path.join(codexHome, 'config.toml'), `[hooks.state."${hooksPath()}:pre_tool_use:0:0"]\ntrusted_hash = "x"\n`);
       const trusted = await run(['status']);
@@ -716,7 +718,7 @@ describe('aquaman-coder CLI', () => {
       expect(report.agents.map((a: any) => [a.name, a.title, a.connected])).toEqual([
         ['claude-code', 'Claude Code', false], ['codex', 'Codex', false], ['grok-build', 'Grok Build', false], ['antigravity', 'Antigravity', false], ['copilot', 'Copilot CLI', false]]);
       expect(report.agents[0].paths).toEqual([settingsPath()]);
-      expect(report.broker).toEqual({ reachable: true, version: '9.9.9', socket: sock() });
+      expect(report.broker).toEqual({ reachable: true, version: VERSION, socket: sock() });
       expect(r.out).not.toContain('stored-value-3');
       // status asks only for health.
       expect(requests.map((q) => q.url)).toEqual(['/_health']);

@@ -22,7 +22,7 @@ import { hostFile, hostReady, pluginInstall, pluginPresent, wireHost } from './h
 import { backupsWithKeys } from '../move/hosts.js';
 import { AGENT_TITLE, isAgentHost, type AgentHost } from '../core/credentials/agent-access.js';
 import { activityIn, usage, type LogEntry } from './activity.js';
-import { KEYS_PER_DIALOG } from '../move/keys-endpoint.js';
+import { KEYS_PER_DIALOG } from '../move/kinds.js';
 import { change, codeRequest, companions, isEnvFile, scanForKeys, LOCAL_TOKEN, type FoundKey, type ScanResult } from '../move/scan.js';
 
 export interface KeyCliHelpers {
@@ -47,7 +47,8 @@ const socketPath = (): string => path.join(getConfigDir(), 'proxy.sock');
 
 /** Why a request to the daemon got no answer. Only one nobody took means that aquaman is not running. */
 export const noAnswer = (r: { error: string; code: string }): { error: string; code: string; fix?: string } =>
-  r.code === 'proxy_unreachable' ? { error: 'aquaman is not running', code: 'not_running', fix: 'aquaman start' } : { error: r.error, code: r.code };
+  r.code === 'proxy_unreachable' ? { error: 'aquaman is not running', code: 'not_running', fix: 'aquaman start' }
+  : r.code === 'bad_response' ? { error: 'An older version of aquaman is still running', code: r.code, fix: 'aquaman start' } : { error: r.error, code: r.code };
 
 /** What the vault holds, by name, as the daemon reads it; on some vaults that asks the person. */
 export interface Stored { service: string; key: string; linked: boolean; shared: boolean; vault?: string }
@@ -203,10 +204,12 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
     if (!/^\d+$/.test(raw)) fail(json, { error: `Invalid --timeout: ${raw}`, fix: `Give a whole number of seconds between ${PROMPT_TIMEOUT_MIN_SECONDS} and ${PROMPT_TIMEOUT_MAX_SECONDS}` });
     return clampPromptTimeout(Number(raw));
   };
+  /** On Linux each key is a password prompt of its own, and each waits as long. */
+  const dialogs = process.platform === 'linux' ? KEYS_PER_DIALOG : 1;
   /** Asks the daemon; ends the process when there is none or it does not take the question. */
   const post = async (body: Record<string, unknown>, json: boolean, waits = 0): Promise<any> => {
-    const r = await helpers.proxyPost(socketPath(), KEYS_PATH, waits ? { ...body, timeout_seconds: waits } : body, (waits + 60) * 1000);
-    if ('error' in r) return fail(json, { error: r.error, code: r.code, fix: 'aquaman start' }, 4);
+    const r = await helpers.proxyPost(socketPath(), KEYS_PATH, waits ? { ...body, timeout_seconds: waits } : body, (waits * dialogs + 60) * 1000);
+    if ('error' in r) return fail(json, { fix: 'aquaman start', ...noAnswer(r) }, 4);
     if (r.json?.status === undefined && r.status !== 200) return fail(json, { ...r.json }, 4);
     return r.json;
   };
@@ -264,7 +267,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
       const json = Boolean(opts.json);
       const result = await helpers.bringUp(json, true);
       if (json) printJson(result);
-      else if (!helpers.loginItemPresent()) console.log('  • It stops when you log out. To start it at every login: aquaman service install');
+      else if (!helpers.loginItemPresent() && !vaultLines().some((v) => (v.main || v.added) && NO_LOGIN_ITEM.has(v.name))) console.log('  • It stops when you log out. To start it at every login: aquaman service install');
       process.exit(0);
     });
 
@@ -322,7 +325,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
         process.exit(changes.length ? 0 : 1);
       }
       if (items.length > KEYS_PER_DIALOG) fail(json, { error: `${items.length} keys at once are more than one question can show`, fix: `Name at most ${KEYS_PER_DIALOG}: aquaman move <file>:<NAME> ...` });
-      if (!json) console.log('A window is asking you to confirm.');
+      if (!json) console.log('If a window opens, answer it there.');
       const answer = await post({ action: 'move', items }, json, waits);
       if (problems.length && answer.results) {
         answer.results.push(...problems.map((error) => ({ status: 'failed', name: 'Not moved', error })));

@@ -285,6 +285,15 @@ describe('POST /_keys: a person adds a vault', () => {
     expect(asked).toEqual([]);
   });
 
+  it('after a no, asking again does not open the vault, whose tool may ask by itself', async () => {
+    let opened = 0;
+    const check = store.vaults!.check.bind(store.vaults!);
+    store.vaults!.check = async (n) => { opened++; return check(n); };
+    answer = { outcome: 'declined' };
+    for (let n = 0; n < 5; n++) expect((await post({ action: 'vault_add', vault: 'keychain' })).json.status).toBe('declined');
+    expect([opened, asked.length]).toEqual([1, 1]);
+  });
+
   it('the token of an agent does not reach it', async () => {
     const r = await fetch(`http://${proxy.getLoopbackAddress()}${KEYS_PATH}`, { method: 'POST', headers: { Authorization: 'Bearer aqm_lb_' + 'several_vaults_0123456789abcdef' }, body: JSON.stringify({ action: 'vault_add', vault: 'keychain' }) });
     expect(r.status).toBe(404);

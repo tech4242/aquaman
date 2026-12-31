@@ -140,6 +140,11 @@ export class ProjectTokens {
     return this.known?.find((t) => t.id === id && !t.ended);
   }
 
+  /** Whether a token that was good before has been ended since. A list that is not in memory says nothing. */
+  isEnded(id: string): boolean {
+    return this.known !== null && this.byId(id) === undefined;
+  }
+
   async list(): Promise<ProjectToken[]> {
     await this.load();
     return [...this.known!];

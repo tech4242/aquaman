@@ -7,8 +7,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { clean, decide, withPermissionTail } from 'aquaman-coder';
+import { BrokerError, clean, decide, withPermissionTail } from 'aquaman-coder';
 
+const SHELL = ['/bin/bash', '/usr/bin/bash'].some((p) => fs.existsSync(p)) ? 'bash' : 'sh';
 let dir: string, proj: string, projectsPath: string;
 const write = (text: string): void => fs.writeFileSync(projectsPath, text);
 const project = (env: string): string => `version: 1\nprojects:\n  app:\n    paths: ["${proj}"]\n    env: ${env}\n`;
@@ -34,7 +35,7 @@ describe('a command in a project', () => {
   it('runs under the wrapper, quoted for the shell, with the original after an exit', async () => {
     const command = `git push origin main && echo "it's done"`;
     const v = await ask(command);
-    expect(v.run).toBe(`aquaman-coder exec -- sh -c 'git push origin main && echo "it'"'"'s done"'\nexit\n${command}`);
+    expect(v.run).toBe(`aquaman-coder exec -- ${SHELL} -c 'git push origin main && echo "it'"'"'s done"'\nexit\n${command}`);
     expect(v.tell).toMatch(/GITHUB_TOKEN, OTHER/);
   });
 
@@ -62,8 +63,27 @@ describe('a command in a project', () => {
     expect(await ask('ls', proxy({ available: [true, false], locked: true }))).toHaveProperty('run');
   });
 
-  it('aquaman\'s own commands are wrapped too, so that what they print is redacted', async () => {
-    expect(await ask('aquaman get aquaman://github/token')).toHaveProperty('run');
+  it('aquaman\'s own commands need no key and run as they are; the one that prints a value is wrapped, so that it is redacted', async () => {
+    for (const command of ['aquaman start', 'aquaman request aquaman://a/b --env A --json', 'aquaman-coder doctor', 'aquaman']) expect(await ask(command), command).toBeNull();
+    for (const command of ['aquaman get aquaman://github/token', 'aquaman start && npm test', 'aquaman keys | cat', 'aquaman keys $(npm test)', 'aquamanx start', 'aquaman start\nnpm test']) expect(await ask(command), command).toHaveProperty('run');
+  });
+
+  it('a cd by itself runs as it is, or the next command would run in the wrong folder', async () => {
+    for (const command of ['cd sub', 'cd', 'cd "a b"', ' cd .. ']) expect(await ask(command), command).toBeNull();
+    for (const command of ['cd sub && npm test', 'cd sub; ls', 'cdx']) expect(await ask(command), command).toHaveProperty('run');
+  });
+
+  it('OpenClaw\'s own proxy hands nothing out: refused with what starts the right one, which itself runs', async () => {
+    const only = proxy(new BrokerError('The credential broker is disabled on this proxy', { code: 'broker_disabled', status: 404 }));
+    expect((await ask('ls', only)).deny).toMatch(/serves OpenClaw only.*aquaman start/);
+    expect(await ask('aquaman start', only)).toBeNull();
+  });
+
+  it('the proxy is told which of the keys the project routes', async () => {
+    write(`${project('{ A: aquaman://openai/api_key, B: aquaman://github/token }')}    routes: { A: { url_env: A_URL } }\n`);
+    let asked: unknown;
+    await ask('ls', { health: async () => ({}), availability: async (refs: unknown) => { asked = refs; return { available: [true, true], locked: false }; } } as any);
+    expect(asked).toEqual([{ service: 'openai', key: 'api_key', routed: true }, { service: 'github', key: 'token', routed: false }]);
   });
 
   it('a proxy that does not say which keys it has gets the wrapper, which stops by itself', async () => {
@@ -75,8 +95,9 @@ describe('a command in a project', () => {
     ['a person has not approved', { ...NONE, unapproved: ['aquaman://github/token'] }, /not yet approved aquaman:\/\/github\/token.*aquaman request aquaman:\/\/github\/token/],
     ['the vault is locked', { ...NONE, locked: true }, /vault is locked.*aquaman unlock/],
   ])('%s: it runs as it is, and the agent is told why it has no keys', async (_n, answer, said) => {
-    // `aquaman unlock` among them: the hook must not keep a person from unlocking.
-    for (const command of ['git push', 'aquaman unlock']) expect(await ask(command, proxy(answer))).toEqual({ tell: expect.stringMatching(said) });
+    expect(await ask('git push', proxy(answer))).toEqual({ tell: expect.stringMatching(said) });
+    // The hook must not keep a person from unlocking.
+    expect(await ask('aquaman unlock', proxy(answer))).toBeNull();
   });
 
   it('with no proxy it is refused, with the command an agent can start it with', async () => {

@@ -103,6 +103,7 @@ export {
   loadConfig,
   loadStoredConfig,
   configFileProblem,
+  loadConfigToChange,
   readServingConfig,
   ensureConfigDir,
   saveConfig,

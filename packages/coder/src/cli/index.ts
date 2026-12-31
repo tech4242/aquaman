@@ -34,7 +34,7 @@ import {
 } from '../projects.js';
 import { BrokerClient, BrokerError, defaultSocketPath } from '../broker-client.js';
 import { runHook } from '../hook.js';
-import { assertPlainFileOrAbsent, writeAgentsBlock, installSkill, removeSkill, skillPath, type RunMode } from '../agent-setup.js';
+import { assertPlainFileOrAbsent, writeAgentsBlock, installSkill, removeSkill, skillPath } from '../agent-setup.js';
 import type { Check } from '../adapters/host.js';
 import { aqua, colourConsole } from './look.js';
 import { agentChecks, agentState, CODING_AGENTS, HOSTS, isCodingAgent, type CodingAgent } from '../hosts.js';
@@ -199,6 +199,7 @@ program
     const env: Record<string, string> = { ...process.env as Record<string, string> };
     const injectedValues: string[] = [];
     let boxed = false;
+    const locked: string[] = [];
     for (const [envName, ref] of Object.entries(match.config.env)) {
       // projectAt() refuses a project with a reference that does not parse.
       const parsed = parseRef(ref)!;
@@ -243,14 +244,22 @@ program
           break;
         }
         if (err instanceof BrokerError && err.code === 'vault_locked') {
-          // Not one missing credential: nothing in the vault can be read
-          // until a person unlocks it, so the command is not run half-equipped.
-          console.error('aquaman: the vault is locked, so the command was not run. A person unlocks it in a terminal of their own with: aquaman unlock');
-          process.exit(1);
+          // One of several vaults, maybe: what is in the others is set all the same.
+          locked.push(envName);
+          continue;
         }
         console.error(`aquaman: failed to resolve ${envName}: ${(err as Error).message}`);
         process.exit(1);
       }
+    }
+
+    if (locked.length > 0) {
+      const how = 'A person unlocks it in a terminal of their own with: aquaman unlock';
+      if (injectedValues.length === 0) {
+        console.error(`aquaman: the vault is locked, so the command was not run. ${how}`);
+        process.exit(1);
+      }
+      console.error(`aquaman: ${locked.join(', ')} ${locked.length > 1 ? 'are' : 'is'} not set for this command, because the vault that holds ${locked.length > 1 ? 'them' : 'it'} is locked. ${how}`);
     }
 
     // Reached with nothing to inject only when the hook could not ask the
@@ -410,7 +419,7 @@ program
         console.log(`Project "${result.project.name}" covers ${result.project.path}`);
         console.log(result.mode === 'hook' ? `Hooks: ${result.hooks.path}` : 'Hooks: none. Run commands that need credentials as: aquaman-coder exec -- <command>');
         if (result.skill) console.log(`Skill: ${result.skill.path}`);
-        if (result.agents_file) console.log(`Instructions: ${result.agents_file.path}`);
+        if (result.agents_file) console.log(result.agents_file.reason ? `Instructions: not written. ${result.agents_file.reason}` : `Instructions: ${result.agents_file.path}`);
         for (const step of result.human_steps) console.log(`A person needs to: ${step}`);
       }
       process.exit(code);
@@ -434,12 +443,12 @@ program
         const changed = HOSTS[agent].install().some((r) => r.changed);
         result.hooks = { path: HOSTS[agent].paths()[0], installed: true, changed };
       }
-      const mode: RunMode = result.hooks.installed ? 'hook' : 'exec';
+      const mode = result.hooks.installed ? 'hook' : 'exec';
       result.mode = mode;
       if (mode === 'exec') result.run = 'aquaman-coder exec -- <command>';
       result.human_steps.push(...HOSTS[agent].steps({ hook: opts.hooks, fresh: result.hooks.changed }));
       if (opts.skill) result.skill = installSkill(agent);
-      if (opts.instructions) result.agents_file = writeAgentsBlock(agent, project.root, mode);
+      if (opts.instructions) result.agents_file = writeAgentsBlock(agent, project.root);
       result.ok = true;
     } catch (err) {
       result.error = (err as Error).message;
@@ -569,7 +578,8 @@ program
     let brokerOk = false;
     try {
       const health = await broker.health();
-      checks.push({ name: 'proxy running', ok: true, detail: `version ${health.version ?? '?'}` });
+      const same = !health.version || health.version === VERSION;
+      checks.push({ name: 'proxy running', ok: same, detail: `version ${health.version ?? '?'}${same ? '' : `, and this is ${VERSION}`}`, ...(same ? {} : { fix: 'aquaman start' }) });
       brokerOk = true;
     } catch (err) {
       checks.push({
@@ -581,12 +591,12 @@ program
     }
 
     // Per project: whether each reference would be handed out. No value is asked for.
-    const bound = Object.entries(projects?.projects ?? {}).flatMap(([name, cfg]) => Object.entries(cfg.env).map(([env, ref]) => ({ name: `project ${name}: ${env}`, ref, ...parseRef(ref)! })));
+    const bound = Object.entries(projects?.projects ?? {}).flatMap(([name, cfg]) => Object.entries(cfg.env).map(([env, ref]) => ({ name: `project ${name}: ${env}`, ref, routed: cfg.routes?.[env] !== undefined, ...parseRef(ref)! })));
     const vault = new BrokerClient({ socketPath, timeoutMs: 120_000 });
     for (let i = 0; brokerOk && i < bound.length; i += 64) {
       const some = bound.slice(i, i + 64);
       try {
-        const answer = await vault.availability(some.map(({ service, key }) => ({ service, key })));
+        const answer = await vault.availability(some.map(({ service, key, routed }) => ({ service, key, routed })));
         some.forEach(({ name, ref }, n) => {
           if (answer.available[n]) checks.push({ name, ok: true, detail: ref });
           else if (answer.unapproved?.includes(ref)) checks.push({ name, ok: false, detail: `${ref} is not approved yet`, fix: `aquaman request ${ref}` });

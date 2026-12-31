@@ -215,6 +215,30 @@ describe('through the daemon', () => {
   });
 });
 
+describe('the settings name another server than the one a person agreed to', () => {
+  let where: string;
+  const at = (): VaultsStore => new VaultsStore(main, { main: 'encrypted-file', configDir: dir, services: [], where: () => where, open: async () => added });
+
+  it('nothing is read from it or stored in it, until a person agrees to the new one', async () => {
+    where = 'https://a.example';
+    const store = at();
+    await store.add('vault'); await store.use('vault');
+    await store.set('stripe', 'k', '1');
+    expect([await store.moved('vault'), store.called('vault')]).toEqual([false, 'HashiCorp Vault (https://a.example)']);
+    where = 'https://b.example';
+    for (const again of [store, at()]) {
+      expect(await again.moved('vault')).toBe(true);
+      for (const attempt of [() => again.get('stripe', 'k'), () => again.set('stripe', 'k', '2'), () => again.set('stripe', 'new', '3'), () => again.delete('stripe', 'k')]) await expect(attempt()).rejects.toMatchObject({ code: 'vault_changed', fix: expect.stringContaining('aquaman vault add vault') });
+    }
+    expect(await added.list()).toEqual([{ service: 'stripe', key: 'k' }]);
+    // A session that opens does not agree in the person's place.
+    await store.lookAgain('vault');
+    expect(await store.moved('vault')).toBe(true);
+    await store.add('vault');
+    expect([await store.moved('vault'), await store.get('stripe', 'k')]).toEqual([false, '1']);
+  });
+});
+
 describe('opening an added vault', () => {
   const saved = { ...process.env };
   afterEach(() => { process.env['PATH'] = saved['PATH']; if (saved['AQUAMAN_CONFIG_DIR'] === undefined) delete process.env['AQUAMAN_CONFIG_DIR']; else process.env['AQUAMAN_CONFIG_DIR'] = saved['AQUAMAN_CONFIG_DIR']; });

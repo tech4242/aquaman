@@ -39,6 +39,8 @@ interface VaultsRecord {
   keys: Map<string, CredentialBackend>;
   /** The names of keys in a vault that was taken off: a vault's own list does not always say where the service ends. */
   before: Map<string, CredentialBackend>;
+  /** Where each added vault was when a person agreed to it: its address, file or folder. */
+  at: Map<CredentialBackend, string>;
 }
 
 const placesOf = (keys: object): Map<string, CredentialBackend> => new Map(Object.entries(keys).filter((e): e is [string, CredentialBackend] => isVaultName(e[1])));
@@ -67,6 +69,8 @@ export interface VaultsOptions {
   configDir: string;
   /** The services aquaman knows by name. */
   services: readonly string[];
+  /** Which server, file or account the settings name for a vault; '' for one that has only one place. */
+  where?(name: CredentialBackend): string;
   /** Makes the store of an added vault. */
   open(name: CredentialBackend): Promise<CredentialStore>;
 }
@@ -87,7 +91,7 @@ export class VaultsStore implements CredentialStore {
   // MARK: the record
 
   private get file(): string { return path.join(this.options.configDir, 'vaults.json'); }
-  private none(): VaultsRecord { return { added: [], newKeys: this.options.main, keys: new Map(), before: new Map() }; }
+  private none(): VaultsRecord { return { added: [], newKeys: this.options.main, keys: new Map(), before: new Map(), at: new Map() }; }
 
   /** Changes whenever a process that changed the record wrote the file beside it; '' while no vault was ever added. */
   private stamp(): string {
@@ -102,12 +106,13 @@ export class VaultsStore implements CredentialStore {
     if (raw === null) return this.none();
     let parsed: Record<string, unknown> | null;
     try { parsed = JSON.parse(raw); } catch { parsed = null; }
-    const { added, new_keys: newKeys, keys, before } = parsed ?? {};
+    const { added, new_keys: newKeys, keys, before, at } = parsed ?? {};
     // One that cannot be read says nothing about where a key is, and guessing could read another one.
     if (parsed?.['v'] !== 1 || !Array.isArray(added) || !added.every(isVaultName) || !isVaultName(newKeys) || keys === null || typeof keys !== 'object') {
       throw new VaultsError('vaults_unreadable', 'The record of which vault holds which key cannot be read', 'Run: aquaman doctor');
     }
-    return { added, newKeys, keys: placesOf(keys as object), before: placesOf(before && typeof before === 'object' ? before : {}) };
+    return { added, newKeys, keys: placesOf(keys as object), before: placesOf(before && typeof before === 'object' ? before : {}),
+      at: new Map(Object.entries(at && typeof at === 'object' ? at : {}).filter((e): e is [CredentialBackend, string] => isVaultName(e[0]) && typeof e[1] === 'string')) };
   }
 
   private async record(): Promise<VaultsRecord> {
@@ -136,7 +141,7 @@ export class VaultsStore implements CredentialStore {
       const undo = await alter(next);
       try {
         await this.inner.set(RESERVED_SERVICE, VAULTS_KEY, JSON.stringify({
-          v: 1, added: next.added, new_keys: next.newKeys, keys: Object.fromEntries(next.keys), before: Object.fromEntries(next.before),
+          v: 1, added: next.added, new_keys: next.newKeys, keys: Object.fromEntries(next.keys), before: Object.fromEntries(next.before), at: Object.fromEntries(next.at),
         }));
       } catch (err) {
         await undo?.().catch(() => { /* an item nothing reads */ });
@@ -169,6 +174,28 @@ export class VaultsStore implements CredentialStore {
     return store;
   }
 
+  private where(name: CredentialBackend): string { return this.options.where?.(name) ?? ''; }
+
+  /** A vault as a question names it, with the place the settings give it. */
+  called(name: CredentialBackend): string {
+    const where = this.where(name);
+    return where ? `${VAULT_TITLE[name]} (${where})` : VAULT_TITLE[name];
+  }
+
+  /** Whether an added vault is somewhere else now than where a person agreed to it. The settings are a file any program can edit. */
+  async moved(name: CredentialBackend): Promise<boolean> {
+    const { added, at } = await this.record();
+    return added.includes(name) && (at.get(name) ?? '') !== this.where(name);
+  }
+
+  /** The store of an added vault, where the person agreed to it and nowhere else. */
+  private async openAdded(name: CredentialBackend, record: VaultsRecord): Promise<CredentialStore> {
+    if ((record.at.get(name) ?? '') !== this.where(name)) {
+      throw new VaultsError('vault_changed', `The settings name another place for ${VAULT_TITLE[name]} than the one you agreed to`, `If you changed it: aquaman vault add ${name}`);
+    }
+    return this.open(name);
+  }
+
   /** The added vault a key is in; null for the main one. */
   private async placeOf(service: string, key: string): Promise<CredentialBackend | null> {
     if (isReservedService(service)) return null;
@@ -177,7 +204,7 @@ export class VaultsStore implements CredentialStore {
 
   private async storeOf(service: string, key: string): Promise<CredentialStore> {
     const place = await this.placeOf(service, key);
-    return place === null ? this.inner : this.open(place);
+    return place === null ? this.inner : this.openAdded(place, await this.record());
   }
 
   /** Whether a value is kept in memory by the added vault's own store, under that vault's rules, and not by a cache in front of this one. */
@@ -201,7 +228,7 @@ export class VaultsStore implements CredentialStore {
     const name = `${service}/${key}`;
     const { newKeys, keys } = isReservedService(service) ? this.none() : await this.record();
     const place = keys.get(name);
-    if (place !== undefined) return (await this.open(place)).set(service, key, value, metadata);
+    if (place !== undefined) return (await this.openAdded(place, await this.record())).set(service, key, value, metadata);
     if (newKeys === this.options.main || await this.inner.exists(service, key)) return this.inner.set(service, key, value, metadata);
     await this.change(async (r) => {
       if (r.keys.has(name) || r.newKeys !== newKeys) throw new VaultsError('vaults_changed', 'The vaults were changed meanwhile', 'Try again');
@@ -218,8 +245,9 @@ export class VaultsStore implements CredentialStore {
   }
 
   /** The vault new keys go to, once it is sure that it has no item under the name this one would get. */
-  private async free({ newKeys, keys }: VaultsRecord, name: string): Promise<CredentialStore> {
-    const target = await this.open(newKeys);
+  private async free(record: VaultsRecord, name: string): Promise<CredentialStore> {
+    const { newKeys, keys } = record;
+    const target = await this.openAdded(newKeys, record);
     const twin = [...keys].find(([other, at]) => at === newKeys && item(target, other) === item(target, name));
     if (twin || await target.exists(...split(name))) {
       throw new VaultsError('vault_item_taken', `${VAULT_TITLE[newKeys]} already has an item under the name ${name} would get${twin ? `: ${twin[0]}` : ''}`, `Rename or delete that item in ${VAULT_TITLE[newKeys]}, or store the key under another name`);
@@ -236,7 +264,7 @@ export class VaultsStore implements CredentialStore {
   async delete(service: string, key: string): Promise<boolean> {
     const place = await this.placeOf(service, key);
     if (place === null) return this.inner.delete(service, key);
-    const store = await this.open(place);
+    const store = await this.openAdded(place, await this.record());
     let had = false;
     await this.change(async (r) => {
       had = await store.delete(service, key);
@@ -287,6 +315,7 @@ export class VaultsStore implements CredentialStore {
       // A key that is in the main vault as well was stored there last, while `vaults.json` was gone or another vault was the main one.
       for (const known of r.keys.keys()) if (inMain.has(known)) r.keys.delete(known);
       if (!r.added.includes(name)) r.added.push(name);
+      r.at.set(name, this.where(name));
       const named = new Map([...r.before].filter(([, at]) => at === name).map(([known]) => [item(store, known), known]));
       const items = new Set([...r.keys].filter(([, at]) => at === name).map(([known]) => item(store, known)));
       for (const c of there) {
@@ -304,7 +333,7 @@ export class VaultsStore implements CredentialStore {
 
   /** A vault that was locked when a person added it is looked through once it opens. The file is not asked whether they did. */
   async lookAgain(name: CredentialBackend): Promise<void> {
-    if ((await this.record()).added.includes(name)) await this.add(name);
+    if ((await this.record()).added.includes(name) && !(await this.moved(name))) await this.add(name);
   }
 
   /** After a person agreed: where keys that are not stored yet go from now on. */
@@ -322,6 +351,7 @@ export class VaultsStore implements CredentialStore {
     await this.change((r) => {
       if (!r.added.includes(name)) throw new VaultsError('vault_not_added', `${VAULT_TITLE[name]} was not added`);
       r.added = r.added.filter((n) => n !== name);
+      r.at.delete(name);
       if (r.newKeys === name) r.newKeys = this.options.main;
       for (const [key, at] of r.keys) if (at === name) { r.keys.delete(key); r.before.set(key, name); keys++; }
     });
@@ -334,7 +364,7 @@ export class VaultsStore implements CredentialStore {
   /** The added vault that a person's session opens, when there is one (`aquaman unlock`). */
   async sessionVault(): Promise<CredentialStore | null> {
     if (!shownVaults(this.options.configDir, this.options.main)?.added.includes('bitwarden')) return null;
-    return this.open('bitwarden').catch(() => null);
+    return this.record().then((r) => this.openAdded('bitwarden', r)).catch(() => null);
   }
 
   /** The same from memory, for a health check that must not wait: opening it is begun, and the next check knows. */

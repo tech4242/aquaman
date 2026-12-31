@@ -145,7 +145,7 @@ async function withStates(list: Binding[], helpers: KeyCliHelpers): Promise<Bind
   const out: Binding[] = [];
   for (let i = 0; i < list.length; i += 64) {
     const some = list.slice(i, i + 64);
-    const r = await helpers.proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/broker/available', { refs: some.map(({ service, key }) => ({ service, key })) }, 10_000);
+    const r = await helpers.proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/broker/available', { refs: some.map(({ service, key, routed }) => ({ service, key, routed })) }, 10_000);
     if ('error' in r || r.status !== 200 || r.json?.locked || !Array.isArray(r.json?.available)) return list;
     some.forEach((b, n) => out.push({ ...b, state: r.json.available[n] === true ? 'ready' : r.json.unapproved?.includes(`aquaman://${b.service}/${b.key}`) ? 'needs_approval' : 'missing' }));
   }
@@ -241,7 +241,7 @@ export function registerAgentCommands(program: Command, helpers: KeyCliHelpers):
       process.exit(1);
     }
     const waits = Math.min(600, Math.max(10, Number(opts.timeout) || 90));
-    if (on && !json) console.log('A window is asking you to confirm.');
+    if (on && !json) console.log('If a window opens, answer it there.');
     const r = await ask({ action: on ? 'agent_on' : 'agent_off', agent: name, ...(on ? { timeout_seconds: waits } : {}) }, waits);
     // The cut comes first; what the other agent needs so that it goes on follows.
     const other = !on && r['status'] === 'off' ? await separate(name === 'hermes' ? 'openclaw' : 'hermes') : null;

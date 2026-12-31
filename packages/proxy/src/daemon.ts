@@ -283,6 +283,8 @@ export interface CredentialProxyOptions {
 const OWN_CONNECTION = ['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'trailer'];
 
 const ACCESS_ENDED = { error: 'The person using this machine ended this agent\'s access to their keys. Only they can turn it on again', code: 'agent_access_ended' };
+/** What an app is told whose token was taken back while its request was under way. */
+const TOKEN_ENDED = { error: 'The person using this machine ended this project\'s access to the key', fix: 'Run: aquaman keys', code: 'project_access_ended' };
 
 const AUDIT_UNAVAILABLE_FIX = 'Check that the audit directory (~/.aquaman/audit by default) is writable and the disk is not full. Run: aquaman doctor';
 const AUDIT_UNAVAILABLE_NOT_SENT = {
@@ -829,6 +831,7 @@ export class CredentialProxy {
         return;
       }
       this.inFlight.set(name, under.add(res));
+      if (caller.kind === 'project') this.tokenOf.set(res, caller.id);
       // Under way until the answer is finished or the connection is gone, not until the handler returns: a response may still be streaming.
       const done = (): void => {
         under.delete(res);
@@ -858,6 +861,8 @@ export class CredentialProxy {
 
   /** Requests under way, by caller. */
   private readonly inFlight = new Map<string, Set<ServerResponse>>();
+  /** The project token each of them came with. */
+  private readonly tokenOf = new WeakMap<ServerResponse, string>();
 
   private async handleFor(req: IncomingMessage, res: ServerResponse, caller: Caller, endpoint: Endpoint, requestId: string, url: string): Promise<void> {
     const operator = isOperator(caller);
@@ -984,6 +989,7 @@ export class CredentialProxy {
         access: this.options.agentAccess,
         // What it asked for before is not delivered either.
         hangUp: (host) => { for (const name of [`agent:${host}`, 'loopback']) for (const open of [...(this.inFlight.get(name) ?? [])]) open.destroy(); },
+        hangUpToken: (id) => { for (const under of [...this.inFlight.values()]) for (const open of [...under]) if (this.tokenOf.get(open) === id) open.destroy(); },
         origin: () => { const at = this.getLoopbackAddress(); return at === null ? null : `http://${at}`; },
         credentialKey: (service) => this.serviceRegistry.get(service)!.credentialKey,
         isShared: (service, key) => this.serviceRegistry.get(service)?.credentialKey === key,
@@ -1565,15 +1571,18 @@ export class CredentialProxy {
     return false;
   }
 
-  /** A person may have ended this agent's access while the vault was read. Asked right before anything secret leaves; true when the request was refused. */
+  /** A person may have ended this agent's or project's access while the vault was read. Asked right before anything secret leaves; true when the request was refused. */
   private endedMeanwhile(requestInfo: RequestInfo, clientReq: IncomingMessage, clientRes: ServerResponse): boolean {
-    if (!this.isCutOff(this.callers.getStore())) return false;
+    const caller = this.callers.getStore();
+    const project = caller?.kind === 'project' && this.options.projectTokens?.isEnded(caller.id) === true;
+    if (!project && !this.isCutOff(caller)) return false;
+    const said = project ? TOKEN_ENDED : ACCESS_ENDED;
     clientReq.resume();
-    this.emitRequest({ ...requestInfo, statusCode: 403, error: 'not_sent: agent_access_ended' });
+    this.emitRequest({ ...requestInfo, statusCode: 403, error: `not_sent: ${said.code}` });
     if (!clientRes.headersSent) {
       clientRes.setHeader('Content-Type', 'application/json');
       clientRes.statusCode = 403;
-      clientRes.end(JSON.stringify(ACCESS_ENDED));
+      clientRes.end(JSON.stringify(said));
     }
     return true;
   }
@@ -2672,7 +2681,7 @@ export class CredentialProxy {
     // Set only by a reference that passed the scope and then met a locked
     // vault, so the answer still says nothing about references out of scope.
     let locked: unknown;
-    for (const ref of refs as Array<{ service?: unknown; key?: unknown } | null>) {
+    for (const ref of refs as Array<{ service?: unknown; key?: unknown; routed?: unknown } | null>) {
       const service = ref?.service;
       const key = ref?.key;
       let ok = false;
@@ -2687,8 +2696,11 @@ export class CredentialProxy {
         try {
           const handedOut = scope.check(service, key, isOperator(caller) ? 'uds' : 'loopback').allowed;
           const routedHere = isOperator(caller) && scope.routedRefs?.().has(`aquaman://${service}/${key}`) === true;
+          // One project can route a reference that another gets the value of, and each needs its own approval. The caller says which it means.
+          const asRoute = typeof ref?.routed === 'boolean' ? ref.routed : routedHere;
+          if (asRoute ? !routedHere : ref?.routed === false && !handedOut) { available.push(false); continue; }
           const approvals = this.options.refApprovals;
-          if (approvals && !(routedHere ? await approvals.hasRoute(service, key) : !handedOut || await approvals.has(service, key))) {
+          if (approvals && !(asRoute ? await approvals.hasRoute(service, key) : !handedOut || await approvals.has(service, key))) {
             unapproved.push(`aquaman://${service}/${key}`);
             available.push(false);
             continue;

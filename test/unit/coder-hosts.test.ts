@@ -9,11 +9,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { BrokerError, HOSTS as ALL, type HookContext } from 'aquaman-coder';
 
+const SHELL = ['/bin/bash', '/usr/bin/bash'].some((p) => fs.existsSync(p)) ? 'bash' : 'sh';
 const claudeCode = ALL['claude-code'].answer, codex = ALL.codex.answer, grokBuild = ALL['grok-build'].answer, antigravity = ALL.antigravity.answer;
 
 const TOKEN = 'ghp_' + 'c4'.repeat(18);
 const CMD = 'npm publish';
-const RUN = `aquaman-coder exec -- sh -c 'npm publish'\nexit\nnpm publish`;
+const RUN = `aquaman-coder exec -- ${SHELL} -c 'npm publish'\nexit\nnpm publish`;
 const said = expect.stringMatching(/^aquaman: /);
 let dir: string, proj: string, ctx: (broker: unknown) => HookContext;
 beforeEach(() => {

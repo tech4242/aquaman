@@ -16,7 +16,7 @@ import { randomBytes, createHmac } from 'node:crypto';
 import { assignment, envLines, readPlain } from './env-file.js';
 import { projectLabel, PROJECT_TOKEN_PREFIX } from '../core/credentials/project-tokens.js';
 import { localPort, openclawRoutable } from './openclaw-routes.js';
-import { KEY_KINDS, SWAP_TARGETS, looksMadeUp, recognise, entropy, type KeyKind, type SwapTarget } from './kinds.js';
+import { KEYS_PER_DIALOG, KEY_KINDS, SWAP_TARGETS, looksMadeUp, recognise, entropy, type KeyKind, type SwapTarget } from './kinds.js';
 
 export type PlaceKind = 'env' | 'shell' | 'agent' | 'chat';
 
@@ -308,21 +308,36 @@ function envFilesOf(dir: string): string[] {
   try { return fs.readdirSync(dir).filter(isEnvFile).sort(); } catch { return []; }
 }
 
+/** The keys of a folder's `.env` files with the service each is for, by folder: a scan reads them once. */
+type FolderKeys = Map<string, Array<{ file: string; name: string; service: string }>>;
+
+function keysOf(dir: string, known: FolderKeys): Array<{ file: string; name: string; service: string }> {
+  const have = known.get(dir);
+  if (have) return have;
+  const out: Array<{ file: string; name: string; service: string }> = [];
+  const seen = new Set<string>();
+  for (const other of envFilesOf(dir)) {
+    const file = path.join(dir, other);
+    for (const { name, value } of envLines(readOr(file))) {
+      if (PUBLIC_NAME.test(name) || looksMadeUp(value) || seen.has(`${file}\n${name}`)) continue;
+      const service = recognise(name, value)?.kind?.swap?.service;
+      if (service) { seen.add(`${file}\n${name}`); out.push({ file, name, service }); }
+    }
+  }
+  known.set(dir, out);
+  return out;
+}
+
 /**
  * The other keys in this folder's `.env` files whose requests go wherever the
  * same address variable points. The variable is one for all of them, so they
  * are moved, and put back, together: a key left behind would be sent to
- * aquaman, which refuses it.
+ * aquaman, which refuses it. No more are listed than are too many for one question.
  */
-export function companions(file: string, name: string, service: string): Array<{ file: string; name: string }> {
-  const dir = path.dirname(file);
+export function companions(file: string, name: string, service: string, known: FolderKeys = new Map()): Array<{ file: string; name: string }> {
   const out: Array<{ file: string; name: string }> = [];
-  for (const other of envFilesOf(dir)) {
-    const at = path.join(dir, other);
-    for (const line of envLines(readOr(at))) {
-      if ((at === file && line.name === name) || PUBLIC_NAME.test(line.name) || looksMadeUp(line.value)) continue;
-      if (recognise(line.name, line.value)?.kind?.swap?.service === service && !out.some((o) => o.file === at && o.name === line.name)) out.push({ file: at, name: line.name });
-    }
+  for (const k of keysOf(path.dirname(file), known)) {
+    if (k.service === service && !(k.file === file && k.name === name) && out.push({ file: k.file, name: k.name }) >= KEYS_PER_DIALOG) break;
   }
   return out;
 }
@@ -348,10 +363,12 @@ function containerReads(file: string, name: string, home: string): string | null
  * not more. `aquaman move` asks the same question again before it changes
  * anything, so a scan's answer is never relied on.
  */
-export function judge(file: string, name: string, kind: KeyKind | null, home: string = os.homedir()): Judgement {
+export function judge(file: string, name: string, kind: KeyKind | null, home: string = os.homedir(), known?: FolderKeys): Judgement {
   const alone = judgeAlone(file, name, kind, home);
   if (alone.action !== 'move') return alone;
-  for (const other of companions(file, name, alone.service!)) {
+  const beside = companions(file, name, alone.service!, known);
+  if (beside.length >= KEYS_PER_DIALOG) return { action: 'stays', why: `Its folder holds more than ${KEYS_PER_DIALOG} keys for the same service. They share one address, so they can only be moved together, and that is more than one question can show.` };
+  for (const other of beside) {
     const base = path.basename(other.file);
     if (DEPLOYMENT.test(base)) {
       // A `.local` file is read before it, so its token and address stay together.
@@ -696,6 +713,7 @@ function result(scan: Scan): ScanResult {
   const byValue = new Map<string, Sighting[]>();
   for (const s of scan.seen) byValue.set(s.value, [...(byValue.get(s.value) ?? []), s]);
   const keys: FoundKey[] = [];
+  const known: FolderKeys = new Map();
   for (const [value, sightings] of byValue) {
     const first = sightings[0]!;
     const places: KeyPlace[] = [];
@@ -713,7 +731,8 @@ function result(scan: Scan): ScanResult {
     inFiles.forEach((place, at) => {
       const entry: FoundKey = { id: id(at), ...base, places: [place, ...inFiles.filter((p) => p !== place), ...chats] };
       if (place.where === 'env') {
-        const judged = judge(place.file, place.name!, sightings.find((s) => s.place === place)!.kind, scan.home);
+        const judged: Judgement = scan.over() ? { action: 'stays', why: 'The scan ran out of time before it looked at this one. Scan its folder alone.' }
+          : judge(place.file, place.name!, sightings.find((s) => s.place === place)!.kind, scan.home, known);
         entry.action = judged.action;
         if (judged.why) entry.why = judged.why;
         if (judged.service && (judged.action === 'move' || judged.action === 'code')) entry.target = { file: place.file, name: place.name!, service: judged.service, address: judged.address! };

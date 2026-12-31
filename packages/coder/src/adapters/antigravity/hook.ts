@@ -27,7 +27,8 @@ export async function antigravity(event: AntigravityEvent, ctx: HookContext = {}
     const found = typeof event.result === 'string' ? clean(event.result) : null;
     return found && { overwriteResult: found.output };
   }
-  const cwd = firstDir(event.cwd, event.workspacePaths);
+  // The tool names the folder it runs the command in, which need not be the session's.
+  const cwd = firstDir(event.toolCall?.args?.['Cwd'], event.cwd, event.workspacePaths);
   if (event.hookEventName !== 'PreToolUse' || event.toolCall?.name !== 'run_command' || !cwd) return null;
   const v = await decide('antigravity', event.toolCall.args?.['CommandLine'], cwd, ctx);
   if (!v) return null;

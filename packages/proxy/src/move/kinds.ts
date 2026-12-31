@@ -32,6 +32,9 @@ export interface KeyKind {
   swap?: SwapTarget;
 }
 
+/** The most keys one question names. */
+export const KEYS_PER_DIALOG = 10;
+
 const B = '(?<![A-Za-z0-9_-])';
 const E = '(?![A-Za-z0-9_-])';
 
@@ -117,5 +120,5 @@ export function looksMadeUp(value: string): boolean {
   if (entropy(body) < least) return true;
   const hit = MADE_UP.exec(body);
   // Four letters turn up in a long random text by chance; a word at its start, or in a short one, does not.
-  return hit !== null && (body.length <= 60 || hit.index < 8 || hit[0].length >= 5);
+  return hit !== null && (body.length <= 32 || hit.index < 8 || hit[0].length >= 5);
 }

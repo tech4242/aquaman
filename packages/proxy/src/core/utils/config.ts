@@ -195,6 +195,17 @@ export function loadStoredConfig(): WrapperConfig {
 }
 
 /**
+ * The same for a command that writes the file back. One that cannot be read is
+ * the person's to correct: the defaults saved in its place would take their
+ * request policy and declared references away.
+ */
+export function loadConfigToChange(): WrapperConfig {
+  const problem = configFileProblem();
+  if (problem) throw new Error(`${problem}. It was left as it is. Correct the file, or move it away to start from the defaults`);
+  return loadStoredConfig();
+}
+
+/**
  * Why the config file cannot be used, or null when it can (or does not exist).
  * `loadStoredConfig()` answers an unreadable file with the defaults, which is
  * right for a command that only reports; for a process that serves it would

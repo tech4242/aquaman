@@ -10,7 +10,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { getConfigDir, loadConfig, loadStoredConfig, saveConfig, withAgentToken, type LoopbackConfig } from '../core/index.js';
+import { getConfigDir, loadConfig, loadConfigToChange, saveConfig, withAgentToken, type LoopbackConfig } from '../core/index.js';
 import { findOnPath, helperEnv } from '../core/credentials/vault-cli.js';
 import { createHermesIntegration } from '../hermes/integration.js';
 import { hermesProfileArgs, HERMES_CONFIG_SET_ENV_MIN } from '../hermes/config-writer.js';
@@ -62,7 +62,7 @@ export async function hostReady(host: AgentHost, profile?: string, installsPlugi
 
 /** Has a token of its own for the host in config.yaml, where the running daemon sees it at once. */
 export function ownToken(host: AgentHost): LoopbackConfig {
-  const stored = loadStoredConfig();
+  const stored = loadConfigToChange();
   const loopback = withAgentToken(stored.loopback!, host);
   if (loopback[`${host}Token`] !== stored.loopback![`${host}Token`]) saveConfig({ ...stored, loopback });
   return loopback;

@@ -313,7 +313,7 @@ describe('aquaman-plugin register(api)', () => {
       const mismatch = made.logs.warn.filter((m) => m.includes('plugin version'));
       expect(mismatch).toHaveLength(1);
       expect(mismatch[0]).toContain(`plugin version ${PLUGIN_VERSION} ≠ proxy version 0.0.1`);
-      expect(mismatch[0]).toContain('npm install -g aquaman-proxy && openclaw plugins install clawhub:@tech4242/aquaman-plugin');
+      expect(mismatch[0]).toContain('npm install -g aquaman-proxy (or: brew upgrade aquaman) && openclaw plugins install clawhub:@tech4242/aquaman-plugin');
     }, T);
 
     it('starts the proxy again when it exits on its own', async () => {

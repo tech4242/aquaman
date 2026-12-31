@@ -100,12 +100,16 @@ async function replaceFile(file: string, before: string, next: string, mode: num
   }
 }
 
+/** The question names the file, so it is about the file's own path and no other way to it. */
+async function ownPath(file: string): Promise<void> {
+  const folder = await fs.promises.realpath(path.dirname(file)).catch(() => null);
+  if (folder !== null && path.join(folder, path.basename(file)) !== file) throw new KeyError('file_is_link', 'The path leads through a link, or is spelled differently from the folder it names', `Name the file as ${path.join(folder, path.basename(file))}`);
+}
+
 /** What moving this variable would do; throws a `KeyError` when it cannot be moved. Changes nothing. */
 export async function planMove(file: string, name: string, origin: string): Promise<MovePlan> {
   if (!VARIABLE.test(name)) throw new KeyError('name_invalid', 'Not the name of a variable');
-  // The question names the file, so it is asked about the file's own path and no other way to it.
-  const folder = await fs.promises.realpath(path.dirname(file)).catch(() => null);
-  if (folder !== null && path.join(folder, path.basename(file)) !== file) throw new KeyError('file_is_link', 'The path leads through a link, or is spelled differently from the folder it names', `Name the file as ${path.join(folder, path.basename(file))}`);
+  await ownPath(file);
   const { text } = await openEnv(file);
   const found = assignment(text, name);
   if (!found.ok) throw new KeyError(`name_${found.reason}`, found.reason === 'missing' ? `${name} is not in the file any more` : `The line that sets ${name} is one aquaman does not change (${found.reason === 'twice' ? 'it is set twice' : 'it can be read in more than one way'})`);
@@ -170,7 +174,9 @@ export async function moveKey(deps: KeyDeps, plan: MovePlan, origin: string): Pr
   try {
     made = await deps.tokens.make({ project: plan.project, service: plan.service, key, file: plan.file, name: plan.name, address: plan.address });
     const { text, mode } = await openEnv(plan.file);
-    if (!text.includes(plan.value)) throw new KeyError('file_changed', 'The file was changed meanwhile, so it was left as it is', 'Try again');
+    // Storing can take a while. What the file says now is looked at in full, as before the question: another key or address there is the person's.
+    const still = await planMove(plan.file, plan.name, origin).catch((err) => { if (err instanceof KeyError) throw new KeyError('file_changed', `The file was changed meanwhile, so it was left as it is: ${err.message}`, 'Try again'); throw err; });
+    if (still.value !== plan.value || still.service !== plan.service) throw new KeyError('file_changed', 'The file was changed meanwhile, so it was left as it is', 'Try again');
     await replaceFile(plan.file, text, withValue(withValue(text, plan.name, made.token), plan.address, plan.url, plan.name), mode);
     return made;
   } catch (err) {
@@ -190,7 +196,11 @@ export async function linesWith(file: string, value: string): Promise<number[]> 
 
 /** The line of the file that holds this token, or a `KeyError` that says what is there instead. */
 async function tokenInFile(token: ProjectToken): Promise<OpenFile> {
-  const open = await openEnv(token.file);
+  await ownPath(token.file);
+  const open = await openEnv(token.file).catch((err) => {
+    if (err instanceof KeyError && err.code === 'file_missing') throw new KeyError(err.code, err.message, `If its folder was moved or renamed, put it back at ${token.file} for this, then run it again`);
+    throw err;
+  });
   const found = assignment(open.text, token.name);
   if (!found.ok || found.line.value !== token.token) {
     throw new KeyError('token_not_in_file', `${token.name} in this file is not the token aquaman put there`, 'If the file is as you want it, end the token: aquaman keys revoke ' + token.id);

@@ -145,7 +145,6 @@ describe('agent-run setup commands', () => {
     expect(fs.existsSync(path.join(home, '.claude', 'settings.json'))).toBe(false);
     const block = fs.readFileSync(path.join(project, 'CLAUDE.md'), 'utf-8');
     expect(block).toContain('aquaman-coder exec -- <command>');
-    expect(block).not.toContain('already have its variables injected');
   }, 60_000);
 
   it('--no-hooks with Codex writes no hooks file and asks for no hook trust', () => {
@@ -162,7 +161,7 @@ describe('agent-run setup commands', () => {
     expect(out).toMatchObject({ ok: true, mode: 'hook', hooks: { installed: true, changed: false } });
     expect(out.run).toBeUndefined();
     expect(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf-8')).toBe(settings);
-    expect(fs.readFileSync(path.join(project, 'CLAUDE.md'), 'utf-8')).toContain('already have its variables injected');
+    expect(fs.readFileSync(path.join(project, 'CLAUDE.md'), 'utf-8')).toContain('aquaman-coder exec -- <command>');
   }, 60_000);
 
   it('--no-skill and --no-instructions leave those alone', () => {

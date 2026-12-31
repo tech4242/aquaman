@@ -47,7 +47,7 @@ describe('aquaman-proxy dependency surface', () => {
     expect(backend).not.toMatch(/^import .*from '(kdbxweb|argon2)'/m);
     // The failure path must stay actionable — it is the only install docs a
     // user hits at the moment the peer is missing.
-    expect(backend).toMatch(/npm install kdbxweb argon2/);
+    expect(backend).toMatch(/npm install -g aquaman-proxy kdbxweb argon2/);
   });
 
   it('keeps the OpenShell driver gRPC imports lazy and ships its protos', () => {

@@ -22,30 +22,20 @@ const BLOCK_START = '<!-- aquaman:start -->';
 const BLOCK_END = '<!-- aquaman:end -->';
 
 /**
- * How a command in the project gets its credentials: `hook` when the host's
- * hook wraps every shell command, `exec` when nothing is installed in the host
- * and the agent prefixes the commands that need them.
+ * Several agents read one file, one with a hook and one without, and a hook
+ * can be taken out later: so the text holds for a project with one and
+ * without.
  */
-export type RunMode = 'hook' | 'exec';
-
-const RUN_LINE: Record<RunMode, string> = {
-  hook: 'Shell commands run in this project already have its variables injected.',
-  exec: 'Run a command that needs these credentials as \`aquaman-coder exec -- <command>\`; it sets the project\'s variables for that command only. Other commands run as usual, without them.',
-};
-
-export const agentsBlock = (mode: RunMode): string => `${BLOCK_START}
+export const AGENTS_BLOCK = `${BLOCK_START}
 ## Credentials (aquaman)
 
 This project gets API keys, tokens and other secrets from aquaman. Do not put secret values in \`.env\` files, source files, commands or chat.
 
 - When a task needs a credential, run \`aquaman request aquaman://<service>/<key> --env <ENV_NAME> --json\`. A person supplies it in a dialog. You get a status and the reference, never the value.
-- ${RUN_LINE[mode]} In command output a value shows as \`[REDACTED:...]\`; that is expected and means it is set.
+- The project's variables are set in the shell commands you run where aquaman's hook is installed. If one is missing, run the command as \`aquaman-coder exec -- <command>\`, which sets them for that command only. In command output a value shows as \`[REDACTED:...]\`; that is expected and means it is set.
 - What is configured: \`aquaman coder status --json\`. Something not working: \`aquaman coder doctor --json\`.
 ${BLOCK_END}
 `;
-
-/** The block for a project whose commands the hook wraps. */
-export const AGENTS_BLOCK = agentsBlock('hook');
 
 export const SKILL_MD = `---
 name: ${SKILL_NAME}
@@ -79,7 +69,7 @@ aquaman keeps secrets in the user's vault (Keychain, 1Password, Bitwarden, Hashi
 
 ## Running commands
 
-How a command gets the project's variables depends on how the project was set up. \`aquaman init\` reports it as \`mode\`, and the project's instructions file says the same.
+How a command gets the project's variables depends on how the project was set up. \`aquaman init\` reports it as \`mode\`, and \`aquaman coder doctor\` says it later.
 
 - \`exec\`: nothing is installed in the agent host. Run a command that needs a credential as \`aquaman-coder exec -- <command>\`, for example \`aquaman-coder exec -- npm test\`. Commands you run without it do not have the variables. The prefix is not a way around the user's permission rules: if a command would be refused or need approval without it, ask instead of adding it.
 - \`hook\`: a hook wraps every shell command in the project, so you run commands as usual. The hook only loads when a session starts: in the session that installed it, use \`aquaman-coder exec -- <command>\` until the user has restarted.
@@ -122,7 +112,9 @@ The app then gets a local token in \`STRIPE_SECRET_KEY\` and aquaman's proxy URL
 export interface AgentsFileResult {
   path: string;
   /** `created` a new file, `added` the block to an existing one, `updated` an older block, or `unchanged`. */
-  action: 'created' | 'added' | 'updated' | 'unchanged';
+  action: 'created' | 'added' | 'updated' | 'unchanged' | 'skipped';
+  /** Why it was `skipped`. */
+  reason?: string;
 }
 
 /**
@@ -145,13 +137,29 @@ export function agentsFileName(agent: CodingAgent): string {
 }
 
 /**
+ * The file to write to, or null. A link to another Markdown file of the same
+ * project is followed, as in a project where `CLAUDE.md` is a link to
+ * `AGENTS.md`. Any other link could lead to anything.
+ */
+function ownFile(file: string, projectDir: string): string | null {
+  let st: fs.Stats;
+  try { st = fs.lstatSync(file); } catch { return file; }
+  if (st.isFile()) return file;
+  if (!st.isSymbolicLink()) return null;
+  try {
+    const real = fs.realpathSync(file);
+    return real.startsWith(fs.realpathSync(projectDir) + path.sep) && real.endsWith('.md') && fs.statSync(real).isFile() ? real : null;
+  } catch { return null; }
+}
+
+/**
  * Put the aquaman block into the project's instructions file. Text outside
  * the markers is never touched, and a second run changes nothing.
  */
-export function writeAgentsBlock(agent: CodingAgent, projectDir: string, mode: RunMode = 'hook'): AgentsFileResult {
-  const block = agentsBlock(mode);
-  const file = path.join(projectDir, agentsFileName(agent));
-  assertPlainFileOrAbsent(file);
+export function writeAgentsBlock(agent: CodingAgent, projectDir: string): AgentsFileResult {
+  const block = AGENTS_BLOCK;
+  const file = ownFile(path.join(projectDir, agentsFileName(agent)), projectDir);
+  if (file === null) return { path: path.join(projectDir, agentsFileName(agent)), action: 'skipped', reason: `${agentsFileName(agent)} is a link that leads out of the project, or not a plain text file` };
   if (!fs.existsSync(file)) {
     // Claude Code reads AGENTS.md only while there is no CLAUDE.md, so a new one brings it along.
     const has = (name: string): boolean => fs.existsSync(path.join(projectDir, name));

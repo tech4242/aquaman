@@ -70,7 +70,7 @@ export function registerVaultCommand(program: Command, helpers: KeyCliHelpers): 
     if (!isVaultName(name)) return end({ status: 'failed', error: `aquaman does not know a vault called ${name}`, fix: `One of: ${Object.keys(VAULT_TITLE).join(', ')}` }, 1);
     const asks = action !== 'vault_remove';
     const waits = clampPromptTimeout(Number(opts.timeout ?? PROMPT_TIMEOUT_SECONDS));
-    if (asks && !json) console.log('A window is asking you to confirm.');
+    if (asks && !json) console.log('If a window opens, answer it there.');
     const r = await helpers.proxyPost(path.join(getConfigDir(), 'proxy.sock'), KEYS_PATH, { action, vault: name, ...(asks ? { timeout_seconds: waits } : {}) }, (waits + 180) * 1000);
     if ('error' in r) { const why = noAnswer(r); return end({ status: 'failed', ...why }, why.code === 'not_running' ? 4 : 1); }
     const status = r.json?.status;

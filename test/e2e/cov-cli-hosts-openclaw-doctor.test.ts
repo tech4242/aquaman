@@ -138,7 +138,7 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       expect(r.code).toBe(1);
       expect(r.stdout).toContain('✓ Proxy running on socket (v0.0.1)');
       expect(r.stdout).toContain(`✗ Version mismatch: CLI v${VERSION} ≠ proxy v0.0.1`);
-      expect(r.stdout).toContain('→ Update: npm install -g aquaman-proxy');
+      expect(r.stdout).toContain('→ Update the older of the two, then run: aquaman start');
     }, T);
 
     it('accepts a proxy that reports no version', async () => {
@@ -272,7 +272,7 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('- OpenClaw not detected (skipping plugin checks)');
       expect(r.stdout).not.toContain('Plugin');
       expect(r.stdout).not.toContain('Unmigrated');
-      expect(r.stdout).toContain('→ Install plugin first: aquaman setup');
+      expect(r.stdout).toContain('→ Install plugin first: aquaman openclaw setup');
     }, T);
 
     it('detects OpenClaw from its state dir alone', async () => {

@@ -92,14 +92,15 @@ export interface CredentialPrompter {
   askVault(request: VaultRequest): Promise<PromptResult>;
 }
 
-/** `vault` is one of aquaman's own names for a vault, never a caller's text. */
+/** `vault` is aquaman's own name for a vault, with the address, file or account the settings give it. */
 export interface VaultRequest { action: 'add' | 'use'; vault: string; timeoutSeconds?: number }
 
 export function vaultMessage(request: VaultRequest): string {
+  const name = displayPath(request.vault);
   return [
     ...(request.action === 'add'
-      ? [`Let aquaman use ${request.vault} as well?`, '', `Keys that aquaman stored there before are used again, and you can have new keys stored there. Keys in your other vaults stay where they are.`]
-      : [`Store new keys in ${request.vault}?`, '', `Keys that you move or add from now on are stored in ${request.vault}. Keys that are stored already stay where they are.`]),
+      ? [`Let aquaman use ${name} as well?`, '', `Keys that aquaman stored there before are used again, and you can have new keys stored there. Keys in your other vaults stay where they are.`]
+      : [`Store new keys in ${name}?`, '', `Keys that you move or add from now on are stored there. Keys that are stored already stay where they are.`]),
     'Cancel if you did not expect this.', '',
     'aquaman never asks for your login, Apple ID or password-manager password.',
   ].join('\n');
@@ -122,6 +123,8 @@ export interface ProjectKeyItem { name: string; file: string; project: string; s
 export interface ProjectKeyRequest {
   action: 'move' | 'restore' | 'replace';
   items: ProjectKeyItem[];
+  /** For `move`: the vault the keys go to, as aquaman calls it. */
+  vault?: string;
   timeoutSeconds?: number;
 }
 
@@ -140,7 +143,7 @@ export function projectKeyMessage(request: ProjectKeyRequest, passwordFollows = 
   const said = {
     move: [
       many ? `Move ${request.items.length} keys into your vault?` : 'Move this key into your vault?',
-      `${many ? 'Each key is' : 'The key is'} stored in your vault, and a local token takes its place in the file. The app works as before: while aquaman runs, it adds the key to the app's requests.`,
+      `${many ? 'Each key is' : 'The key is'} stored in your vault${request.vault ? ` (${displayPath(request.vault)})` : ''}, and a local token takes its place in the file. The app works as before: while aquaman runs, it adds the key to the app's requests.`,
     ],
     restore: [
       many ? `Write ${request.items.length} keys back as plain text?` : 'Write this key back as plain text?',
@@ -550,7 +553,7 @@ export function polkitPrompter(
       : ask('service-oauth', { service: request.service, to: request.upstream, token: request.tokenUrl }, request.timeoutSeconds),
     // Asked by the command itself, which has the terminal when there is one.
     askAuditAccept: (request) => ask('audit-accept', { log: Number.isSafeInteger(request.entries) ? String(request.entries) : 'unknown' }, request.timeoutSeconds, process.stdin.isTTY === true),
-    askVault: (request) => ask(request.action === 'add' ? 'vault-add' : 'vault-use', { vault: request.vault }, request.timeoutSeconds),
+    askVault: (request) => ask(request.action === 'add' ? 'vault-add' : 'vault-use', { vault: displayPath(request.vault) }, request.timeoutSeconds),
     askAgent: (request) => ask('agent-on', { agent: request.agent }, request.timeoutSeconds),
     async askProjectKey(request) {
       if (request.action === 'replace') {

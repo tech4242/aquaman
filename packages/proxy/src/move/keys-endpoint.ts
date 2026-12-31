@@ -30,11 +30,9 @@ import { isVaultName, VAULT_TITLE, VaultsError } from '../core/credentials/vault
 import { isReservedService } from '../core/credentials/reserved.js';
 import { OneAtATime } from '../core/credentials/one-at-a-time.js';
 import { hostKeys, takeHostKey } from './hosts.js';
+import { KEYS_PER_DIALOG } from './kinds.js';
 import { dirname } from 'node:path';
 import { KeyError, checkRestore, isVaultState, linesWith, moveKey, planTogether, restoreKey, type MovePlan } from './keys.js';
-
-/** As many keys as one dialog can show in full. */
-export const KEYS_PER_DIALOG = 10;
 const BODY_MAX = 64 * 1024;
 
 export interface KeysContext {
@@ -47,6 +45,8 @@ export interface KeysContext {
   access: AgentAccess | undefined;
   /** Ends the requests of an agent host that are under way. */
   hangUp(host: AgentHost): void;
+  /** The same for one project's token. */
+  hangUpToken(id: string): void;
   /** Where programs reach the proxy, `http://127.0.0.1:<port>`; null while the listener is off. */
   origin(): string | null;
   credentialKey(service: string): string;
@@ -143,28 +143,37 @@ const ask = (ctx: KeysContext, request: Omit<ProjectKeyRequest, 'timeoutSeconds'
   question(ctx, `project-key:${request.action}:${request.items.map((i) => `${i.file}\n${i.name}`).sort().join('\n')}`,
     (prompter) => prompter.askProjectKey({ ...request, timeoutSeconds: clampPromptTimeout(seconds) }), request.action === 'replace' ? 'entered' : 'approved');
 
-async function question(ctx: KeysContext, about: string, put: (prompter: CredentialPrompter) => Promise<PromptResult>, yes: 'approved' | 'entered'): Promise<{ yes: true; value?: string } | { yes: false; reply: Reply }> {
-  const no = (body: Record<string, unknown>): { yes: false; reply: Reply } => ({ yes: false, reply: [200, body] });
+/** Why this question cannot be asked right now, or null. */
+function notNow(ctx: KeysContext, about: string): Reply | null {
   if (!ctx.prompter) {
-    return { yes: false, reply: [404, { error: 'This proxy shows no dialogs, so nobody can be asked', fix: 'Dialogs are shown by the aquaman daemon: aquaman start', code: 'broker_disabled' }] };
+    return [404, { error: 'This proxy shows no dialogs, so nobody can be asked', fix: 'Dialogs are shown by the aquaman daemon: aquaman start', code: 'broker_disabled' }];
   }
   const { limiter } = ctx;
   const now = Date.now();
   const declinedAt = limiter.declinedAt.get(about);
   if (declinedAt !== undefined && now - declinedAt < limiter.cooldownMs) {
-    return no({ status: 'declined', reason: `You said no to this a few minutes ago. It can be asked again in ${minutes(limiter.cooldownMs - (now - declinedAt))}`, again_in_seconds: Math.ceil((limiter.cooldownMs - (now - declinedAt)) / 1000) });
+    return [200, { status: 'declined', reason: `You said no to this a few minutes ago. It can be asked again in ${minutes(limiter.cooldownMs - (now - declinedAt))}`, again_in_seconds: Math.ceil((limiter.cooldownMs - (now - declinedAt)) / 1000) }];
   }
   limiter.setTimes(limiter.times().filter((t) => now - t < limiter.windowMs));
-  if (limiter.isOpen()) return no({ status: 'pending', reason: 'Another question is waiting for an answer', code: 'dialog_open' });
+  if (limiter.isOpen()) return [200, { status: 'pending', reason: 'Another question is waiting for an answer', code: 'dialog_open' }];
   if (limiter.times().length >= limiter.maxPerWindow) {
-    return no({ status: 'pending', reason: 'Many questions were asked in a short time', code: 'dialog_limit', again_in_seconds: Math.ceil((limiter.windowMs - (now - limiter.times()[0]!)) / 1000) });
+    return [200, { status: 'pending', reason: 'Many questions were asked in a short time', code: 'dialog_limit', again_in_seconds: Math.ceil((limiter.windowMs - (now - limiter.times()[0]!)) / 1000) }];
   }
+  return null;
+}
+
+async function question(ctx: KeysContext, about: string, put: (prompter: CredentialPrompter) => Promise<PromptResult>, yes: 'approved' | 'entered'): Promise<{ yes: true; value?: string } | { yes: false; reply: Reply }> {
+  const no = (body: Record<string, unknown>): { yes: false; reply: Reply } => ({ yes: false, reply: [200, body] });
+  const before = notNow(ctx, about);
+  if (before) return { yes: false, reply: before };
+  const { limiter } = ctx;
+  const now = Date.now();
   limiter.setOpen(true);
   limiter.times().push(now);
   limiter.saved?.();
   let result: PromptResult;
   try {
-    result = await put(ctx.prompter);
+    result = await put(ctx.prompter!);
   } catch (err) {
     result = { outcome: 'unavailable', reason: err instanceof Error ? err.message : String(err) };
   } finally {
@@ -201,6 +210,11 @@ const TOO_MANY = { error: `Together with the keys beside them that is more than 
 /** Carries out what was approved, one approval after the other: two that ran together could each take the same free place in the vault. */
 const changes = new OneAtATime();
 
+/** The vault a new key goes to, as the question names it. */
+async function vaultFor({ store: { vaults } }: KeysContext): Promise<string | undefined> {
+  return vaults?.called((await vaults.names()).newKeys);
+}
+
 async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: ProjectTokens): Promise<Reply> {
   const items = body['items'];
   const valid = Array.isArray(items) && items.length > 0 && items.length <= KEYS_PER_DIALOG
@@ -219,7 +233,7 @@ async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: Pro
   if (plans.length === 0) return together(results, 'moved');
   if (plans.length > KEYS_PER_DIALOG) return [409, { status: 'failed', ...TOO_MANY }];
   const asked: ProjectKeyItem[] = plans.map(({ name, file, project, service }) => ({ name, file, project, service }));
-  const answer = await ask(ctx, { action: 'move', items: asked }, body['timeout_seconds']);
+  const answer = await ask(ctx, { action: 'move', items: asked, vault: await vaultFor(ctx) }, body['timeout_seconds']);
   if (!answer.yes) {
     for (const p of asked) await ctx.audit(p.service, `move ${p.project}`, `${answer.reply[1]['status'] ?? 'refused'}: move ${p.name}`);
     return answer.reply;
@@ -252,7 +266,7 @@ async function take(body: Record<string, unknown>, ctx: KeysContext): Promise<Re
   const read = (): ReturnType<typeof hostKeys> => hostKeys(host, profile, file);
   const found = await read();
   if (found.length === 0) return [200, { status: 'nothing', results: [] }];
-  const answer = await ask(ctx, { action: 'move', items: found.map(({ name, file, project, service }) => ({ name, file, project, service })) }, body['timeout_seconds']);
+  const answer = await ask(ctx, { action: 'move', items: found.map(({ name, file, project, service }) => ({ name, file, project, service })), vault: await vaultFor(ctx) }, body['timeout_seconds']);
   if (!answer.yes) {
     for (const k of found) await ctx.audit(k.service, `move ${host}`, `${answer.reply[1]['status'] ?? 'refused'}: move ${k.name}`);
     return answer.reply;
@@ -354,7 +368,10 @@ async function revoke(body: Record<string, unknown>, ctx: KeysContext, tokens: P
   // Recorded, but not waited for: ending a token hands nothing out and has to work when the log does not.
   void ctx.audit(one.service, `revoke ${one.project}`);
   // The record of an ended token says where its key goes back to. Ending it once more takes it off the list.
-  await (one.ended ? tokens.remove(one.id) : tokens.end(one.id));
+  const ended = one.ended ? tokens.remove(one.id) : tokens.end(one.id);
+  // What was asked for with it before is not delivered either.
+  ctx.hangUpToken(one.id);
+  await ended;
   return [200, { status: one.ended ? 'removed' : 'revoked', id: one.id, project: one.project, service: one.service }];
 }
 
@@ -374,12 +391,18 @@ async function vault(body: Record<string, unknown>, ctx: KeysContext, action: 'v
   if (action === 'vault_use' && newKeys === name) return [200, { status: 'used', vault: name }];
   const add = (): Promise<Reply> => recorded(ctx, 'aquaman-vault', `${about} ${name}`, async () => ({ status: 'added', vault: name, ...await vaults.add(name) }));
   // Said before anybody is asked. One that is added is looked through again: it may have been locked, or empty, the first time.
-  if (name !== vaults.main && added.includes(name) === (action === 'vault_add')) {
+  if (name !== vaults.main && (added.includes(name) && !(await vaults.moved(name))) === (action === 'vault_add')) {
     return action === 'vault_add' ? add() : [409, { status: 'failed', error: `${VAULT_TITLE[name]} was not added`, code: 'vault_not_added', fix: `aquaman vault add ${name}` }];
   }
   if (name === vaults.main && action === 'vault_add') return [200, { status: 'added', vault: name, found: 0, left: 0 }];
-  if (action === 'vault_add') await vaults.check(name);
-  const answer = await question(ctx, `${action}:${name}`, (p) => p.askVault({ action: action === 'vault_add' ? 'add' : 'use', vault: VAULT_TITLE[name], timeoutSeconds: clampPromptTimeout(body['timeout_seconds']) }), 'approved');
+  const topic = `${action}:${name}`;
+  if (action === 'vault_add') {
+    // Before the vault is opened: that can start its tool, which may ask the person by itself.
+    const not = notNow(ctx, topic);
+    if (not) return not;
+    await vaults.check(name);
+  }
+  const answer = await question(ctx, topic, (p) => p.askVault({ action: action === 'vault_add' ? 'add' : 'use', vault: vaults.called(name), timeoutSeconds: clampPromptTimeout(body['timeout_seconds']) }), 'approved');
   if (!answer.yes) {
     await ctx.audit('aquaman-vault', `${about} ${name}`, `${answer.reply[1]['status'] ?? 'refused'}: ${about}`);
     return answer.reply;

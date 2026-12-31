@@ -79,6 +79,9 @@ export function sandboxSocketHint(socketPath: string): string {
   );
 }
 
+/** `routed`: the project sends requests through the proxy with it and never gets the value, which is another approval. */
+export interface AskedRef { service: string; key: string; routed?: boolean }
+
 export class BrokerClient {
   private socketPath: string;
   private timeoutMs: number;
@@ -127,7 +130,7 @@ export class BrokerClient {
    * For each reference, whether a resolve would return a value right now.
    * No values travel. Throws when the proxy cannot answer the question.
    */
-  async available(refs: Array<{ service: string; key: string }>): Promise<boolean[]> {
+  async available(refs: AskedRef[]): Promise<boolean[]> {
     return (await this.availability(refs)).available;
   }
 
@@ -136,7 +139,7 @@ export class BrokerClient {
    * because a person has to unlock it (`aquaman unlock`), not because
    * nothing is stored, and the two have different fixes.
    */
-  async availability(refs: Array<{ service: string; key: string }>): Promise<{ available: boolean[]; locked: boolean; fix?: string; unapproved?: string[] }> {
+  async availability(refs: AskedRef[]): Promise<{ available: boolean[]; locked: boolean; fix?: string; unapproved?: string[] }> {
     const { statusCode, payload } = await this.request('POST', '/broker/available', JSON.stringify({ refs }));
     let json: any;
     try {

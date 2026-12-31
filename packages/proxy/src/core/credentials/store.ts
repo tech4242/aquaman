@@ -452,12 +452,25 @@ export async function createCredentialStore(options: CredentialStoreOptions): Pr
     main: options.backend,
     configDir: getConfigDir(),
     services: options.services ?? [],
+    where: (backend) => placeOf({ ...options, backend }),
     open: async (backend) => wrapWithCache(await createBackendStore({ ...options, backend }, true), options.serving ? options.cacheTtl?.(backend) ?? 0 : 0),
   }) : main;
   if (options.links === false) return store;
   const links = createLinkSource(options.linksConfigPath ?? getConfigPath(), options.onLinkChange);
   if (options.links !== 'always' && links().size === 0) return store;
   return new LinkedStore(store, options.backend, links);
+}
+
+/** Which server, file or account a vault is, as the settings name it; '' for one that has only one place. */
+function placeOf(o: CredentialStoreOptions): string {
+  const parts: Partial<Record<CredentialBackend, Array<string | undefined>>> = {
+    vault: [o.vaultAddress, o.vaultNamespace, o.vaultMountPath],
+    '1password': [o.onePasswordAccount, o.onePasswordVault],
+    keepassxc: [o.keepassxcDatabasePath],
+    bitwarden: [o.bitwardenOrganizationId, o.bitwardenCollectionId, o.bitwardenFolder],
+    keeper: [o.keeperFolderUid],
+  };
+  return (parts[o.backend] ?? []).filter(Boolean).join(', ');
 }
 
 /** `added`: a further vault, opened while the process may be serving already. */

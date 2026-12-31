@@ -4,6 +4,7 @@
  * write the answer in the host's own form, and decide nothing.
  */
 
+import * as fs from 'node:fs';
 import { redact, redactDeep } from 'aquaman-proxy';
 import { projectAt, ProjectError, parseRef } from './projects.js';
 import { BrokerClient, BrokerError } from './broker-client.js';
@@ -59,13 +60,23 @@ export function isAquamanCommand(command: string): boolean {
 }
 
 /**
+ * What runs as it is, because it needs no key: one of aquaman's own commands
+ * by itself, except `get`, whose output is a value; and a `cd` by itself,
+ * which in a shell of its own would change nothing for the next command.
+ */
+const ALONE = /^\s*(?:(?:aquaman|aquaman-coder)(?!\s+get(?:\s|$))|cd)(?:[ \t]+[^;&|<>`$()\n]*)?\s*$/;
+
+/** The shell the hosts run commands in, which knows more than `sh` does. */
+const SHELL = ['/bin/bash', '/usr/bin/bash'].some((p) => fs.existsSync(p)) ? 'bash' : 'sh';
+
+/**
  * The text as one word of the shell. A quote in it is written `'"'"'` and not
  * with a backslash: Codex reads the words of a command only when none of them
  * has one, and a rule about a command it cannot read does not hold.
  */
 const shellQuote = (s: string): string => `'${s.replaceAll("'", `'"'"'`)}'`;
 
-const wrap = (command: string): string => withPermissionTail(`${WRAPPER} sh -c ${shellQuote(command)}`, command);
+const wrap = (command: string): string => withPermissionTail(`${WRAPPER} ${SHELL} -c ${shellQuote(command)}`, command);
 
 export async function decide(agent: CodingAgent, command: unknown, cwd: string, ctx: HookContext = {}): Promise<Verdict> {
   if (typeof command !== 'string' || command === '') return null;
@@ -89,16 +100,15 @@ export async function decide(agent: CodingAgent, command: unknown, cwd: string, 
     return { tell: `aquaman: its list of projects cannot be read (${message}), so commands run without credentials. Find it with: aquaman coder doctor` };
   }
   const names = Object.keys(match?.config.env ?? {});
-  if (!match || names.length === 0) return null;
+  if (!match || names.length === 0 || ALONE.test(command)) return null;
 
   const broker = ctx.broker ?? new BrokerClient();
   try {
     await broker.health();
   } catch (err) {
     // aquaman's own commands are how the proxy gets started, so a stopped
-    // proxy never blocks them: they go to the host's normal permission
-    // handling. While the proxy is up they are wrapped like any other
-    // command, which keeps `aquaman get` output under value redaction.
+    // proxy never blocks them, also not in a longer line: they go to the
+    // host's normal permission handling.
     if (isAquamanCommand(command)) return null;
     // This hook runs inside the host's sandbox. `exec` meets the same wall,
     // runs the command without its keys and says so.
@@ -115,7 +125,7 @@ export async function decide(agent: CodingAgent, command: unknown, cwd: string, 
   // Only a project with a credential to inject is wrapped. For any other the
   // command runs as the host would have run it, and the agent is told why.
   try {
-    const refs = Object.values(match.config.env).map((ref) => parseRef(ref)!);
+    const refs = Object.entries(match.config.env).map(([name, ref]) => ({ ...parseRef(ref)!, routed: match.config.routes?.[name] !== undefined }));
     const { available, locked, unapproved = [] } = await broker.availability(refs);
     if (!available.some(Boolean)) {
       const without = `aquaman: this command runs without this project's credentials (${names.join(', ')})`;
@@ -130,7 +140,12 @@ export async function decide(agent: CodingAgent, command: unknown, cwd: string, 
       }
       return { tell: `${without}: none of them are in the vault yet. Ask for one with: aquaman request aquaman://<service>/<key> --env <NAME>` };
     }
-  } catch {
+  } catch (err) {
+    // OpenClaw's own proxy is the one that runs. It hands nothing to anyone, so the wrapper would stop every command.
+    if (err instanceof BrokerError && err.code === 'broker_disabled') {
+      if (isAquamanCommand(command)) return null;
+      return { deny: 'aquaman: the proxy that is running serves OpenClaw only, so this project\'s credentials cannot be injected. Start the one that serves both with: aquaman start' };
+    }
     // A proxy that cannot answer still gets the wrapper, which stops the
     // command itself when it has nothing to inject.
   }

@@ -33,9 +33,10 @@ A project (`~/.aquaman/projects.yaml`) maps folders to variables, each naming `a
 
 - **It wraps only when `/broker/available` says a key of the project can be handed out.** Locked vault, nothing approved: no wrap, and the agent is told what a person has to do. If the proxy cannot answer, it wraps, and `exec` refuses.
 - **It gives no permission decision for what it wraps.** Whether a command runs is the host's question; do not bring an `allow` back. Codex reads a rewrite only beside `allow`, so its handler sends one, and for a command that merely mentions the wrapper only where the command behind it would be wrapped too (`own` in the `Verdict`).
-- **Permission rules see the rewritten command**, and no host looks inside `sh -c`. The rewrite therefore ends with `exit` and then the original command on its own lines (`withPermissionTail()`). Use a bare `exit`: a variable there makes Claude Code refuse to check the command. A command the agent wrapped in `exec` itself gets the tail too.
+- **Permission rules see the rewritten command**, and no host looks inside `bash -c`. The rewrite therefore ends with `exit` and then the original command on its own lines (`withPermissionTail()`). Use a bare `exit`: a variable there makes Claude Code refuse to check the command. A command the agent wrapped in `exec` itself gets the tail too.
 - **The original is quoted without a backslash** (`shellQuote()`): Codex applies rules only to commands without one.
-- With the daemon stopped, a command whose first word is `aquaman` or `aquaman-coder` passes (`isAquamanCommand()`), so that an agent can start it again. While the daemon runs they are wrapped like any other.
+- **A lone `aquaman …` and a lone `cd` run unwrapped** (`ALONE`): the first needs no key and an agent uses it to start the daemon, the second has to change the folder of the host's shell. `aquaman get` prints a value and is wrapped.
+- The command runs in `bash` where there is one, as the agent expects, otherwise in `sh`.
 - A key never passes through a hook's output.
 
 ## `exec`

@@ -444,7 +444,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       sb.writeConfig('credentials:\n  backend: encrypted-file\n');
       await standInDaemon((res) => json(res, 404, {}));
       const without = await sb.run(['doctor']);
-      expect(without.stdout).toContain('• Daemon does not start at login (to change that: aquaman service install)');
+      expect(without.stdout).toContain('• Daemon does not start at login: this vault needs a person or a password when it starts');
       expect(without.stdout).toContain(APPROVALS_READY ? 'All baseline checks passed.' : 'Approvals cannot be asked for');
       expect(without.code).toBe(APPROVALS_READY ? 0 : 1);
 

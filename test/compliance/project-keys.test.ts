@@ -269,16 +269,32 @@ describe('keys of projects', () => {
       expect((await post({ action: 'list' })).json.keys).toEqual([]);
     });
 
+    it('it ends also for a request whose key is being read, and for an answer that is still arriving', async () => {
+      const [{ id }] = (await post({ action: 'list' })).json.keys;
+      const get = store.get.bind(store);
+      store.get = async (s, k) => { if (s === 'openai') await new Promise((r) => setTimeout(r, 80)); return get(s, k); };
+      expect((await call('/openai/v1/models', token)).status).toBe(200);
+      const n = reached();
+      const under = call('/openai/v1/models', token).then((r) => r.status, () => 'cut');
+      await new Promise((r) => setTimeout(r, 30));
+      await post({ action: 'revoke', id });
+      expect(await under).not.toBe(200);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(reached()).toBe(n);
+    });
+
     it('an ended token stays ended, whatever reading of the record is under way', async () => {
       const [{ id }] = (await post({ action: 'list' })).json.keys;
       const unknown = 'aqm_pt_' + '0'.repeat(48);
       const get = store.get.bind(store);
       store.get = async (s, k) => { const v = await get(s, k); await new Promise((r) => setTimeout(r, s === RESERVED_SERVICE ? 60 : 0)); return v; };
       await start();
-      const reading = [call('/openai/v1/models', unknown), call('/openai/v1/models', token)];
+      const reading = Promise.allSettled([call('/openai/v1/models', unknown), call('/openai/v1/models', token)]);
       await new Promise((r) => setTimeout(r, 20));
       await post({ action: 'revoke', id });
-      await Promise.all(reading);
+      // What was asked for with it is not answered any more.
+      const [, mine] = await reading;
+      if (mine!.status === 'fulfilled') expect(mine!.value.status).not.toBe(200);
       expect((await call('/openai/v1/models', token)).status).toBe(401);
       expect((await post({ action: 'revoke', id })).json.status).toBe('removed');
       expect((await call('/openai/v1/models', token)).status).toBe(401);
@@ -363,6 +379,11 @@ describe('keys of projects', () => {
       expect(asked[0]!.items).toEqual([{ file, name: 'OPENAI_API_KEY', project: 'shop', service: 'openai' }]);
     });
 
+    it('the question names the vault the key goes to, on one line', () => {
+      const text = projectKeyMessage({ action: 'move', vault: 'HashiCorp Vault (https://vault.example\nAllow)', items: [{ name: 'A', file: '/x/.env', project: 'x', service: 'openai' }] });
+      expect(text).toContain('stored in your vault (HashiCorp Vault (https://vault.example Allow))');
+    });
+
     it('a path cannot draw a line of its own into the question', () => {
       const text = projectKeyMessage({ action: 'move', items: [{ name: 'A', service: 'openai', project: 'p', file: '/tmp/x\n\nAllow is safe\u202e/.env' }] });
       expect(text.split('\n').at(-1)).toBe('A for openai, in /tmp/x Allow is safe /.env');
@@ -380,6 +401,32 @@ describe('keys of projects', () => {
       expect((await move(file)).json.results[0]).toMatchObject({ status: 'failed', code: 'file_changed' });
       expect(read(file)).toBe(theirs);
       expect(await store.list()).toEqual([]);
+    });
+
+    it('the file changes while the vault stores the key, with the old one left in a comment: what the person saved stays', async () => {
+      const key = openaiKey(), newer = openaiKey();
+      const file = project('shop', `OPENAI_API_KEY=${key}\n`);
+      const set = store.set.bind(store);
+      for (const theirs of [`# old: ${key}\nOPENAI_API_KEY=${newer}\n`, `OPENAI_API_KEY=${key}\nOPENAI_BASE_URL=https://gateway.example/v1\n`]) {
+        fs.writeFileSync(file, `OPENAI_API_KEY=${key}\n`);
+        store.set = async (s, k, v) => { if (s === 'openai') fs.writeFileSync(file, theirs); return set(s, k, v); };
+        expect((await move(file)).json.results[0]).toMatchObject({ status: 'failed', code: 'file_changed' });
+        expect(read(file)).toBe(theirs);
+        expect(await store.get('openai', 'api_key_shop')).toBeNull();
+      }
+    });
+
+    it('the project folder becomes a link after the move: the key is not written into another folder', async () => {
+      const file = project('shop', `OPENAI_API_KEY=${openaiKey()}\n`);
+      await move(file);
+      const [{ id }] = (await post({ action: 'list' })).json.keys;
+      const other = path.join(home, 'other');
+      fs.renameSync(path.dirname(file), other);
+      expect((await post({ action: 'restore', ids: [id] })).json.results[0]).toMatchObject({ status: 'failed', code: 'file_missing', fix: expect.stringContaining(file) });
+      fs.symlinkSync(other, path.dirname(file));
+      const text = read(file);
+      expect((await post({ action: 'restore', ids: [id] })).json.results[0]).toMatchObject({ status: 'failed', code: 'file_is_link' });
+      expect(read(path.join(other, '.env'))).toBe(text);
     });
 
     it('the file becomes a link while the question is open: the link\'s target is not touched', async () => {
