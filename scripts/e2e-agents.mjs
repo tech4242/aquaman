@@ -1,13 +1,11 @@
 #!/usr/bin/env node
 /**
- * Live check of the hooks with the real terminal programs of the coding
+ * Checks the hooks with the real terminal programs of the coding
  * agents: Claude Code, Codex, Grok Build, Antigravity and Copilot CLI.
  *
  *   npm run build && node scripts/e2e-agents.mjs [claude|codex|grok|agy|copilot ...]
  *
- * They run headless against a stand-in model of this script, which asks for
- * one tool call and records what it is told of the result. No sign-in, no
- * request to a vendor's model, and a throwaway HOME, vault and daemon: nothing
+ * They run headless, without a sign-in and with a throwaway HOME, vault and daemon: nothing
  * here touches ~/.aquaman, an agent's own settings or the Keychain. A program
  * that is not installed is skipped and said.
  */

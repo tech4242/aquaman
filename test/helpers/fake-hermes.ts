@@ -1,15 +1,14 @@
 /**
  * A stand-in for the `hermes` program, for tests of `aquaman hermes ...`.
  *
- * It does what the commands aquaman runs do in Hermes 0.23.1, as read in its
- * source and run by hand against a real install: `--version`,
+ * It does what the commands aquaman runs do in Hermes 0.23.1: `--version`,
  * `[-p <profile>] config env-path`, `[-p <profile>] config set KEY VALUE`,
  * which replaces the line in the profile's `.env` or appends one, keeps
  * everything else in the file, and creates the file owner-only, and
- * `[-p <profile>] config get KEY --raw` (run on 0.23.4), which prints the
+ * `[-p <profile>] config get KEY --raw` which prints the
  * value the profile has stored, or the calling environment's variable when it
  * has none, and exits 1 with "Config key not set" when there is neither. An
- * earlier version has no `--raw` (run on 0.19.0: "unrecognized arguments",
+ * earlier version has no `--raw` ("unrecognized arguments",
  * exit 2), and so it is here. Before 0.21.4
  * a name that is not a credential (`*_BASE_URL`, `AQUAMAN_LOOPBACK_URL`) goes
  * to the top of `config.yaml` instead, and so it does here.

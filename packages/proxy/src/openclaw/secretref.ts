@@ -25,8 +25,7 @@
  * loopback listener. OpenClaw's model calls go through its own transport with
  * its own undici dispatcher: it ignores the `aquaman.local` sentinel (its DNS
  * lookup fails) and never calls `globalThis.fetch`, so the plugin's
- * interceptor cannot see provider traffic (verified on 2026.7.33 and
- * 2026.9.1). A loopback `baseUrl` is OpenClaw's documented local-provider
+ * interceptor cannot see provider traffic. A loopback `baseUrl` is OpenClaw's documented local-provider
  * pattern: the configured `scheme://host:port` origin is trusted for the
  * guarded fetch path, plain HTTP included.
  *

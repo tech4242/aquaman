@@ -1,8 +1,7 @@
 /**
  * The form each agent gives its events and takes its answers in: one column
- * per program, one row per thing aquaman can say. The events are what the
- * programs sent when they were run (Claude Code 2.1.358, Codex 0.180.0, `grok`
- * 2.0.31, `agy` 1.6.5, Copilot CLI 1.0.129), and for the Grok Build app what its code sends.
+ * per program, one row per thing aquaman can say. The events have the
+ * form the programs send.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';

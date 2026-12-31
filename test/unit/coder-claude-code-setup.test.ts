@@ -36,8 +36,7 @@ describe('aquaman-coder / claude-code setup', () => {
     expect(settings.hooks.PostToolUse[0].hooks[0].command).toBe('aquaman-coder hook');
   });
 
-  // `onFailure: "block"` (Claude Code >= 2.1.295) is opt-in: verified live on
-  // 2.1.325 that with it a hook that cannot start blocks the Bash call, and
+  // `onFailure: "block"` (Claude Code >= 2.1.295) is opt-in: with it a hook that cannot start blocks the Bash call, and
   // without it the call runs.
   it('fail-closed is off by default, set on PreToolUse only, and reversible', () => {
     installClaudeCodeHooks({ settingsPath });
@@ -126,9 +125,7 @@ describe('aquaman-coder / claude-code setup', () => {
  * v0.15.0: Claude Code's sandbox denies Unix-socket connects by default, so a
  * sandboxed `aquaman-coder exec` can't reach the broker. On macOS setup
  * allowlists exactly the proxy socket. On Linux/WSL2 the allowlist is
- * ignored, so setup leaves the sandbox alone. Semantics verified against
- * @anthropic-ai/sandbox-runtime 0.0.76 (the runtime Claude Code embeds) on
- * 2026-09-18: exact path and parent-directory entries match; globs don't.
+ * ignored, so setup leaves the sandbox alone. Exact path and parent-directory entries match; globs don't.
  */
 describe('aquaman-coder / claude-code setup — sandbox socket allowance', () => {
   let tmpDir: string;

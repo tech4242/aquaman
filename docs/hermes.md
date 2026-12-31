@@ -56,7 +56,6 @@ Then store the secret and approve it with `aquaman request aquaman://github/toke
 - **Profiles:** `--profile <name>` on `setup`, `status`, `doctor` and `configure`. Set up each profile, also with `gateway.multiplex_profiles`.
 - **Without the plugin catalog** install the plugin from PyPI: `pip install aquaman-hermes`, `aquaman-hermes install`, `hermes plugins enable aquaman`.
 - **Updates:** `hermes plugins update aquaman` for the plugin, `npm install -g aquaman-proxy` for the proxy. The catalog can be a release behind, because Hermes reviews each one.
-- Setup was run on Hermes 1.1.2, 1.0.2, 0.23.4 and 0.23.1; CI repeats it on 1.1.2, and checks on 0.19.0 that nothing is stored.
 
 ## On Linux
 

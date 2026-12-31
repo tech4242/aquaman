@@ -89,8 +89,7 @@ describe('Codex hooks.json setup', () => {
   });
 });
 
-// Each config was tried with `codex sandbox` on macOS by connecting to a real
-// socket: the ones marked ok connected, the others returned EPERM.
+// The configs marked ok let a command reach the socket, the others do not.
 describe('codexSandboxStatus', () => {
   const profile = (network: string) => `default_permissions = "aquaman"\n[permissions.aquaman]\nextends = ":workspace"\n[permissions.aquaman.network]\n${network}\n`;
   it.each([

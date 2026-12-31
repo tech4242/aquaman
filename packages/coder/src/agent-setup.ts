@@ -3,14 +3,13 @@
  * using aquaman without being told: a short block in the project's
  * instructions file, and a skill in the agent's personal skills directory.
  *
- * Locations (verified against the hosts' own docs and source):
+ * Locations:
  *   - Claude Code: `CLAUDE.md` in the project; skills in
  *     `~/.claude/skills/<name>/SKILL.md` (`$CLAUDE_CONFIG_DIR/skills/`).
- *   - Codex 0.169: `AGENTS.md` in the project; skills in
+ *   - Codex: `AGENTS.md` in the project; skills in
  *     `~/.agents/skills/<name>/SKILL.md`, frontmatter `name` (64 characters at
  *     most) and `description` both required.
- *   - Grok Build and Antigravity read the same two places as Codex (their
- *     documentation, 2026-12-30).
+ *   - Grok Build and Antigravity read the same two places as Codex.
  */
 
 import * as fs from 'node:fs';

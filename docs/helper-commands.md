@@ -95,5 +95,3 @@ Refer to it with `"apiKey": { "source": "exec", "provider": "aquaman_openai", "i
 ## If you are an agent
 
 The person approves each reference in the dialog `aquaman request <ref>` raises. Never run `aquaman get` yourself to read a value into the conversation.
-
-All four were run on macOS with a stand-in API: Claude Code 2.1.332, Codex 0.172.0, Hermes 0.23.4 and OpenClaw 2026.11.10.

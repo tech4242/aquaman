@@ -30,10 +30,10 @@ interface OpenClawPluginApi {
    * Why the host is calling register(). Only "full" is a real gateway load;
    * `plugins inspect` / `doctor` / `install` call it with "discovery" /
    * "tool-discovery" just to collect registrations. Absent on older hosts
-   * (treated as "full"). Verified on 2026.7.33 and 2026.9.1.
+   * (treated as "full").
    */
   registrationMode?: string;
-  /** Host runtime info. `version` is the gateway's own version (2026.7.33+ verified). */
+  /** Host runtime info. `version` is the gateway's own version. */
   runtime?: { version?: string };
   registerService(def: {
     id: string;

@@ -24,7 +24,7 @@
  * Resolve (a revoked declaration stops resolving). Otherwise a caller could
  * label `aquaman://github/token` as a copy to skip the scope.
  *
- * Verified against OpenShell 0.1.2 (2026-10-02): the gateway authenticates
+ * The gateway authenticates
  * nothing on the socket (only a user-agent header), so the socket's 0600 mode
  * is the boundary; it does not validate the submitted value's format; it
  * resolves about once per sandbox start, not per request; it never calls

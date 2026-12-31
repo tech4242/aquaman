@@ -23,7 +23,7 @@ updates:
     open-pull-requests-limit: 5
     ignore:
       # MAJORS POLICY: no automatic semver-major PRs for npm. Majors in this
-      # tree always need human migration (vitest 1->4, oxlint 0.x->1.x) or must
+      # tree always need human migration (vitest, oxlint, typescript) or must
       # track the runtime we actually run (@types/node vs CI's Node version) —
       # they are deliberate, scheduled chores. NOTE: this also suppresses
       # security-update PRs that would require a major; the alert stays visible
@@ -39,7 +39,7 @@ updates:
       # auth-profiles SQLite move). Host support moves deliberately via the
       # compat-watch process (CI pin bump + deep checks + ROADMAP notes), never
       # via auto-bump. (Claude Code and Hermes have no npm dep — their compat
-      # is protocol-level and verified against live docs at release time.)
+      # is protocol-level.)
       - dependency-name: openclaw
 
   # Python plugin (packages/hermes — zero runtime deps, covers dev/build tooling)

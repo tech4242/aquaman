@@ -74,7 +74,6 @@ aquaman does not write `openclaw.json` itself: it hands OpenClaw one patch (`ope
 - **OpenClaw 2026.11 and later** prints "can't verify where this plugin came from" and `openclaw plugins doctor` exits 1. The plugin still loads and routes.
 - **The proxy starts with the gateway**, so OpenClaw alone needs no login item. If `aquaman daemon` runs too, the gateway uses that one.
 - aquaman is not a sandbox. For a harder boundary, run the gateway as another OS user or in a sandbox.
-- Setup was run on OpenClaw 2026.6.10, 2026.10.33, 2026.11.10, 2026.11.35 and 2026.12.23.
 
 ## If you are an agent
 

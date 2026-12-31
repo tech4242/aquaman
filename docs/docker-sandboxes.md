@@ -45,7 +45,7 @@ sbx secret set-custom \
   --command "$(command -v node) $(command -v aquaman) get aquaman://stripe/secret_key"
 ```
 
-Since sbx 0.51 a custom secret without hosts is not substituted. Both forms were run with sbx 0.54.0.
+Since sbx 0.51 a custom secret without hosts is not substituted.
 
 ## Good to know
 

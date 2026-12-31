@@ -2,8 +2,7 @@
  * Channel egress routing for the OpenClaw Gateway (v0.15.0+).
  *
  * The plugin's `globalThis.fetch` interceptor covered channel traffic until
- * OpenClaw moved each channel onto its own undici dispatcher. Verified on
- * 2026.7.33 and 2026.9.1: Telegram, Discord and Matrix build a dispatcher per
+ * OpenClaw moved each channel onto its own undici dispatcher. Telegram, Discord and Matrix build a dispatcher per
  * request and never consult the global fetch, so the interceptor sees nothing
  * and the channel token is used straight from openclaw.json.
  *
@@ -23,10 +22,7 @@
  *
  * The token is not written into openclaw.json. `botToken` is set to a
  * reference to aquaman's secrets provider (`telegram/bot_token`), which the
- * resolver answers with the loopback token while `apiRoot` is the proxy. Run
- * on gateways 2026.6.10 and 2026.11.10 against a stand-in Bot API: `getMe`,
- * `getUpdates`, `setMyCommands` and `deleteWebhook` arrived at the configured
- * root with the loopback token in the path. An OpenClaw without the secrets
+ * resolver answers with the loopback token while `apiRoot` is the proxy.  An OpenClaw without the secrets
  * provider gets the token itself, as before.
  */
 

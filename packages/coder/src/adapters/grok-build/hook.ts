@@ -2,14 +2,12 @@
  * Grok Build's two programs. One command serves both; the spelling of the
  * event name says which one asks.
  *
- * Terminal program `grok` (run on 2.0.31 with a stand-in model): Claude
- * Code's form, with the shell tool called `run_terminal_command`. The
+ * Terminal program `grok`: Claude Code's form, with the shell tool called `run_terminal_command`. The
  * rewritten input replaces the whole one, and an `updatedToolOutput` needs the
  * shape of the `tool_response` that was sent. A hook that fails or times out
  * lets the call through.
  *
- * App (read in the code of 3.36.19 and the documentation, not run):
- * `preToolUse` for the tool `Shell`. Takes `permission`, `user_message`,
+ * App: `preToolUse` for the tool `Shell`. Takes `permission`, `user_message`,
  * `agent_message`, `updated_input` and `additional_context`; one of the wrong
  * type blocks the call. No `permission` leaves the question to the app. Shell
  * output cannot be replaced, so the handler warns.

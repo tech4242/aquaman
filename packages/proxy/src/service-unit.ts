@@ -14,8 +14,7 @@
  *
  * The system tools are run by absolute path with a fixed environment and an
  * argument array, never through a shell. Everything that touches the machine
- * comes in through `ServiceDeps`, so tests pass a fake runner and a temporary
- * home and never run `launchctl` or `systemctl`.
+ * comes in through `ServiceDeps`.
  *
  * What this is not: a boundary against software running as the same user,
  * which can write a launch agent itself.

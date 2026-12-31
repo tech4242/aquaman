@@ -105,7 +105,7 @@ And the server entry, with the script's absolute path:
 - A token that contains `"` or `\` would need escaping; `printf` does not do it.
 - `headersHelper` is a Claude Code setting.
 
-The forms on this page were run in Claude Code 2.1.327 and 2.1.330 with stand-in servers. Each connection or start is an entry in `aquaman audit tail`.
+Each connection or start is an entry in `aquaman audit tail`.
 
 ## If you are an agent
 

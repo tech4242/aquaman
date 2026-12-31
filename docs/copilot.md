@@ -37,4 +37,4 @@ A dialog waits 90 seconds for you to type the token, or to approve one already i
 - Injected values, and tokens in the output of other tools, are removed before the model reads them.
 - If the daemon is not running, the hook refuses shell commands in the project.
 - `aquaman scan` finds keys in `~/.copilot/mcp-config.json`, and with `--chats` in what you typed to Copilot CLI.
-- `aquaman coder doctor` checks the hooks and tells you when the sandbox is on. Run with Copilot CLI 1.0.129 and a stand-in for the model's API.
+- `aquaman coder doctor` checks the hooks and tells you when the sandbox is on.

@@ -46,7 +46,7 @@ aquaman move .env             # move the keys that can be moved
 - Keys for one service in the same folder share an address, so they move, and go back, together.
 - Do not deploy the file: on a server the variable holds that platform's own secret, as before.
 
-Run with stand-ins for the vendors: the OpenAI, Anthropic, Google Gen AI and LangChain libraries for Node and Python, the Vercel AI SDK, Next.js 16 and Vite 8. Stripe and GitHub clients work after a one-line change.
+This works with the OpenAI, Anthropic, Google Gen AI and LangChain libraries for Node and Python, the Vercel AI SDK, Next.js 16 and Vite 8. Stripe and GitHub clients work after a one-line change.
 
 ## Look after them
 
@@ -72,8 +72,8 @@ aquaman move openclaw         # the same, and the Telegram bot token
 aquaman reads the agent's settings once and asks you in a window. The agent's own program then changes them (`hermes config set`, `openclaw config patch`). Both take `--profile <name>`.
 
 - An address you set yourself is left alone, and so is its key.
-- **OpenClaw** needs its plugin first, and keeps a backup of its settings that still holds the old key. The command names the file; delete it once everything works. Run on versions 2026.7.33 to 2026.12.23.
-- **Hermes** has to be 0.21.4 or later. Run on 1.1.2.
+- **OpenClaw** needs its plugin first, and keeps a backup of its settings that still holds the old key. The command names the file; delete it once everything works.
+- **Hermes** has to be 0.21.4 or later.
 
 ### Connect one
 

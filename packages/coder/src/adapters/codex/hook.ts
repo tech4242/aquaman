@@ -1,5 +1,5 @@
 /**
- * Codex's form of the hook (learn.chatgpt.com/docs/hooks; run on 0.180.0).
+ * Codex's form of the hook (learn.chatgpt.com/docs/hooks).
  *   - The shell tool reports `tool_name: "Bash"` with its command in
  *     `tool_input.command`, whatever name the model used for it.
  *   - A rewrite is read only beside `permissionDecision: "allow"`, and only

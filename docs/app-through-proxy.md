@@ -49,8 +49,6 @@ slack = WebClient(
 
 aquaman adds `/v1` to the address for OpenAI and `/api` for Slack; `--base-path` sets it for anything else. If you give the Claude Agent SDK its own `env`, include both variables.
 
-Every client in the table except the Agent SDK is run in aquaman's tests as its own process, with a server in place of the vendor that checks it received the real key and never the token. The Agent SDK was run by hand (0.3.327).
-
 ## Which services can be routed
 
 | How the key is sent | Built in |

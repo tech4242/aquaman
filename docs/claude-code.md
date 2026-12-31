@@ -67,7 +67,7 @@ You allow each item in a dialog and type nothing. aquaman only reads the items; 
 
 - The hook rewrites each shell command (also those of the Monitor tool) to run under `aquaman-coder exec`, which fetches the project's keys from the daemon over a Unix socket and sets them for that command.
 - Injected values and common secret shapes are removed from the output before Claude sees it.
-- **The hook approves nothing.** Claude Code asks about each wrapped command. To let one run unasked, allow three things: the command itself, `Bash(aquaman-coder exec *)` and `Bash(exit)`. The last two alone let nothing through (run on Claude Code 2.1.358). Without the hook, do not allow `Bash(aquaman-coder exec *)`: it would cover every command behind the prefix.
+- **The hook approves nothing.** Claude Code asks about each wrapped command. To let one run unasked, allow three things: the command itself, `Bash(aquaman-coder exec *)` and `Bash(exit)`. The last two alone let nothing through. Without the hook, do not allow `Bash(aquaman-coder exec *)`: it would cover every command behind the prefix.
 
 ## Good to know
 

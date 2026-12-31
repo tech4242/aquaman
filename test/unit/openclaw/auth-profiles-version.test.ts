@@ -41,8 +41,8 @@ describe('openclawTooOld', () => {
 
 describe('OpenClaw 2.0 (2026.8.1+) gates', () => {
   // #114033: a legacy auth-profiles.json now BLOCKS providers
-  // (AUTH_PROFILE_MIGRATION_REQUIRED) instead of being ignored. Verified on
-  // 2026.9.1; 2026.7.33 still ignores it.
+  // (AUTH_PROFILE_MIGRATION_REQUIRED) instead of being ignored. An
+  // earlier version ignores it.
   it.each([
     ['2026.7.33', false],
     ['2026.7.99', false],

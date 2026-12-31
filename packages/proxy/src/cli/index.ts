@@ -1544,6 +1544,7 @@ openclaw
   .command('configure', { hidden: true })
   .description('Replaced by: aquaman openclaw setup')
   .allowUnknownOption()
+  .allowExcessArguments()
   .action(() => {
     console.error('OpenClaw is routed by its own config, not by environment variables. Run: aquaman openclaw setup');
     process.exit(1);
@@ -2935,9 +2936,8 @@ openclaw
           // plugins.allow is an allowlist for EVERY plugin, OpenClaw's own
           // included: on current gateways the anthropic/openai model providers
           // are stock plugins. Creating a list that holds only aquaman-plugin
-          // (what setup did through v0.14.x) blocked them, so every
-          // anthropic/* model became "Unknown model" (verified 2026-09-18 on
-          // 2026.7.33 and 2026.9.1). Append to an existing list; never create
+          // blocks them, and every anthropic/* model becomes "Unknown model".
+          // Append to an existing list; never create
           // a restrictive one on the user's behalf.
           if (Array.isArray(openclawConfig.plugins.allow)) {
             if (!openclawConfig.plugins.allow.includes('aquaman-plugin')) {
@@ -3489,9 +3489,9 @@ openclaw
             } else if (status.baseUrlProviders.length > 0) {
               console.log(`  ✓ ${aqua('Model routing')} through the proxy for ${status.baseUrlProviders.join(', ')}`);
               // A provider key exported in the gateway's environment wins over
-              // the configured SecretRef: verified live on OpenClaw 2026.11.3,
-              // the gateway sent $OPENAI_API_KEY itself to the loopback
-              // listener, which rejected it (401, no loopback token). The
+              // the configured SecretRef:
+              // the gateway sends $OPENAI_API_KEY itself to the loopback
+              // listener, which rejects it (401, no loopback token). The
               // real key is then in the agent process, and model calls fail.
               // Doctor can only see its own environment, so this is a note.
               const exported = status.baseUrlProviders

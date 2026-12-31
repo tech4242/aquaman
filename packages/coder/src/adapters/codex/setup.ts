@@ -2,7 +2,7 @@
  * Codex setup: writes PreToolUse + PostToolUse hooks for the shell
  * tool into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`).
  *
- * Read in openai/codex and run on 0.180.0:
+ * How Codex reads them:
  *   - hooks.json is `{ "hooks": { "<Event>": [ { matcher, hooks: [handler] } ] } }`
  *     and Codex rejects unknown fields, so nothing else is written into it.
  *   - The shell tool's hook name is `Bash`; a bare word matcher is exact.

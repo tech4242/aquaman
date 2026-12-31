@@ -92,4 +92,3 @@ S3 uploads the SDK sends as a stream (`UNSIGNED-PAYLOAD`) have no size limit. Fo
 - Requests are signed within your policy and the stored keys' IAM permissions.
 - A stored session token is used until you replace it; the proxy does not renew it.
 - In CI and production leave the endpoint variables unset.
-- **What was run:** the signer against ten cases of AWS's published Signature Version 4 test suite, and an app using the AWS SDK for JavaScript v3 (S3, DynamoDB, IAM, Bedrock Runtime) through a real proxy, with a local server in place of AWS that checks every signature.

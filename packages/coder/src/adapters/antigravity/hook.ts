@@ -1,7 +1,6 @@
 /**
- * Antigravity's form of the hook, run with its terminal program `agy` 1.6.5
- * and a stand-in model; its documentation says the app and the IDE read the
- * same hooks.
+ * Antigravity's form of the hook. Its terminal program `agy`, the app
+ * and the IDE read the same hooks.
  *   - The shell tool is `run_command` with its command in `CommandLine`, and
  *     `overwrite` is merged into the arguments.
  *   - No `decision` leaves the question to the host. `auto_approve` answers

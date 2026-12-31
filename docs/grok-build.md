@@ -58,4 +58,4 @@ Only with the hooks: without them the second rule covers every command behind th
 - Injected values are removed from output. In the terminal program so are tokens in the output of other tools; in the app aquaman can only warn.
 - If the daemon is not running, the hook refuses shell commands in the project.
 - `aquaman scan` finds keys in `~/.cursor/mcp.json` and `~/.grok/config.toml`, and in files of those names in your projects.
-- `aquaman coder doctor` checks the hooks. Run with `grok` 2.0.31 and a stand-in for the model's API.
+- `aquaman coder doctor` checks the hooks.

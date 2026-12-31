@@ -6,13 +6,12 @@
  *
  *   - The terminal program `grok` reads every `*.json` in `~/.grok/hooks/`
  *     (`$GROK_HOME/hooks/`), in Claude Code's nested form. The file here is
- *     aquaman's alone. Run on 2.0.31: hooks from the person's own directory
+ *     aquaman's alone. Hooks from the person's own directory
  *     need no trust step, the matcher `Bash` stands for its shell tool, and a
  *     handler without `timeout` is given 5 seconds.
  *   - The app reads `~/.cursor/hooks.json`: `{ version: 1, hooks: {
  *     preToolUse: [{ command, matcher, timeout }] } }`, handlers listed
- *     directly under the event. Read in the code of the app 3.36.19 and its
- *     documentation.
+ *     directly under the event.
  *
  * Other entries in the app's file are left as they are.
  */

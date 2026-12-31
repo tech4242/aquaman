@@ -3304,7 +3304,7 @@ export class CredentialProxy {
 /**
  * The longest path a Unix socket can be bound at: the kernel's address
  * structure holds 104 bytes on macOS and 108 on Linux, and a path that fills
- * it binds and accepts connections (run with Node 24 on both).
+ * it binds and accepts connections.
  */
 export const MAX_UNIX_SOCKET_PATH = process.platform === 'darwin' ? 104 : 108;
 

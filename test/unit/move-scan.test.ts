@@ -298,7 +298,7 @@ describe('scanForKeys', () => {
       expect(scan(true).keys).toEqual([]);
     });
 
-    // Forms as OpenClaw and `agy` 1.6.5 wrote them.
+    // Forms as OpenClaw and `agy` write them.
     const claw = (role: string, text: string): unknown => ({ type: 'message', id: 'a', message: { role, content: [{ type: 'text', text }] } });
     const agy = (source: string, type: string, content: string): unknown => ({ step_index: 0, source, type, status: 'DONE', content });
     const request = (text: string): string => `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnotes\n</ADDITIONAL_METADATA>`;

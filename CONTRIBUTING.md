@@ -23,6 +23,6 @@ By contributing you agree that your contribution is licensed under the project's
 - **A security control is tested by attacking it.** Tests under `test/compliance/` are tables with one row per attack. An attack the code does not stop stays in the table as an `it.fails` row whose name begins with `open:` and says what should happen; never weaken an assertion to make a row pass.
 - **Tests stay off the real machine.** A test that stores a credential uses the `encrypted-file` backend with its own `HOME` and `AQUAMAN_CONFIG_DIR`, never the real keychain or `~/.aquaman`, and never shows a real dialog.
 - **Style:** TypeScript in strict mode, checked by `oxlint` and `tsc`. A comment states the current rule and why, not the history of the code.
-- **Documentation says what was run.** A page states only what a test or a live run showed.
+- **Documentation says what aquaman does.** State only what you have checked, and leave out how you checked it.
 
 [AGENTS.md](AGENTS.md) describes the architecture and the rules for each part of the code in detail; read the section for the area you change.

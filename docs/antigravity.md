@@ -46,4 +46,4 @@ Only with the hooks: without them the second rule covers every command behind th
 - Injected values, and tokens in the output of other tools, are removed before the model reads them.
 - If the daemon is not running, the hook refuses shell commands in the project.
 - `aquaman scan` finds keys in `~/.gemini/config/mcp_config.json`, and in `.agents/mcp_config.json` in your projects.
-- `aquaman coder doctor` checks the hooks and tells you when the sandbox is on. Run with `agy` 1.6.5 and a stand-in for the model's API.
+- `aquaman coder doctor` checks the hooks and tells you when the sandbox is on.

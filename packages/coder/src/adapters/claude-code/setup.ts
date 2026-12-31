@@ -99,9 +99,8 @@ function realpathLoose(p: string): string {
  * `(remote unix-socket (subpath <entry>))`, matched against the socket's real
  * path: the entry covers the path itself or anything beneath it, after `~`
  * expansion. The entry has to be spelled as the real path. One that reaches
- * the socket through a symlink does not open it (run on Claude Code 2.1.332:
- * the entry worked only once every symlink in it was resolved), so it does
- * not count here either. Globs are not patterns there and do not count.
+ * the socket through a symlink does not open it, so it does not count
+ * here either. Globs are not patterns there and do not count.
  */
 export function socketAllowedByEntry(entry: string, socketPath: string): boolean {
   if (typeof entry !== 'string' || entry.length === 0 || /[*?[]/.test(entry)) return false;

@@ -8,8 +8,7 @@
  * provider env vars it already understands (`ANTHROPIC_BASE_URL`,
  * `OPENAI_BASE_URL`) plus a placeholder api_key that equals the loopback token.
  *
- * Hermes path conventions (verified against hermes_cli/runtime_provider.py and
- * agent/anthropic_adapter.py):
+ * Hermes path conventions:
  *   - Anthropic: base_url must end with `/anthropic`. Hermes special-cases that
  *     suffix into `anthropic_messages` api_mode; the Anthropic SDK then appends
  *     `/v1/messages`, yielding `/anthropic/v1/messages` at the proxy.
@@ -142,7 +141,7 @@ export function hermesSecretSourceRefs(homeDir: string = os.homedir(), stateDir:
  * The first Hermes whose `hermes config set` stores every UPPER_SNAKE name in
  * the profile's `.env`. An earlier one stores only names it lists or that end
  * in `_API_KEY`, `_TOKEN` or `_SECRET` there and puts the rest at the top of
- * `config.yaml` (run on 0.19.0: `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and
+ * `config.yaml` (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and
  * `AQUAMAN_LOOPBACK_URL` land in `config.yaml`), so for those versions the
  * settings are shown for a person to add and no command is run.
  */

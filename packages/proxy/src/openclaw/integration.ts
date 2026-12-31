@@ -67,8 +67,8 @@ export function openclawVersion(): string | null {
  * auth-profile move (openclaw/openclaw#114033): a legacy `auth-profiles.json`
  * beside the SQLite store now BLOCKS those providers with
  * AUTH_PROFILE_MIGRATION_REQUIRED ("requires legacy credential migration; run
- * openclaw doctor --fix") instead of being ignored. Verified on 2026.9.1; on
- * 2026.7.33 the file is still just ignored.
+ * openclaw doctor --fix") instead of being ignored. An
+ * earlier version ignores the file.
  */
 export function legacyAuthProfilesBlockProviders(version: string | undefined | null): boolean {
   return parseCalendarVersion(version) === null || calendarAtLeast(version, [2026, 8, 1]);
