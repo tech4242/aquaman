@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withoutTestNotes } from './release-notes-filter.mjs';
 
 const SITE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const REPO = path.resolve(SITE_DIR, '..');
@@ -73,6 +74,10 @@ export function prepareVersions() {
       const tar = git(['archive', '--format=tar', `v${version}`, ...present]);
       fs.mkdirSync(dir, { recursive: true });
       execFileSync('tar', ['-x', '-C', dir], { input: tar, stdio: ['pipe', 'ignore', 'ignore'] });
+      for (const name of fs.readdirSync(dir, { recursive: true })) {
+        const file = path.join(dir, name);
+        if (name.endsWith('.md') && fs.lstatSync(file).isFile()) fs.writeFileSync(file, withoutTestNotes(fs.readFileSync(file, 'utf-8')));
+      }
       kept.push(version);
     } catch {
       fs.rmSync(dir, { recursive: true, force: true });

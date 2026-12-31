@@ -82,7 +82,7 @@ One fix, for OpenClaw users whose Node was installed by a distribution package o
 - `aquaman openclaw doctor` has a "Secrets resolver" check. It fails, with the fix, when OpenClaw would not start the provider that is in `openclaw.json`; until now doctor reported the wiring as active in that state.
 - `aquaman-plugin` pins undici 7.30.5 (was 7.30.3).
 
-If you are affected, update and run `aquaman openclaw setup` once. Run with OpenClaw 2026.12.10 and a root-owned Node; the refusal itself was also seen on 2026.10.35.
+If you are affected, update and run `aquaman openclaw setup` once.
 
 ## 1.1.0
 
