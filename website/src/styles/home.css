@@ -99,7 +99,7 @@ html:has(.miami) { scroll-behavior: smooth; background: #251c54; }
 .cards b { display: block; margin-bottom: 3px; }
 .cards span { display: block; color: var(--soft); }
 .cards a { display: inline-block; margin-top: 10px; font-size: 0.94rem; }
-.cards pre { margin: 12px 0 0; padding: 11px 13px; background: var(--well) !important; font-size: 0.875rem; }
+.cards pre { margin: 12px 0 0; padding: 11px 13px; background: var(--well) !important; font-size: 0.875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cards pre code { font-size: 1em; }
 #get h2 { margin-bottom: 24px; }
 
@@ -140,8 +140,13 @@ html:has(.miami) { scroll-behavior: smooth; background: #251c54; }
 }
 @media (max-width: 1240px) { .sky .sun { top: 70px; width: 72px; height: 72px; } }
 @media (max-width: 960px) {
-  .agents { grid-template-columns: repeat(4, 1fr); }
-  .vaults { grid-template-columns: repeat(5, 1fr); }
+  /* Every row is full: four and three agents, five and four vaults. */
+  .agents { grid-template-columns: repeat(12, 1fr); }
+  .agents li { grid-column: span 3; }
+  .agents li:nth-child(n + 5) { grid-column: span 4; }
+  .vaults { grid-template-columns: repeat(20, 1fr); }
+  .vaults li { grid-column: span 4; }
+  .vaults li:nth-child(n + 6) { grid-column: span 5; }
   .cards.three { grid-template-columns: 1fr; }
 }
 @media (max-width: 46rem) {
@@ -166,11 +171,11 @@ html:has(.miami) { scroll-behavior: smooth; background: #251c54; }
   .water section { padding-top: 72px; }
   .water h2 { font-size: 1rem; }
   .fish, .chest, .beach .b, .beach .shell { display: none; }
-  .agents, .vaults { grid-template-columns: repeat(3, 1fr); }
+  .beach .crab { left: 19%; }
+  .beach .coral { right: 84px; }
   .cards { grid-template-columns: 1fr; }
   .env pre { font-size: 0.66rem; padding: 12px; }
-  .agents li:last-child { grid-column: 1 / -1; }
-  .cards pre { font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cards pre { font-size: 0.78rem; }
   .fit { padding: 18px; }
   .fit .wide { display: none; }
   .tall { display: block; }
@@ -180,6 +185,13 @@ html:has(.miami) { scroll-behavior: smooth; background: #251c54; }
   .tall ul { list-style: none; margin: 0; padding: 4px 16px; background: var(--well); border: 1px solid var(--line); border-radius: 10px; }
   .tall li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 7px 0; font-weight: 600; font-size: 0.94rem; }
   .deep { padding-bottom: 150px; }
+}
+@media (max-width: 34rem) {
+  /* Three, two and two agents; three rows of three vaults. */
+  .agents li { grid-column: span 4; }
+  .agents li:nth-child(n + 4) { grid-column: span 6; }
+  .vaults { grid-template-columns: repeat(3, 1fr); }
+  .vaults li:nth-child(n) { grid-column: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   .miami *, .miami *::before { animation: none !important; transition: none !important; }
