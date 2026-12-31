@@ -112,6 +112,15 @@ extension Store {
 
   /// What needs the person, the most pressing first. The menu shows the first three.
   public var todos: [Todo] {
+    if installing { return [] }
+    if missing {
+      return [
+        Todo(
+          title: "One more part to install", detail: "Aquaman needs its command line tool.",
+          button: "Open", urgent: true, shows: true
+        ) { s in s.page = .overview }
+      ]
+    }
     var out: [Todo] = []
     if let app = appVersion, let tool = vault?.version,
       tool.compare(app, options: .numeric) == .orderedAscending
@@ -301,6 +310,7 @@ extension Store {
   var newKeys: Vault? { vaults.first(where: \.newKeys) }
 
   public var headline: String {
+    if installing { return "Installing…" }
     if scan == nil && scanning { return "Looking…" }
     let n = todos.count
     return n > 0
@@ -310,6 +320,7 @@ extension Store {
         : scan != nil ? "All calm" : looked ? "Not looked yet" : "Welcome to the reef"
   }
   public var summary: String {
+    if settingUp { return "" }
     let kept = entries.filter(\.inVault).count
     let held = "\(plural(kept, "key")) in your vault"
     guard let scan else { return kept > 0 ? held : looked ? "" : "Let's see where your keys are." }

@@ -42,6 +42,9 @@ public struct MainWindow: View {
   }
 
   @ViewBuilder private var page: some View {
+    if store.settingUp && store.page != .feedback { SetupPage(store: store) } else { place }
+  }
+  @ViewBuilder private var place: some View {
     switch store.page {
     case .overview: Overview(store: store)
     case .keys: Keys(store: store)
@@ -68,7 +71,8 @@ struct Sidebar: View {
   @ObservedObject var store: Store
   var body: some View {
     VStack(alignment: .leading, spacing: 1) {
-      place(.overview, "Overview", "square.grid.2x2", count: store.todos.count)
+      place(
+        .overview, "Overview", "square.grid.2x2", count: store.settingUp ? 0 : store.todos.count)
       place(.keys, "Keys", "key", count: store.entries.count)
       place(.activity, "Activity", "list.bullet.rectangle", count: 0)
       ScrollView {
@@ -93,7 +97,9 @@ struct Sidebar: View {
       HStack(alignment: .firstTextBaseline, spacing: 7) {
         Dot(store.running ? .green : store.isOff ? .red : .secondary)
         VStack(alignment: .leading, spacing: 1) {
-          Text(store.running ? "Running on this Mac" : "Not running")
+          Text(
+            store.settingUp
+              ? "Setting up" : store.running ? "Running on this Mac" : "Not running")
           if let keys = store.keysAreIn { Text(keys) }
           if let version = store.appVersion {
             Text("v\(version)").font(.system(size: 10.5, weight: .medium)).monospacedDigit()
@@ -156,7 +162,9 @@ struct Sidebar: View {
     }.accessibilityLabel(a.title).accessibilityValue(state.text)
   }
   private func line<C: View>(_ page: Page, @ViewBuilder _ content: (Bool) -> C) -> some View {
-    let on = store.page == page
+    // Without the command only feedback has something to show, and the way back from it.
+    let off = store.settingUp && page != .feedback && store.page != .feedback
+    let on = store.page == page && !off
     return Button {
       store.page = page
     } label: {
@@ -164,7 +172,8 @@ struct Sidebar: View {
         .padding(.horizontal, 8).padding(.vertical, 5).contentShape(Rectangle())
         .foregroundStyle(on ? Color.white : .primary)
         .background(on ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6))
-    }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+    }.buttonStyle(.plain).disabled(off)
+      .accessibilityAddTraits(on ? .isSelected : [])
   }
 }
 

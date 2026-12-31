@@ -61,6 +61,16 @@ public struct Notice: Equatable {
   @Published public var filter: Entry.Filter = .all
   @Published public var chats: Bool { didSet { memory.set(chats, forKey: "chats") } }
 
+  /// The command is not on this Mac, so there is nothing to show yet.
+  @Published public private(set) var missing = false
+  /// What has to be there before it can be installed.
+  @Published private(set) var lacks: Lack?
+  @Published private(set) var installing = false
+  /// Why it was not installed, as Homebrew says it.
+  @Published private(set) var installFailed: String?
+  /// The command appears a moment before Homebrew has finished.
+  var settingUp: Bool { missing || installing }
+
   /// Called when an answer arrives that the person should see.
   public var attention: () -> Void = {}
   /// Opens the window.
@@ -74,14 +84,19 @@ public struct Notice: Equatable {
   /// Something changed while a scan was under way, so what it finds is out of date.
   private var again = false
   private let tool: Tool
+  private let installer: Installer
   private let memory: UserDefaults
   let appVersion: String?
   /// The most keys one question may show.
   nonisolated static let perQuestion = 10
   static let waits = "120"
 
-  public init(tool: Tool, memory: UserDefaults = .standard, appVersion: String? = nil) {
+  public init(
+    tool: Tool, installer: Installer = Homebrew(), memory: UserDefaults = .standard,
+    appVersion: String? = nil
+  ) {
     self.tool = tool
+    self.installer = installer
     self.memory = memory
     self.appVersion = appVersion
     chats = memory.bool(forKey: "chats")
@@ -100,6 +115,30 @@ public struct Notice: Equatable {
   var looked: Bool { scan != nil || memory.bool(forKey: "looked") }
   /// Something on this Mac depends on aquaman running, and it does not.
   public var isOff: Bool { vault != nil && !running && (used || !(scan?.moved.isEmpty ?? true)) }
+
+  // MARK: the command itself
+
+  /// Has Homebrew install the command, on the person's wish only.
+  func install() async {
+    guard !installing else { return }
+    installing = true
+    installFailed = nil
+    let end = await installer.install()
+    await refresh()
+    installing = false
+    if end == .stopped { return }
+    if !missing {
+      page = .overview
+      await lookAround()
+    } else if case .failed(let why) = end {
+      installFailed = why
+    } else {
+      installFailed = "It finished, and the command is not where it should be."
+    }
+    attention()
+  }
+  func stopInstalling() { installer.stop() }
+  func getDeveloperTools() { installer.getDeveloperTools() }
 
   // MARK: reading
 
@@ -305,8 +344,16 @@ public struct Notice: Equatable {
       // Without an answer from the vault the list is not known, which is not the same as empty.
       if now.error != nil, now.keys.isEmpty { now.keys = vault?.keys ?? [] }
       if now != vault { vault = now }
+      if missing { missing = false }
       if let v = vault, !v.keys.isEmpty || !v.agents.isEmpty { memory.set(true, forKey: "used") }
-    } catch { if notice == nil { show(error) } }
+    } catch ToolError.missing {
+      let now = installer.lacks()
+      if now != lacks { lacks = now }
+      if !missing { missing = true }
+    } catch {
+      if missing { missing = false }
+      if notice == nil { show(error) }
+    }
   }
 
   public func look() async {
@@ -563,7 +610,11 @@ public struct Notice: Equatable {
     }
   }
 
-  private func show(_ error: Error) { notice = Self.notice(for: error) }
+  private func show(_ error: Error) {
+    // A page of its own says that, from the reading of the keys.
+    if case ToolError.missing = error { return }
+    notice = Self.notice(for: error)
+  }
   private static func notice(for error: Error) -> Notice {
     Notice(.problem, error.localizedDescription, fix: (error as? ToolError)?.fix)
   }

@@ -38,7 +38,36 @@ memory.removePersistentDomain(forName: "sh.aquaman.snapshots")
 NSApplication.shared.setActivationPolicy(.accessory)
 Motion.on = false
 var finished = false
+/// The screens before the command is there.
+final class Nothing: Tool, Installer, @unchecked Sendable {
+  var lack: Lack?
+  var ends = false
+  func run(_ args: [String]) async throws -> Reply { throw ToolError.missing }
+  func lacks() -> Lack? { lack }
+  func install() async -> Installed {
+    while !ends { try? await Task.sleep(for: .milliseconds(20)) }
+    return .failed("The download was interrupted.")
+  }
+  func stop() {}
+  func getDeveloperTools() {}
+}
 Task { @MainActor in
+  let nothing = Nothing()
+  let first = Store(tool: nothing, installer: nothing, memory: memory, appVersion: "2.0.0")
+  for (lack, name) in [
+    (Lack.homebrew, "0-homebrew"), (.developerTools, "0-tools"), (nil, "0-install"),
+  ] {
+    nothing.lack = lack
+    await first.refresh()
+    draw(first, name)
+  }
+  draw(first, "0-menu", menu: true)
+  let installing = Task { await first.install() }
+  await Task.yield()
+  draw(first, "0-installing")
+  nothing.ends = true
+  await installing.value
+  draw(first, "0-failed")
   let store = Store(tool: CommandLineTool(path: CommandLine.arguments[1]), memory: memory)
   await store.open()
   await store.lookAround()

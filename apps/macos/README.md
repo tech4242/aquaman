@@ -12,7 +12,7 @@
 brew install tech4242/tap/aquaman tech4242/tap/aquaman-app
 ```
 
-The first name is the command, the second the app. The app alone is a signed disk image on the [releases page](https://github.com/tech4242/aquaman/releases); it needs the command beside it. macOS 14 or later.
+The first name is the command, the second the app. The app alone is a signed disk image on the [releases page](https://github.com/tech4242/aquaman/releases). When you press **Install** in it, it has Homebrew install the command. macOS 14 or later.
 
 ## What it shows
 
@@ -24,7 +24,7 @@ The first name is the command, the second the app. The app alone is a signed dis
 
 ## How it is built
 
-The app runs `aquaman … --json` and shows the answer. It has no field for a key, never receives one, and has no code that opens a network connection. Every question about a key is asked by the daemon in a window of its own. The app looks for keys only after you asked it to once.
+The app runs `aquaman … --json` and shows the answer. It has no field for a key, never receives one, and has no code that opens a network connection. The one other program it runs is Homebrew, to install the command when you press Install. Every question about a key is asked by the daemon in a window of its own. The app looks for keys only after you asked it to once.
 
 It runs the command inside the app (`Contents/Resources/engine/bin/aquaman`) if there is one, else the installed one, and says so when the versions differ.
 

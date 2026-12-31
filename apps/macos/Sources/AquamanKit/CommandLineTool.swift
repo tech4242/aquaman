@@ -27,7 +27,7 @@ public enum ToolError: LocalizedError {
   }
   public var fix: String? {
     switch self {
-    case .missing: return "brew install tech4242/tap/aquaman"
+    case .missing: return Homebrew.command
     case .old: return "brew upgrade aquaman"
     case .newer: return "brew upgrade --cask aquaman-app"
     case .stuck, .unclear: return nil
@@ -53,7 +53,7 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
     self.bundled = bundled
   }
 
-  static let folders = ["/opt/homebrew/bin", "/usr/local/bin"]
+  public static let folders = ["/opt/homebrew/bin", "/usr/local/bin"]
 
   public func run(_ args: [String]) async throws -> Reply {
     try await withCheckedThrowingContinuation { done in
