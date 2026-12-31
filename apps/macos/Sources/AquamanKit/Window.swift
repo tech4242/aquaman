@@ -97,9 +97,13 @@ struct Sidebar: View {
       HStack(alignment: .firstTextBaseline, spacing: 7) {
         Dot(store.running ? .green : store.isOff ? .red : .secondary)
         VStack(alignment: .leading, spacing: 1) {
-          Text(
-            store.settingUp
-              ? "Setting up" : store.running ? "Running on this Mac" : "Not running")
+          if store.settingUp {
+            Text("Setting up")
+          } else {
+            Text("aquaman proxy").fontWeight(.semibold).foregroundStyle(.primary)
+            Text(
+              store.starting ? "Starting…" : store.running ? "Running on this Mac" : "Not running")
+          }
           if let keys = store.keysAreIn { Text(keys) }
           if let version = store.appVersion {
             Text("v\(version)").font(.system(size: 10.5, weight: .medium)).monospacedDigit()
@@ -108,7 +112,12 @@ struct Sidebar: View {
               .accessibilityLabel("Version \(version)")
           }
         }.font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
-      }.padding(.horizontal, 8).padding(.vertical, 5)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+        // Beside the first line only, so that the others keep the whole width.
+        .overlay(alignment: .topTrailing) {
+          if store.canStart { StartButton(store: store).controlSize(.small) }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
     }
     // The window's own buttons sit above the list.
     .padding(EdgeInsets(top: 44, leading: 10, bottom: 8, trailing: 10))
@@ -340,12 +349,23 @@ struct Connections: View {
           store.newKeys?.name, vault.text, vault.dot
         ) {
           if let v = store.newKeys { store.page = .vault(v.name) }
+        } button: {
         }
         wire(store.running && store.vault?.error == nil, from: 0.5, to: 0.5).frame(width: 40)
         tile(
-          "On this Mac", "aquaman", nil, store.running ? "Running" : "Not running",
-          store.running ? .green : store.isOff ? .red : .secondary, main: true
-        ) { store.page = .activity }
+          "On this Mac", "aquaman proxy", nil,
+          store.starting ? "Starting…" : store.running ? "Running" : "Not running",
+          store.running ? .green : store.isOff ? .red : .secondary,
+          lit: store.running || store.starting
+        ) {
+          store.page = .activity
+        } button: {
+          if store.running {
+            StopButton(store: store)
+          } else if store.canStart {
+            StartButton(store: store, wide: true).buttonStyle(.borderedProminent)
+          }
+        }
         ZStack {
           // The lines in use lie on top of the others.
           ForEach([false, true], id: \.self) { on in
@@ -422,33 +442,34 @@ struct Connections: View {
   }
   private func tile(
     _ over: String, _ title: String, _ mark: String?, _ state: String, _ dot: Color,
-    main: Bool = false, open: @escaping () -> Void
+    lit: Bool = false, open: @escaping () -> Void, @ViewBuilder button: () -> some View
   ) -> some View {
-    Button(action: open) {
-      VStack(alignment: .leading, spacing: 3) {
-        Group {
-          if let mark {
-            Image(nsImage: Mark.image(mark, pixel: 2)).interpolation(.none)
-          } else {
-            AppMark()
+    VStack(spacing: 10) {
+      Button(action: open) {
+        VStack(alignment: .leading, spacing: 3) {
+          Group {
+            if let mark {
+              Image(nsImage: Mark.image(mark, pixel: 2)).interpolation(.none)
+            } else {
+              AppMark()
+            }
+          }.padding(.bottom, 5).accessibilityHidden(true)
+          Small(over)
+          Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Dot(dot)
+            Small(state)
           }
-        }.padding(.bottom, 5).accessibilityHidden(true)
-        Small(over)
-        Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-          Dot(dot)
-          Small(state)
-        }
-      }.padding(12).frame(width: 146, alignment: .leading).contentShape(Rectangle())
-        .background(
-          Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 11)
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: 11).strokeBorder(
-            main ? Color.teal.opacity(0.55) : .secondary.opacity(0.18))
-        )
-        .shadow(color: main ? .teal.opacity(0.22) : .black.opacity(0.06), radius: main ? 10 : 3)
-    }.buttonStyle(.plain)
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+      }.buttonStyle(.plain)
+      button()
+    }.padding(12).frame(width: 164)
+      .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
+      .overlay(
+        RoundedRectangle(cornerRadius: 11).strokeBorder(
+          lit ? Color.teal.opacity(0.55) : .secondary.opacity(0.18))
+      )
+      .shadow(color: lit ? .teal.opacity(0.22) : .black.opacity(0.06), radius: lit ? 10 : 3)
   }
   private func user(
     _ title: String, _ state: String?, _ dot: Color, open: @escaping () -> Void
@@ -461,6 +482,36 @@ struct Connections: View {
         if let state { Small(state) }
       }.lineLimit(1).padding(.horizontal, 10).frame(height: Self.row).contentShape(Rectangle())
     }.buttonStyle(.plain)
+  }
+}
+struct StartButton: View {
+  let store: Store
+  var wide = false
+  var body: some View {
+    Button {
+      Task { await store.start() }
+    } label: {
+      Text("Start").frame(maxWidth: wide ? .infinity : nil)
+    }.disabled(store.busy != nil).accessibilityLabel("Start the aquaman proxy")
+  }
+}
+/// Asks first when something would lose its keys.
+struct StopButton: View {
+  let store: Store
+  @State private var asks = false
+  var body: some View {
+    Button {
+      if store.needed { asks = true } else { Task { await store.stop() } }
+    } label: {
+      Text("Stop").frame(maxWidth: .infinity)
+    }.disabled(store.busy != nil).accessibilityLabel("Stop the aquaman proxy")
+      .confirmationDialog("Stop the aquaman proxy?", isPresented: $asks) {
+        Button("Stop", role: .destructive) { Task { await store.stop() } }
+      } message: {
+        Text(
+          "Apps and agents whose keys are in your vault cannot reach their services until it runs again."
+        )
+      }
   }
 }
 /// A line from one height to another, level at both ends.
@@ -777,8 +828,8 @@ struct VaultPage: View {
     } else if store.readingVault {
       Small("One moment…")
     } else if !store.running {
-      Small("aquaman has to run to read it.")
-      Button("Start aquaman") { Task { await store.start() } }.disabled(store.busy != nil)
+      Small("The aquaman proxy has to run to read it.")
+      StartButton(store: store)
     } else {
       // The list of all vaults is read through the main one, so that is the one that may ask.
       if store.vault?.vaultAsks == true, let main = store.vaults.first {
@@ -938,7 +989,7 @@ struct AgentPage: View {
               Small(
                 store.running
                   ? "Whether \(agent.title) may use your keys could not be read. A locked vault can be the reason."
-                  : "Start aquaman to see or change whether \(agent.title) may use your keys."
+                  : "Start the aquaman proxy to see or change whether \(agent.title) may use your keys."
               ).padding(13)
             }
             if agent.hasSwitch, let access = agent.access {
@@ -1283,7 +1334,7 @@ struct SettingsPage: View {
           VStack(spacing: 0) {
             Switch(
               "Start at login",
-              "Apps and agents whose keys are in your vault need aquaman running.",
+              "Apps and agents whose keys are in your vault need the aquaman proxy running.",
               isOn: Binding(
                 get: { store.vault?.daemon.startsAtLogin ?? false },
                 set: { on in Task { await store.setLogin(on) } })
@@ -1302,7 +1353,9 @@ struct SettingsPage: View {
           }
         }
         HStack {
-          Small("Quitting closes this window and the menu. aquaman goes on working for your apps.")
+          Small(
+            "Quitting closes this window and the menu. The aquaman proxy goes on working for your apps."
+          )
           Spacer()
           Button("Quit") { Outside.quit() }
         }

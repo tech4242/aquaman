@@ -19,7 +19,7 @@ struct FoundDetail: View {
     case "move":
       FromTo(store: store, key: key)
       Text(
-        "The file gets a local token in its place: a stand-in that works only on this Mac, and only while aquaman runs. The app needs no change."
+        "The file gets a local token in its place: a stand-in that works only on this Mac, and only while the aquaman proxy runs. The app needs no change."
       ).fixedSize(horizontal: false, vertical: true)
       if let c = key.change { BeforeAfter(file: key.places.first?.file ?? "", change: c) }
       Main("Move to your vault", store) { await store.move([key]) }
@@ -102,7 +102,7 @@ struct BeforeAfter: View {
         }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
       }
       Small(
-        "Every other line stays as it is. The new value works only on this Mac, only for this service, and only while aquaman runs."
+        "Every other line stays as it is. The new value works only on this Mac, only for this service, and only while the aquaman proxy runs."
       )
     }
   }

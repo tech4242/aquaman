@@ -381,7 +381,8 @@ extension Script {
         "Hermes can read your OpenAI key", "The activity log was changed",
         "2 keys can move to your vault now",
         "1 project file no longer holds aquaman's stand-in",
-        "OpenClaw kept a backup with an old key", "aquaman does not start when you log in",
+        "OpenClaw kept a backup with an old key",
+        "The aquaman proxy does not start when you log in",
       ])
     XCTAssertEqual(store.todos.map(\.urgent), [true, true, false, false, false, false])
     XCTAssertEqual(store.headline, "6 things to look at")

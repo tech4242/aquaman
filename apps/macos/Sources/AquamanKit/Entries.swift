@@ -134,7 +134,7 @@ extension Store {
     if isOff {
       out.append(
         Todo(
-          title: "aquaman is not running",
+          title: "The aquaman proxy is not running",
           detail: "Apps whose keys are in your vault cannot reach their services.", button: "Start",
           urgent: true
         ) { s in Task { await s.start() } })
@@ -267,8 +267,8 @@ extension Store {
     if let v = vault, used, !v.daemon.startsAtLogin, v.daemon.canStartAtLogin {
       out.append(
         Todo(
-          title: "aquaman does not start when you log in",
-          detail: "After a restart, your apps cannot reach their services until you open it.",
+          title: "The aquaman proxy does not start when you log in",
+          detail: "After a restart, your apps cannot reach their services until it runs.",
           button: "Turn on", urgent: false
         ) { s in Task { await s.setLogin(true) } })
     }
@@ -359,7 +359,7 @@ extension Store {
   /// How the vault is, as far as aquaman said.
   var vaultState: (text: String, dot: Color) {
     guard let v = vault else { return ("One moment…", .secondary) }
-    if !v.daemon.running { return ("Not known while aquaman is off", .secondary) }
+    if !v.daemon.running { return ("Opens with the proxy", .secondary) }
     return v.error == nil ? ("Open", .green) : ("Needs a look", .red)
   }
   /// One of them. Only the main one is opened by every look, so of another it is said that it is used, not how it

@@ -57,10 +57,10 @@ import XCTest
     defer { menu.close() }
     script.held = ["start"]
     let starting = Task { await store.start() }
-    try await menu.expect("Starting aquaman…")
+    try await menu.expect("Starting the aquaman proxy…")
     script.held = []
     await starting.value
-    try await menu.gone("Starting aquaman…")
+    try await menu.gone("Starting the aquaman proxy…")
   }
 
   /// The app as it is started by hand, with its window open.

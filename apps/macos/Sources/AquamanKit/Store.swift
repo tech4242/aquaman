@@ -113,8 +113,17 @@ public struct Notice: Equatable {
   var running: Bool { vault?.daemon.running ?? false }
   var used: Bool { memory.bool(forKey: "used") }
   var looked: Bool { scan != nil || memory.bool(forKey: "looked") }
-  /// Something on this Mac depends on aquaman running, and it does not.
-  public var isOff: Bool { vault != nil && !running && (used || !(scan?.moved.isEmpty ?? true)) }
+  /// Something on this Mac gets its keys through the proxy.
+  var needed: Bool {
+    !(scan?.moved.isEmpty ?? true) || !projects.isEmpty || !(vault?.agents.isEmpty ?? true)
+      || (agents ?? []).contains { $0.connected == true && $0.access != "off" }
+  }
+  /// It is needed and does not run, which is a problem. Without the first it is only off.
+  public var isOff: Bool { vault != nil && !running && needed }
+  var starting: Bool { busy == Self.startingIt }
+  static let startingIt = "Starting the aquaman proxy…"
+  /// Whether it can be started, as far as is known.
+  var canStart: Bool { vault != nil && !running && !starting }
 
   // MARK: the command itself
 
@@ -424,7 +433,19 @@ public struct Notice: Equatable {
     return true
   }
 
-  public func start() async { await working("Starting aquaman…") { _ = try await started() } }
+  public func start() async { await working(Self.startingIt) { _ = try await started() } }
+
+  /// Until the person starts it, or does something that needs it.
+  func stop() async {
+    await working("Stopping the aquaman proxy…") {
+      let r = try await tool.ask(Outcome.self, ["stop", "--json"])
+      if r.ok == true {
+        memory.set(false, forKey: "used")
+      } else {
+        notice = Notice(.problem, r.error ?? Self.notUnderstood, fix: r.fix)
+      }
+    }
+  }
 
   public func move(_ keys: [FoundKey]) async {
     var changed = false

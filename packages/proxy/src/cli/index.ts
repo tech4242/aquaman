@@ -1205,18 +1205,33 @@ openclaw
 program
   .command('stop')
   .description('Stop the credential proxy daemon')
-  .action(async () => {
+  .option('--json', 'Output machine-readable JSON (never asks)')
+  .action(async (options) => {
+    const json = Boolean(options.json);
+    const say = (line: string): void => { if (!json) console.log(line); };
+    /** What was done, for a program: `stopped` is false when nothing was running. */
+    const answer = (result: { ok: boolean; stopped: boolean; error?: string; fix?: string }): void => {
+      if (json) console.log(JSON.stringify(result));
+      if (!result.ok) process.exitCode = 1;
+    };
     const pid = readPidFile();
+    // Without a daemon of its own there can still be one that an OpenClaw gateway started.
+    const nothing = async (): Promise<void> => {
+      if (json && (await proxyPid(path.join(getConfigDir(), 'proxy.sock'))) !== null) {
+        return answer({ ok: false, stopped: false, error: 'The proxy that is running was started by another program', fix: 'Stop the program that started it, such as the OpenClaw gateway' });
+      }
+      answer({ ok: true, stopped: false });
+    };
 
     if (!pid) {
-      console.log('No daemon PID file found. Daemon may not be running.');
-      return;
+      say('No daemon PID file found. Daemon may not be running.');
+      return nothing();
     }
 
     if (!isProcessRunning(pid)) {
-      console.log(`Daemon (PID ${pid}) is not running. Cleaning up stale PID file.`);
+      say(`Daemon (PID ${pid}) is not running. Cleaning up stale PID file.`);
       removePidFile();
-      return;
+      return nothing();
     }
 
     // A pid file is a number in a file: the process it names may have exited
@@ -1230,6 +1245,7 @@ program
       const found = serving === null
         ? `No proxy on ${sockPath} says which process it is (none answered in time, or it is busy), so process ${pid} from the PID file cannot be confirmed to be the daemon.`
         : `The proxy on ${sockPath} is process ${serving}, not process ${pid} from the PID file.`;
+      if (json) return answer({ ok: false, stopped: false, error: found, fix: 'aquaman stop' });
       if (!(process.stdin.isTTY && process.stdout.isTTY)) {
         console.error(found);
         console.error(`Nothing was stopped. Fix: check what process ${pid} is (ps -p ${pid}) and stop it yourself, or run aquaman stop in a terminal.`);
@@ -1238,19 +1254,19 @@ program
       }
       console.log(found);
       const rl = (await import('node:readline')).createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await new Promise<string>((resolve) => {
+      const typed = await new Promise<string>((resolve) => {
         rl.once('close', () => resolve(''));
         rl.question(`Stop process ${pid} anyway? [y/N] `, resolve);
       });
       rl.close();
-      if (answer.trim().toLowerCase() !== 'y') {
+      if (typed.trim().toLowerCase() !== 'y') {
         console.log('Nothing was stopped.');
         process.exitCode = 1;
         return;
       }
     }
 
-    console.log(`Stopping daemon (PID ${pid})...`);
+    say(`Stopping daemon (PID ${pid})...`);
     try {
       process.kill(pid, 'SIGTERM');
 
@@ -1262,7 +1278,7 @@ program
       }
 
       if (isProcessRunning(pid)) {
-        console.log('Daemon did not stop gracefully, sending SIGKILL...');
+        say('Daemon did not stop gracefully, sending SIGKILL...');
         process.kill(pid, 'SIGKILL');
       }
 
@@ -1271,9 +1287,11 @@ program
       if (serving === pid || serving === null) {
         try { fs.unlinkSync(sockPath); } catch { /* already removed */ }
       }
-      console.log('Daemon stopped.');
+      say('Daemon stopped.');
+      answer({ ok: true, stopped: true });
     } catch (err) {
-      console.error('Failed to stop daemon:', err);
+      if (!json) console.error('Failed to stop daemon:', err);
+      else answer({ ok: false, stopped: false, error: 'The proxy could not be stopped', fix: 'aquaman stop' });
     }
   });
 
@@ -2281,7 +2299,7 @@ async function bringUp(result: Record<string, any>, say: (line: string) => void,
     result.fix = `A person runs ${restartFor !== null ? '\`aquaman stop\`, then ' : ''}\`aquaman daemon\` in a terminal of their own and approves 1Password once there, then this command is run again. For a daemon with no terminal, use a 1Password service account (OP_SERVICE_ACCOUNT_TOKEN)`;
     if (replaceOthers) {
       // `aquaman start` is a person's command and the Mac app's button: the fix is what they paste.
-      result.error = 'With 1Password, aquaman has to run in a terminal window that stays open. Started from here, 1Password would ask for Touch ID on every read. Paste this into Terminal and approve 1Password there';
+      result.error = 'With 1Password, the aquaman proxy has to run in a terminal window that stays open. Started from here, 1Password would ask for Touch ID on every read. Paste this into Terminal and approve 1Password there';
       result.fix = restartFor !== null ? 'aquaman stop; aquaman daemon' : 'aquaman daemon';
     }
     result.human_steps.push('run `aquaman daemon` in a terminal of your own and approve the 1Password prompt there (an agent cannot do this step)');

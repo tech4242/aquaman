@@ -773,8 +773,8 @@ import XCTest
     ]
     await store.lookAround()
     try await screen.press("Mac Keychain")
-    try await screen.expect("Not known while aquaman is off", "aquaman has to run to read it.")
-    try await screen.press("Start aquaman")
+    try await screen.expect("Opens with the proxy", "The aquaman proxy has to run to read it.")
+    try await screen.press("Start the aquaman proxy")
     try await screen.expect("Needs a look", "The vault is locked", "aquaman unlock")
     XCTAssertEqual(asked("vault").count, 0)
   }
@@ -953,7 +953,7 @@ import XCTest
     script.answers["scan --json"] = Say.scan(
       unread: #"{"denied":["/p/private"],"size":0,"time":false}"#)
     await store.lookAround(again: true)
-    try await screen.expect("aquaman is not running", "Not running")
+    try await screen.expect("The aquaman proxy is not running", "Not running")
     try await screen.press("Start")
     try await screen.expect(
       "Running", "Open", "The activity log checks out", "Running on this Mac"
@@ -966,6 +966,40 @@ import XCTest
     try await screen.expect("Starts when you log in")
     XCTAssertEqual(outer.login, [true])
     try await screen.until("the agent's line") { screen.has("OpenClaw") }
+  }
+
+  func testTheProxyIsStartedAndStoppedWhenNothingNeedsIt() async throws {
+    script.answers["keys --json"] = Say.keys(running: false)
+    script.after["start"] = ["keys --json": Say.keys()]
+    script.answers["stop --json"] = (0, #"{"ok":true,"stopped":true}"#)
+    script.after["stop"] = ["keys --json": Say.keys(running: false)]
+    await store.lookAround()
+    try await screen.expect("aquaman proxy", "Not running", "Opens with the proxy")
+    XCTAssertFalse(store.isOff, "off, and nothing is missing it")
+    try await screen.gone("The aquaman proxy is not running")
+    try await screen.press("Start the aquaman proxy")
+    try await screen.expect("Running on this Mac")
+    try await screen.gone("Start the aquaman proxy")
+    XCTAssertTrue(memory.bool(forKey: "used"))
+    try await screen.press("Stop the aquaman proxy")
+    try await screen.expect("Not running")
+    XCTAssertFalse(memory.bool(forKey: "used"), "it stays off when the app is opened again")
+  }
+
+  func testAStartOrStopThatIsRefusedSaysWhy() async throws {
+    script.answers["keys --json"] = Say.keys(running: false)
+    script.answers["start --json"] = (
+      1, #"{"ok":false,"error":"With 1Password it needs a window","fix":"aquaman daemon"}"#
+    )
+    await store.lookAround()
+    try await screen.press("Start the aquaman proxy")
+    try await screen.expect("With 1Password it needs a window", "aquaman daemon")
+    script.answers["keys --json"] = Say.keys()
+    script.answers["stop --json"] = (1, #"{"ok":false,"error":"Another program started it"}"#)
+    memory.set(true, forKey: "used")
+    await store.stop()
+    try await screen.expect("Another program started it")
+    XCTAssertTrue(memory.bool(forKey: "used"))
   }
 
   func testAProblemOfTheVaultHasACommandASentenceOrAnotherTry() async throws {

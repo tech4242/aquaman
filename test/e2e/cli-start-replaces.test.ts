@@ -78,6 +78,18 @@ describe('aquaman start beside another proxy', () => {
     } finally { child.kill('SIGTERM'); }
   }, 60_000);
 
+  it('stop says whether it stopped something', async () => {
+    await start({ status: 'ok', version: '2' }, true);
+    expect(await run('stop')).toMatchObject({ code: 0, json: { ok: true, stopped: true } });
+    expect(await run('stop')).toEqual({ code: 0, json: { ok: true, stopped: false } });
+    await start({ status: 'ok', version: '2', role: 'openclaw' }, false);
+    expect(await run('stop')).toMatchObject({ code: 1, json: { ok: false, stopped: false, fix: expect.stringContaining('OpenClaw gateway') } });
+    // The number in the file is a process that does not answer as the proxy.
+    fs.writeFileSync(path.join(home, 'daemon.pid'), String(process.pid));
+    expect(await run('stop')).toMatchObject({ code: 1, json: { ok: false, fix: 'aquaman stop' } });
+    expect(other.exitCode).toBeNull();
+  }, 60_000);
+
   it('ends nothing it cannot be sure of', async () => {
     await start({ status: 'ok', version: '1.1.3' }, false);
     expect(await run('start')).toMatchObject({ code: 1, json: { ok: false, fix: expect.stringContaining('aquaman stop') } });

@@ -16,6 +16,9 @@
   "start": [
     "--json"
   ],
+  "stop": [
+    "--json"
+  ],
   "scan": [
     "--chats",
     "--json"
