@@ -244,6 +244,60 @@ public struct Notice: Equatable {
   func useForNewKeys(_ v: Vault) async {
     await change(v, "use", "used") { _ in "Keys you move from now on go to \(v.title)." }
   }
+  /// The places inside a vault. Reading them can make the vault ask the person, so it is done on their wish only.
+  func places(in v: Vault) async -> PlacesReply {
+    do {
+      let r = try await tool.ask(PlacesReply.self, ["vault", "place", "--vault", v.name, "--json"])
+      if r.folders != nil || r.error != nil { return r }
+      return PlacesReply(error: Self.notUnderstood)
+    } catch {
+      let n = Self.notice(for: error)
+      return PlacesReply(error: n.text, fix: n.fix)
+    }
+  }
+  /// Has new keys of a vault stored in one place inside it, and moves the stored ones along if wanted.
+  func place(_ v: Vault, _ place: String, make: Bool, along: Bool) async {
+    await moving(
+      ["vault", "place", place, "--vault", v.name] + (make ? ["--create"] : [])
+        + (along ? [] : ["--keep-stored"]), done: "placed"
+    ) { r in
+      let moved = r.results?.filter { $0.status == "moved" }.count ?? 0
+      return "New keys go to “\(r.folder ?? place)” in \(v.title)."
+        + (moved > 0 ? " \(plural(moved, "key")) moved there." : "")
+    }
+  }
+  /// Moves one stored key to another place in its vault.
+  func moveTo(_ key: VaultReply.Held, _ place: String, make: Bool) async {
+    await moving(
+      ["vault", "move", key.id, place] + (make ? ["--create"] : []), done: "moved"
+    ) { r in "\(serviceName(key.service)) · \(key.key) is in “\(r.folder ?? place)” now." }
+  }
+  private func moving(_ args: [String], done: String, said: (Outcome) -> String) async {
+    await working("Answer the question that just appeared…") {
+      guard try await started() else { return }
+      let (r, not) = try await act(args + ["--timeout", Self.waits], done: done)
+      if let not, r.status != "partly" {
+        notice = not
+        return
+      }
+      let all = r.results ?? []
+      let stayed = all.filter { $0.status == "failed" }
+      let copies = r.copyLeft == true ? 1 : all.filter { $0.copyLeft == true }.count
+      var text = said(r)
+      if let first = stayed.first {
+        text +=
+          " \(plural(stayed.count, "key")) stayed where \(stayed.count == 1 ? "it was" : "they were"): \(first.error ?? "")."
+      }
+      if copies > 0 {
+        text +=
+          " The vault did not delete the old copy of \(plural(copies, "key")). Delete it there yourself."
+      }
+      notice = Notice(
+        stayed.isEmpty && copies == 0 ? .done : .problem, text, fix: stayed.first?.fix)
+    }
+    attention()
+    await readVault()
+  }
   func remove(_ v: Vault) async {
     await change(v, "remove", "removed") { _ in
       "\(v.title) is no longer used. What is in it stays in it, and works again when you add it again."
@@ -525,7 +579,8 @@ public struct Notice: Equatable {
     return ok
   }
 
-  public func move(_ keys: [FoundKey]) async {
+  /// `to` is what `aquaman move` is given, when it is not where new keys go.
+  public func move(_ keys: [FoundKey], to: String? = nil, forProject: Bool = false) async {
     var changed = false
     let open = selected
     await working("Answer the question that just appeared…") {
@@ -534,7 +589,9 @@ public struct Notice: Equatable {
       var moved = 0
       var still: [String] = []
       for part in Self.questions(targets) {
-        let (r, not) = try await act(["move"] + part + ["--timeout", Self.waits], done: "moved")
+        let (r, not) = try await act(
+          ["move"] + part + (to.map { ["--to", $0] + (forProject ? ["--for-project"] : []) } ?? [])
+            + ["--timeout", Self.waits], done: "moved")
         moved += r.results?.filter { $0.status == "moved" }.count ?? 0
         for one in r.results ?? [] {
           if let lines = one.still, let file = one.file {
@@ -743,7 +800,10 @@ private let plain = Set(
 
 /// An agent host as it is written: "openclaw" is OpenClaw.
 func hostTitle(_ host: String) -> String {
-  ["openclaw": "OpenClaw", "hermes": "Hermes"][host] ?? host
+  [
+    "openclaw": "OpenClaw", "hermes": "Hermes", "claude-code": "Claude Code", "codex": "Codex",
+    "grok-build": "Grok Build", "antigravity": "Antigravity", "copilot": "Copilot CLI",
+  ][host] ?? host
 }
 
 /// A path as a person reads it.

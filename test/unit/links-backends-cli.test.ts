@@ -100,10 +100,9 @@ describe('OnePasswordStore.readLinked', () => {
   it('an item aquaman wrote is not read under a second name, and `op` is not run', async () => {
     const store = new OnePasswordStore({ vault: 'aquaman' });
     await expect(store.readLinked(locator('1password', 'op://aquaman/aquaman-anthropic-api_key/credential'))).rejects.toThrow(/aquaman itself wrote/);
+    // Keys of aquaman can be in any of the person's vaults, and op does not look at the case.
+    await expect(store.readLinked(locator('1password', 'op://Private/Aquaman-anthropic-api_key/credential'))).rejects.toThrow(/aquaman itself wrote/);
     expect(callsAfter(2)).toEqual([]);
-    // The same item name in another vault is the user's own.
-    mockSpawnSync.mockReturnValueOnce(ok('theirs'));
-    expect(await store.readLinked(locator('1password', 'op://Private/aquaman-anthropic-api_key/credential'))).toBe('theirs');
   });
 });
 

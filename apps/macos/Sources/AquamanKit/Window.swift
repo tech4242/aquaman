@@ -765,6 +765,8 @@ struct VaultPage: View {
   @ObservedObject var store: Store
   let vault: Vault
   @State private var leaving = false
+  @State private var choosing = false
+  @State private var moving: VaultReply.Held?
   var body: some View {
     VStack(spacing: 0) {
       Bar(vault.title, mark: vault.name) {
@@ -784,6 +786,8 @@ struct VaultPage: View {
       }
       PageBody { if vault.used { inUse } else { offer } }
     }.task(id: store.running) { await store.readVault() }
+      .sheet(isPresented: $choosing) { PlaceSheet(store: store, vault: vault, key: nil) }
+      .sheet(item: $moving) { PlaceSheet(store: store, vault: vault, key: $0) }
   }
 
   // MARK: one in use
@@ -801,7 +805,18 @@ struct VaultPage: View {
           let n = Notice(.problem, e, fix: store.vault?.fix)
           Step(e, n.fix.map { [$0] } ?? [])
         }
-        if store.vaults.count > 1 {
+        if let word = vault.word, vault.newKeys {
+          Divider()
+          Line(
+            vault.folder.map { "New keys go to “\($0)”" }
+              ?? "New keys go to the \(word) in your settings",
+            "A \(word) in your \(vault.title)"
+          ) {
+            Button("Change…") { choosing = true }.disabled(!ready)
+          }.padding(13)
+        }
+        // Said by the line above already, for a vault that has places.
+        if store.vaults.count > 1, !vault.newKeys || vault.word == nil {
           Divider()
           Line(
             vault.newKeys ? "New keys go here" : "New keys go to \(store.newKeys?.title ?? "")",
@@ -824,11 +839,34 @@ struct VaultPage: View {
       if held.isEmpty {
         Small("No key yet.")
       } else {
-        Rows(held) { h in
-          Row(
-            title: "\(serviceName(h.service)) · \(h.key)", detail: store.users(of: h),
-            dot: h.lastUsed == nil ? .secondary : .green, note: usage(h.lastUsed, h.usesToday),
-            open: nil)
+        // By the place inside the vault, the one that new keys go to first.
+        let groups = Dictionary(grouping: held) {
+          vault.word == nil ? now : $0.linked ? "Your own items" : $0.folder ?? home
+        }
+        let first = { (a: String, b: String) in a == now || (b != now && a < b) }
+        ForEach(groups.keys.sorted(by: first), id: \.self) { place in
+          if groups.count > 1 || place != now {
+            HStack(spacing: 7) {
+              Text(place).font(.system(size: 12.5, weight: .semibold))
+              if place == now, vault.newKeys {
+                Text("New keys").font(.system(size: 10.5, weight: .medium)).foregroundStyle(.teal)
+                  .padding(.horizontal, 7).padding(.vertical, 2)
+                  .background(.teal.opacity(0.15), in: .capsule)
+              }
+            }.padding(.top, 4)
+          }
+          Rows(groups[place] ?? []) { h in
+            HStack(spacing: 0) {
+              Row(
+                title: "\(serviceName(h.service)) · \(h.key)", detail: store.users(of: h),
+                dot: h.lastUsed == nil ? .secondary : .green, note: usage(h.lastUsed, h.usesToday),
+                open: nil)
+              if vault.word != nil, !h.linked {
+                Button("Move…") { moving = h }.controlSize(.small).padding(.trailing, 11)
+                  .disabled(!ready).accessibilityLabel("Move \(serviceName(h.service)) · \(h.key)")
+              }
+            }
+          }
         }
       }
       HStack {
@@ -852,6 +890,11 @@ struct VaultPage: View {
       Button("Show what it holds") { Task { await store.readVault(wanted: true) } }
     }
   }
+
+  private var ready: Bool { store.busy == nil && vault.locked != true }
+  /// What the keys without a place of their own are under.
+  private var home: String { "The \(vault.word ?? "one") in your settings" }
+  private var now: String { vault.folder ?? home }
 
   // MARK: one that could be added
 
@@ -889,42 +932,57 @@ struct VaultPage: View {
 
 struct ActivityPage: View {
   @ObservedObject var store: Store
-  @State private var who = "All"
+  @State private var shown = "All"
+  /// The filters a line is found under.
+  private static func groups(_ a: Activity) -> [String] {
+    (a.agent != nil || a.caller.hasPrefix("agent:")
+      ? [who(a)] : a.caller.hasPrefix("project:") ? ["Projects"] : [])
+      + (a.result == "blocked" ? ["Blocked"] : [])
+  }
+  /// Only what is in the log: the agents by name, then the projects, then what was blocked.
+  static func filters(_ all: [Activity]) -> [String] {
+    let found = Set(all.flatMap(groups))
+    let last = ["Projects", "Blocked"]
+    return ["All"] + found.subtracting(last).sorted() + last.filter(found.contains)
+  }
   var body: some View {
     let all = store.activity ?? []
-    let agents = store.here.filter(\.hasSwitch).map(\.title)
-    let mine = all.filter { a in
-      who == "All"
-        || (who == "Blocked"
-          ? a.result == "blocked"
-          : who == "Projects"
-            ? a.caller.hasPrefix("project:") : a.caller == "agent:\(who.lowercased())")
-    }
+    let filters = Self.filters(all)
+    // What it was set to can be gone from the log.
+    let on = filters.contains(shown) ? shown : "All"
+    let mine = all.filter { on == "All" || Self.groups($0).contains(on) }
     VStack(spacing: 0) {
       Bar("Activity") {
-        Picker("Show", selection: $who) {
-          ForEach(["All", "Projects"] + agents + ["Blocked"], id: \.self) { Text($0).tag($0) }
-        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+        if filters.count > 1 {
+          Picker("Show", selection: Binding(get: { on }, set: { shown = $0 })) {
+            ForEach(filters, id: \.self) { Text($0).tag($0) }
+          }.pickerStyle(.segmented).labelsHidden().fixedSize()
+        }
       }
       if mine.isEmpty {
         Empty(
           store.activity == nil
             ? (store.activityFailed ? "The activity log could not be read." : "One moment…")
-            : who == "All" ? "Nothing has used your keys yet." : "Nothing here.")
+            : "Nothing has used your keys yet.")
       } else {
         ActivityTable(entries: mine).padding(.horizontal, 12).padding(.top, 8)
       }
       Divider()
       Small(
-        "Every request that used a key, and what aquaman blocked. Keys and message contents are never written down."
+        "Every request that used a key, every command that was given one, and what aquaman blocked. Keys and message contents are never written down."
       ).padding(10)
     }
   }
 }
 
-/// The host a request was sent to. What was blocked went nowhere.
+/// The host a request was sent to, or the command a key was given to. What was blocked went nowhere.
 func wentTo(_ a: Activity) -> String {
-  a.to ?? (a.kind != "request" ? "" : a.sent == true ? "Your own service" : "Not sent")
+  if let to = a.to { return to }
+  return switch a.kind {
+  case "request": a.sent == true ? "Your own service" : "Not sent"
+  case "read": a.result == "ok" ? "A command" + (a.project.map { " in \($0)" } ?? "") : "Not given"
+  default: "–"
+  }
 }
 
 struct ActivityTable: View {
@@ -933,10 +991,12 @@ struct ActivityTable: View {
     Table(entries) {
       TableColumn("Time") { Text(clock($0.at)).monospacedDigit().foregroundStyle(.secondary) }
         .width(min: 60, ideal: 80, max: 140)
-      TableColumn("Who") { Text(callerName($0.caller, kind: $0.kind)) }.width(min: 65, ideal: 90)
+      TableColumn("Who") { Text(who($0)) }.width(min: 65, ideal: 90)
       TableColumn("Service") { Text(serviceName($0.service)) }.width(min: 65, ideal: 75)
       TableColumn("Went to") { a in
-        Text(wentTo(a)).foregroundStyle(.secondary).truncationMode(.middle).help(wentTo(a))
+        Text(wentTo(a)).foregroundStyle(.secondary).help(
+          a.kind == "read" && a.result == "ok"
+            ? "\(wentTo(a)). What it does with the key does not pass through aquaman." : wentTo(a))
       }.width(min: 80, ideal: 135)
       TableColumn("What") { a in
         Text(a.what).font(.system(size: 11.5, design: .monospaced)).truncationMode(.middle).help(
@@ -1073,8 +1133,10 @@ struct AgentPage: View {
         if let wrote = agent.wrote, !wrote.isEmpty {
           Section("What aquaman wrote for it") { Changes(store: store, agent: agent) }
         }
-        if agent.hasSwitch, agent.isHere {
-          let mine = (store.activity ?? []).filter { $0.caller == "agent:\(agent.name)" }.prefix(8)
+        let mine = (store.activity ?? []).filter {
+          $0.caller == "agent:\(agent.name)" || $0.agent == agent.name
+        }.prefix(8)
+        if agent.isHere, agent.hasSwitch || !mine.isEmpty {
           Section("Recent activity") {
             if mine.isEmpty {
               Small(
@@ -1403,5 +1465,126 @@ struct Empty: View {
       Text(text).foregroundStyle(.secondary)
       if let button { Button(button, action: act) }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}
+
+/// Where new keys of a vault go, or where one stored key goes. The question itself is asked by aquaman's own window.
+struct PlaceSheet: View {
+  @ObservedObject var store: Store
+  let vault: Vault
+  let key: VaultReply.Held?
+  @Environment(\.dismiss) private var dismiss
+  @State private var reply: PlacesReply?
+  @State private var chosen: PlacesReply.Place?
+  @State private var makes = false
+  @State private var name = ""
+  @State private var along = true
+
+  private var word: String { reply?.word ?? vault.word ?? "folder" }
+  /// The name of where the key is, or of where new keys go.
+  private var now: PlacesReply.Place? {
+    guard let all = reply?.folders else { return nil }
+    guard let key else { return all.first(where: \.now) }
+    return key.folderId.map { id in all.first { $0.id == id } } ?? all.first
+  }
+  private var staying: Int { now?.keys ?? 0 }
+  private var newName: String { name.trimmingCharacters(in: .whitespaces) }
+  private var ready: Bool {
+    makes
+      ? newName.first.map { $0.isLetter || $0.isNumber } ?? false : chosen != nil && chosen != now
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(
+          key.map { "Move \(serviceName($0.service)) · \($0.key)" } ?? "Where should new keys go?"
+        )
+        .font(.system(size: 15, weight: .semibold))
+        Small(
+          key == nil
+            ? "The \(word)s in your \(vault.title)" : "To another \(word) in your \(vault.title)")
+      }
+      if let all = reply?.folders {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 0) {
+            ForEach(all, id: \.self) { f in
+              choice(
+                f.name, note: f == now ? "now" : twin(f, all) ? f.id : nil,
+                on: !makes && chosen == f
+              ) {
+                makes = false
+                chosen = f
+              }
+              Divider()
+            }
+            if reply?.canMake == true {
+              HStack(spacing: 9) {
+                choice("New \(word)", on: makes) { makes = true }.fixedSize()
+                TextField("Name", text: $name).textFieldStyle(.roundedBorder)
+                  .accessibilityLabel("Name of the new \(word)")
+                  .onChange(of: name) { makes = true }
+              }.padding(.trailing, 11)
+            }
+          }
+        }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
+          .background(Color.primary.opacity(0.04), in: .rect(cornerRadius: 9))
+        if key == nil, staying > 0, let now {
+          Toggle(isOn: $along) {
+            VStack(alignment: .leading, spacing: 1) {
+              Text("Move the \(staying == 1 ? "key" : "\(staying) keys") in “\(now.name)” along")
+              Small(
+                "If not, \(staying == 1 ? "it stays there and keeps" : "they stay there and keep") working."
+              )
+            }
+          }
+        }
+        Small("Anyone who can open that \(word) can read the keys in it.")
+      } else if let e = reply?.error {
+        Step(e, reply?.fix.map { [$0] } ?? [])
+      } else {
+        HStack(spacing: 8) {
+          ProgressView().controlSize(.small)
+          Small(vault.asks ? "\(vault.title) may ask you first…" : "One moment…")
+        }
+      }
+      HStack {
+        Spacer()
+        Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Continue") { go() }.keyboardShortcut(.defaultAction).disabled(!ready)
+      }
+    }.padding(18).frame(width: 400)
+      .task {
+        guard reply == nil else { return }
+        reply = await store.places(in: vault)
+        chosen = now
+      }
+  }
+  private func twin(_ f: PlacesReply.Place, _ all: [PlacesReply.Place]) -> Bool {
+    all.filter { $0.name == f.name }.count > 1
+  }
+  private func choice(_ text: String, note: String? = nil, on: Bool, pick: @escaping () -> Void)
+    -> some View
+  {
+    Button(action: pick) {
+      HStack(spacing: 9) {
+        Image(systemName: on ? "largecircle.fill.circle" : "circle")
+          .foregroundStyle(on ? Color.accentColor : .secondary)
+        Text(text).lineLimit(1).truncationMode(.middle)
+        Spacer(minLength: 4)
+        if let note { Small(note).lineLimit(1) }
+      }.padding(.horizontal, 11).padding(.vertical, 8).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+  }
+  private func go() {
+    let to = makes ? newName : chosen?.given ?? ""
+    dismiss()
+    Task {
+      if let key {
+        await store.moveTo(key, to, make: makes)
+      } else {
+        await store.place(vault, to, make: makes, along: along && staying > 0)
+      }
+    }
   }
 }

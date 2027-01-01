@@ -18,7 +18,7 @@ The first name is the command, the second the app. The app alone is a signed dis
 
 - **Overview:** what needs you, and what is connected.
 - **Keys:** the ones in your files and in your vault, with the lines before and after a move.
-- **Activity:** every request, who sent it and where it went.
+- **Activity:** every request, who sent it and where it went, and which keys a coding agent's commands were given.
 - **Vaults and agents:** a page each. Connect an agent; cut OpenClaw or Hermes off with a switch.
 - **The menu bar:** the state and up to three things that need you.
 

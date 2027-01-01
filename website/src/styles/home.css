@@ -30,6 +30,11 @@ html:has(.miami) { scroll-behavior: smooth; background: #251c54; }
 .cta a:hover { background: #ffffff1c; }
 .cta .main { background: var(--accent); border-color: var(--accent); color: #062b33; }
 .cta .main:hover { background: #7cf0e8; }
+.brew { display: flex; align-items: center; gap: 12px; width: max-content; max-width: 100%; margin: 14px auto 0; padding: 7px 8px 7px 16px; border: 1px solid var(--skyline); border-radius: 9px; background: #1b124099; }
+.brew code { padding: 4px 0; background: none; font-size: 0.875rem; color: #fff; white-space: nowrap; }
+.brew code::before { content: '$ ' / ''; color: #5ff0e4; }
+.brew button { min-width: 68px; padding: 5px 11px; border: 0; border-radius: 6px; background: #ffffff1c; font: 600 0.8rem/1.5 var(--sans); color: #fff; cursor: pointer; }
+.brew button:hover { background: #ffffff33; }
 .facts { list-style: none; display: flex; width: max-content; margin: 26px auto 54px; padding: 0; border: 1px solid var(--skyline); border-radius: 99px; background: #1b124066; font-size: 0.9rem; font-weight: 500; line-height: 1.55; }
 .facts li { display: flex; align-items: center; gap: 9px; padding: 7px 16px; }
 .facts li + li { border-left: 1px solid var(--skyline); }
@@ -101,6 +106,9 @@ html:has(.miami) { scroll-behavior: smooth; background: #251c54; }
 .cards a { display: inline-block; margin-top: 10px; font-size: 0.94rem; }
 .cards pre { margin: 12px 0 0; padding: 11px 13px; background: var(--well) !important; font-size: 0.875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cards pre code { font-size: 1em; }
+.cards small { display: block; margin: 14px 0 -7px; font-size: 0.85rem; color: var(--soft); }
+.cards .or { margin-top: 12px; }
+.cards .or a { margin: 0; font-size: 1em; }
 #get h2 { margin-bottom: 24px; }
 
 /* The beach is the footer. */
@@ -119,9 +127,9 @@ html:has(.miami) { scroll-behavior: smooth; background: #251c54; }
 .miami .site-footer a { color: inherit; }
 
 /* Arriving: the page once, everything further down as it comes into view. */
-.hero h1, .lead, .cta, .facts { animation: in 0.5s 0.1s ease-out both; }
+.hero h1, .lead, .cta, .brew, .facts { animation: in 0.5s 0.1s ease-out both; }
 .lead { animation-delay: 0.2s; }
-.cta { animation-delay: 0.3s; }
+.cta, .brew { animation-delay: 0.3s; }
 .facts { animation-delay: 0.45s; }
 .first { animation: rise 0.8s 0.4s cubic-bezier(0.2, 0.9, 0.3, 1) both; }
 .js .water section > :not(.fish, .chest) { opacity: 0; transform: translateY(16px); transition: opacity 0.5s ease-out, transform 0.5s ease-out; }
@@ -138,6 +146,8 @@ html:has(.miami) { scroll-behavior: smooth; background: #251c54; }
   .sky .cloud { display: none; }
   .sky .sun { left: auto; right: 18px; top: 78px; width: 96px; height: 96px; }
 }
+/* A phone has no Homebrew. */
+@media (max-width: 700px) { .brew { display: none; } }
 @media (max-width: 1240px) { .sky .sun { top: 70px; width: 72px; height: 72px; } }
 @media (max-width: 960px) {
   /* Every row is full: four and three agents, five and four vaults. */

@@ -24,9 +24,11 @@
     "--json"
   ],
   "move": [
+    "--for-project",
     "--json",
     "--profile",
-    "--timeout"
+    "--timeout",
+    "--to"
   ],
   "agents": [
     "--json"
@@ -54,6 +56,18 @@
     "--timeout"
   ],
   "vault use": [
+    "--json",
+    "--timeout"
+  ],
+  "vault place": [
+    "--create",
+    "--json",
+    "--keep-stored",
+    "--timeout",
+    "--vault"
+  ],
+  "vault move": [
+    "--create",
     "--json",
     "--timeout"
   ],

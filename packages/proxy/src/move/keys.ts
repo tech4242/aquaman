@@ -143,7 +143,7 @@ export interface KeyDeps { store: CredentialStore; tokens: ProjectTokens; creden
  * get that one, and the person was asked about a project. Projects that had
  * one key before go on sharing it.
  */
-async function storeKey({ store, tokens, credentialKey }: KeyDeps, plan: MovePlan): Promise<{ key: string; created: boolean }> {
+async function storeKey({ store, tokens, credentialKey }: KeyDeps, plan: MovePlan, place: string | undefined): Promise<{ key: string; created: boolean }> {
   const own = credentialKey(plan.service);
   const used = (await tokens.list()).filter((t) => t.service === plan.service).map((t) => t.key);
   for (const key of new Set([own, ...used])) {
@@ -156,7 +156,7 @@ async function storeKey({ store, tokens, credentialKey }: KeyDeps, plan: MovePla
     if (there === plan.value) return { key, created: false };
     // Also a name that a token record has while the vault holds nothing under it (its vault was taken off): that token would open this key.
     if (there !== null || used.includes(key)) continue;
-    await store.set(plan.service, key, plan.value);
+    await store.set(plan.service, key, plan.value, undefined, place);
     if (await fresh(store, plan.service, key) !== plan.value) {
       throw new KeyError('vault_did_not_keep', 'The vault did not give back what was stored, so the file was left as it is', 'Run: aquaman doctor');
     }
@@ -166,10 +166,10 @@ async function storeKey({ store, tokens, credentialKey }: KeyDeps, plan: MovePla
 }
 
 /** Carries out a move the person agreed to. The plan is made again first: the file has to hold what they were asked about. */
-export async function moveKey(deps: KeyDeps, plan: MovePlan, origin: string): Promise<ProjectToken> {
+export async function moveKey(deps: KeyDeps, plan: MovePlan, origin: string, place?: string): Promise<ProjectToken> {
   const now = await planMove(plan.file, plan.name, origin);
   if (now.value !== plan.value || now.service !== plan.service) throw new KeyError('file_changed', 'The file was changed while the question was open, so it was left as it is', 'Try again');
-  const { key, created } = await storeKey(deps, plan);
+  const { key, created } = await storeKey(deps, plan, place);
   let made: ProjectToken | undefined;
   try {
     made = await deps.tokens.make({ project: plan.project, service: plan.service, key, file: plan.file, name: plan.name, address: plan.address });

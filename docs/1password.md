@@ -27,7 +27,7 @@ aquaman-coder exec -- npm test
 - Each `request` opens a dialog that names the item. You allow it and type nothing.
 - The locator is 1Password's own: `op://<vault>/<item>/[<section>/]<field>`. An item whose name has other characters than letters, digits, spaces, `.`, `_` and `-` is addressed by its ID.
 - aquaman only reads a linked item. `aquaman credentials unlink github/token` removes the link.
-- Without `--from` you type a new key, and aquaman stores it in a 1Password vault named `aquaman`.
+- Without `--from` you type a new key, and aquaman stores it in a 1Password vault named `aquaman`. [Choose another one](move-keys.md#which-1password-vault-or-folder).
 
 ## How often 1Password asks you
 

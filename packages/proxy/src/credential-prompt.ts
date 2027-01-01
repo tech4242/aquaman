@@ -23,7 +23,7 @@
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 
-import { polkitApprove, type PolkitAction, type PolkitCheckOptions, type PolkitOutcome } from './polkit.js';
+import { polkitDetail, POLKIT_DETAIL_MAX, polkitApprove, type PolkitAction, type PolkitCheckOptions, type PolkitOutcome } from './polkit.js';
 
 export interface PromptRequest {
   service: string;
@@ -38,6 +38,8 @@ export interface PromptRequest {
    * something different in that case, because something different happens.
    */
   routed?: boolean;
+  /** For a new value: where it is stored, when the project has a place of its own. Which project it is, is the caller's word. */
+  into?: { vault: string; at?: InVault };
   /**
    * The locator of an item that already exists in the vault, which the caller
    * asks to have read as this credential (a link). Chosen by the caller, so
@@ -93,10 +95,65 @@ export interface CredentialPrompter {
 }
 
 /** `vault` is aquaman's own name for a vault, with the address, file or account the settings give it. */
-export interface VaultRequest { action: 'add' | 'use'; vault: string; timeoutSeconds?: number }
+export type VaultRequest = { vault: string; timeoutSeconds?: number } & (
+  | { action: 'add' } | { action: 'use' }
+  | { action: 'place'; to: InVault; from: string; /** Only the keys of this project. */ project?: string; /** Stored keys that go there as well. */ keys?: string[]; /** The settings name another server or account than when the person chose this place. */ changed?: boolean }
+  | { action: 'move'; to: InVault; from: string; key: string }
+);
+/** A place inside a vault. Its name was given by whoever made it, so it is shown as one bounded line with quotes around it. */
+export interface InVault {
+  /** What this vault calls such a place. */
+  word: string;
+  folder: string;
+  /** Empty for one that is not there yet. */
+  id: string;
+  /** The name alone does not say which one it is, so the id is shown as well. */
+  unclear?: boolean;
+  /** It is made after the yes. */
+  make?: boolean;
+}
+/** Quotes inside a name would end the ones around it. */
+const shownName = (name: string): string => displayText(name.replace(/["\u201c-\u201f\u00ab\u00bb\u2033\u2036\u301d-\u301f\uff02]/g, ' '), 64);
+const quoted = (name: string): string => `\u201c${shownName(name)}\u201d`;
+/** The id stands outside the quotes, where no name can write one. */
+const placeText = (at: InVault): string => `${at.make ? `a new ${at.word}, ` : ''}${quoted(at.folder)}${at.unclear && at.id ? `, ID ${displayText(at.id, 200)}` : ''}`;
+
+/** Whether the window could show this name as it shows one of `others`, or not as it is. */
+export function unclearName(name: string, others: string[]): boolean {
+  const seen = (text: string): string => shownName(text).normalize('NFKC').toLowerCase();
+  return shownName(name) !== name || others.some((other) => seen(other) === seen(name));
+}
+
+/** The same for a polkit prompt, which takes few characters: another one becomes a question mark. */
+const polkitText = (text: string): string => displayText(text, POLKIT_DETAIL_MAX).replace(/ \((.*)\)$/, ', $1').replace(/[^A-Za-z0-9._/:#@%+=,~ -]/g, '?');
+/** A place whose name cannot be shown as it is, is named by its id. */
+function polkitPlace(vault: string, at?: InVault): string {
+  const where = polkitText(displayPath(vault));
+  if (!at) return where;
+  const name = polkitDetail(at.folder) && at.folder.length <= 64 ? at.folder : at.make ? polkitText(at.folder) : undefined;
+  return `${at.make ? `a new ${at.word} of ` : ''}${where}: ${name === undefined ? `the ${at.word} with the ID ${at.id || 'in your settings'}` : `${name}${at.unclear && at.id ? `, ID ${at.id}` : ''}`}`.slice(0, POLKIT_DETAIL_MAX);
+}
 
 export function vaultMessage(request: VaultRequest): string {
   const name = displayPath(request.vault);
+  if (request.action === 'place' || request.action === 'move') {
+    const { from, to: { word } } = request;
+    const keys = request.action === 'place' ? request.keys ?? [] : [];
+    const to = placeText(request.to);
+    const many = keys.length !== 1;
+    return [
+      request.action === 'move' ? `Move ${displayText(request.key, 130)} to ${to}?`
+        : request.project !== undefined ? `Store new keys of the project ${quoted(request.project)} in ${to}?` : `Store new keys in ${to}?`, '',
+      request.action === 'move' ? `In ${name}. The key is in ${quoted(from)} now.`
+        : keys.length ? `In ${name}. ${keys.length} key${many ? 's move' : ' moves'} there from ${quoted(from)}.` : `In ${name}. Keys that are stored already stay where they are.`,
+      `Anyone who can open that ${word} can read the keys in it.`,
+      ...(request.action === 'place' && request.changed ? [`Your settings name another server or account than when you chose this ${word}. The keys you have there are read from the new one from now on.`] : []),
+      ...(request.action === 'move' || keys.length ? ['', `${many && request.action === 'place' ? 'Each' : 'The'} key is checked at its new place before it is removed from the old one. Your projects and agents need no change.`] : []),
+      'Cancel if you did not expect this.', '',
+      'aquaman never asks for your login, Apple ID or password-manager password.',
+      ...(keys.length ? ['', ...keys.slice(0, SHOWN_MAX).map((k) => displayText(k, 130)), ...(keys.length > SHOWN_MAX ? [`and ${keys.length - SHOWN_MAX} more`] : [])] : []),
+    ].join('\n');
+  }
   return [
     ...(request.action === 'add'
       ? [`Let aquaman use ${name} as well?`, '', `Keys that aquaman stored there before are used again, and you can have new keys stored there. Keys in your other vaults stay where they are.`]
@@ -123,8 +180,11 @@ export interface ProjectKeyItem { name: string; file: string; project: string; s
 export interface ProjectKeyRequest {
   action: 'move' | 'restore' | 'replace';
   items: ProjectKeyItem[];
-  /** For `move`: the vault the keys go to, as aquaman calls it. */
+  /** For `move`: the vault the keys go to, as aquaman calls it, and the place inside it where that is not the one in the settings. */
   vault?: string;
+  into?: InVault;
+  /** For `move`: new keys of these projects go there from now on. */
+  remember?: string[];
   timeoutSeconds?: number;
 }
 
@@ -143,7 +203,7 @@ export function projectKeyMessage(request: ProjectKeyRequest, passwordFollows = 
   const said = {
     move: [
       many ? `Move ${request.items.length} keys into your vault?` : 'Move this key into your vault?',
-      `${many ? 'Each key is' : 'The key is'} stored in your vault${request.vault ? ` (${displayPath(request.vault)})` : ''}, and a local token takes its place in the file. The app works as before: while aquaman runs, it adds the key to the app's requests.`,
+      `${many ? 'Each key is' : 'The key is'} stored in your vault${request.vault ? ` (${displayPath(request.vault)}${request.into ? `, ${placeText(request.into)}` : ''})` : ''}, and a local token takes its place in the file. The app works as before: while aquaman runs, it adds the key to the app's requests.${request.remember?.length ? ` New keys of ${request.remember.map(quoted).join(', ')} are stored there from now on.` : ''}`,
     ],
     restore: [
       many ? `Write ${request.items.length} keys back as plain text?` : 'Write this key back as plain text?',
@@ -359,6 +419,7 @@ export function promptMessage(request: PromptRequest, kind: 'value' | 'approval'
   // Last, and one line each: everything above is aquaman's own wording.
   const reported: string[] = [];
   if (what === 'link') reported.push(`Vault item (as the caller wrote it): ${displayText(request.from!, LOCATOR_DISPLAY_MAX)}`);
+  if (what === 'value' && request.into) reported.push(`Stored in, as chosen for this project: ${displayPath(request.into.vault)}${request.into.at ? `, ${placeText(request.into.at)}` : ''}`);
   if (request.project) reported.push(`Requested from (as the caller reports it): ${displayText(request.project)}`);
   if (reported.length > 0) lines.push('', ...reported);
   return lines.join('\n');
@@ -553,7 +614,16 @@ export function polkitPrompter(
       : ask('service-oauth', { service: request.service, to: request.upstream, token: request.tokenUrl }, request.timeoutSeconds),
     // Asked by the command itself, which has the terminal when there is one.
     askAuditAccept: (request) => ask('audit-accept', { log: Number.isSafeInteger(request.entries) ? String(request.entries) : 'unknown' }, request.timeoutSeconds, process.stdin.isTTY === true),
-    askVault: (request) => ask(request.action === 'add' ? 'vault-add' : 'vault-use', { vault: displayPath(request.vault) }, request.timeoutSeconds),
+    askVault(request) {
+      if (request.action === 'add' || request.action === 'use') return ask(request.action === 'add' ? 'vault-add' : 'vault-use', { vault: polkitPlace(request.vault) }, request.timeoutSeconds);
+      const vault = polkitPlace(request.action === 'place' && request.changed ? `${displayPath(request.vault)}, changed since you agreed to it` : request.vault, request.to);
+      if (request.action === 'move') return ask('vault-move', { key: request.key, vault }, request.timeoutSeconds);
+      if (request.project !== undefined) return ask('vault-project', { project: request.project, vault }, request.timeoutSeconds);
+      const { keys = [] } = request;
+      if (!keys.length) return ask('vault-choose', { vault }, request.timeoutSeconds);
+      const names = keys.slice(0, 3).map((k) => polkitText(k).slice(0, 50)).join(', ') + (keys.length > 3 ? ` and ${keys.length - 3} more` : '');
+      return ask('vault-place', { vault, keys: names, from: polkitText(request.from) }, request.timeoutSeconds);
+    },
     askAgent: (request) => ask('agent-on', { agent: request.agent }, request.timeoutSeconds),
     async askProjectKey(request) {
       if (request.action === 'replace') {
@@ -565,9 +635,13 @@ export function polkitPrompter(
         const approved = await ask('key-replace', { service: item.service, project: item.project + (others > 0 ? ` and ${others} more` : '') }, request.timeoutSeconds);
         return approved.outcome === 'approved' ? typed : approved;
       }
+      for (const project of request.remember ?? []) {
+        const one = await ask('vault-project', { project, vault: polkitPlace(request.vault!, request.into) }, request.timeoutSeconds);
+        if (one.outcome !== 'approved') return one;
+      }
       // One password per key: the prompt names one file, and an approval is for what it named.
       for (const { name, file, service } of request.items) {
-        const one = await ask(request.action === 'move' ? 'key-move' : 'key-restore', request.action === 'move' ? { name, file, service } : { name, file }, request.timeoutSeconds);
+        const one = await ask(request.action === 'restore' ? 'key-restore' : 'key-move', request.action === 'restore' ? { name, file } : { name, file, service, vault: polkitPlace(request.vault ?? 'your vault', request.into) }, request.timeoutSeconds);
         if (one.outcome !== 'approved') return one;
       }
       return { outcome: 'approved' };

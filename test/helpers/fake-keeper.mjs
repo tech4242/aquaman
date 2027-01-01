@@ -4,6 +4,7 @@
  * Keeper backend uses (behavior read from Commander v18.1.5 source):
  *   keeper --batch-mode [--config F] get <UID> --format json|password
  *     (a folder UID lists its records; a record UID prints the record)
+ *   keeper --batch-mode [--config F] ls -f -R --format json   (every folder)
  *   keeper --batch-mode [--config F] rm -f <UID>
  *   keeper --batch-mode [--config F] -      (commands on stdin, stops at `q`,
  *                                            exits 1 on the first failure)
@@ -66,7 +67,7 @@ function execLine(line) {
     const folder = (t.find((x) => x.startsWith('--folder=')) || '').slice(9);
     const title = t[t.indexOf('-t') + 1];
     if (!s.folders[folder]) throw new Error('folder not found');
-    const uid = 'rec' + String(Object.keys(s.records).length + 1).padStart(19, '0');
+    const uid = 'rec' + String((s.made = (s.made ?? Object.keys(s.records).length) + 1)).padStart(19, '0');
     s.records[uid] = { title, password: fieldValue(t), folder };
   } else if (t[0] === 'record-update') {
     // As argparse reads it: `-r UID`, or the value attached (`-r-UID`) when it begins with a dash.
@@ -122,6 +123,9 @@ try {
     } else {
       throw new Error('not found');
     }
+  } else if (rest[0] === 'ls') {
+    if (rest.join(' ') !== 'ls -f -R --format json') throw new Error('unsupported: ' + rest.join(' '));
+    process.stdout.write(JSON.stringify(Object.entries(load().folders).map(([uid, name]) => ({ type: 'folder', uid, name: typeof name === 'string' ? name : uid, details: 'Flags: , Parent: /', source: 'classic_folder' }))) + '\n');
   } else if (rest[0] === 'rm') {
     const uid = rest[rest.length - 1];
     if (uid.startsWith('-') && rest[rest.length - 2] !== '--') throw new Error('unrecognized arguments: ' + uid);

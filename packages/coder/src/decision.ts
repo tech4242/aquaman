@@ -26,8 +26,8 @@ export type Verdict =
   | { run: string; tell?: string; own?: string }
   | null;
 
-const WRAPPER = 'aquaman-coder exec --';
-const WRITTEN_WRAPPER = /\baquaman[- ]coder\s+exec\s+(?:--raw\s+)?(?:--\s+)?/g;
+const WRAPPER = 'aquaman-coder exec';
+const WRITTEN_WRAPPER = /\baquaman[- ]coder\s+exec\s+(?:(?:--raw|--for(?:\s+|=)[a-z-]+)\s+)*(?:--\s+)?/g;
 
 /**
  * Keep the person's permission rules working on a rewritten command.
@@ -76,7 +76,7 @@ const SHELL = ['/bin/bash', '/usr/bin/bash'].some((p) => fs.existsSync(p)) ? 'ba
  */
 const shellQuote = (s: string): string => `'${s.replaceAll("'", `'"'"'`)}'`;
 
-const wrap = (command: string): string => withPermissionTail(`${WRAPPER} ${SHELL} -c ${shellQuote(command)}`, command);
+const wrap = (agent: CodingAgent, command: string): string => withPermissionTail(`${WRAPPER} --for ${agent} -- ${SHELL} -c ${shellQuote(command)}`, command);
 
 export async function decide(agent: CodingAgent, command: unknown, cwd: string, ctx: HookContext = {}): Promise<Verdict> {
   if (typeof command !== 'string' || command === '') return null;
@@ -112,7 +112,7 @@ export async function decide(agent: CodingAgent, command: unknown, cwd: string, 
     if (isAquamanCommand(command)) return null;
     // This hook runs inside the host's sandbox. `exec` meets the same wall,
     // runs the command without its keys and says so.
-    if (err instanceof BrokerError && err.code === 'socket_blocked') return { run: wrap(command) };
+    if (err instanceof BrokerError && err.code === 'socket_blocked') return { run: wrap(agent, command) };
     // The client's own hint names the foreground command; the one below is the one an agent can use.
     const reason = (err as Error).message.split('Start it with:')[0]!.trim().replace(/\.$/, '');
     return {
@@ -151,7 +151,7 @@ export async function decide(agent: CodingAgent, command: unknown, cwd: string, 
   }
 
   return {
-    run: wrap(command),
+    run: wrap(agent, command),
     tell: `aquaman: wrapped command under \`${WRAPPER}\` so credentials (${names.join(', ')}) are injected ` +
       `from the vault only for the duration of this command.`,
   };

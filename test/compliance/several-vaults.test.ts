@@ -170,8 +170,8 @@ describe('a vault somebody else put into the file', () => {
 
   it('one that does not open is tried again only after a while, or when a person adds it', async () => {
     let tries = 0;
+    await new VaultsStore(main, { main: '1password', configDir: dir, services: SERVICES, open: async () => keychain }).add('bitwarden');
     const store = new VaultsStore(main, { main: '1password', configDir: dir, services: SERVICES, open: async () => { tries++; throw new Error('not installed'); } });
-    fs.writeFileSync(file(), JSON.stringify({ main: '1password', added: ['bitwarden'], new_keys: '1password' }));
     for (let i = 0; i < 5; i++) { store.sessionState(); await new Promise((r) => setImmediate(r)); }
     expect(tries).toBe(1);
     await expect(store.check('bitwarden')).rejects.toMatchObject({ code: 'vault_not_ready' });

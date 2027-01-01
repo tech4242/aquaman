@@ -83,7 +83,7 @@ The engine: daemon, broker, vaults, policy, audit log and the `aquaman` command.
 - It never replaces a stored value, and checks again after the window closes.
 - **A typed yes is offered only where no window can be shown** and the person has no desktop session (`desktopSession()`), never on Linux. A terminal is not proof of a person.
 - An approval record is read past the cache before it is changed (`getFresh`).
-- `aquaman request`, `services approve`, `credentials link`, `vault add|use`, `move` and `service install` all go this way. Exit codes are in `docs/agent-setup.md`.
+- `aquaman request`, `services approve`, `credentials link`, `vault add|use|place|move`, `move` and `service install` all go this way. Exit codes are in `docs/agent-setup.md`.
 
 ### Linux: polkit
 
@@ -105,6 +105,8 @@ Every approval is the account password. Root installs the policy file once (`aqu
 - `keytar` is CommonJS: use its `default` export.
 
 **Several vaults** (`vaults.ts`): `credentials.backend` is the main one and holds aquaman's own records, also which key is in which vault. A key has one place, and no second vault is searched. A change is one step under `<configDir>/vaults.lock`. `vaults.json` is for display and decides nothing. Taking a vault off changes nothing in it. The record also holds the place a person agreed to (`at`: server or file); when the settings name another one, the vault is refused as `vault_changed` until `vault add` asks again. No item is written before the lock is held, and none is undone outside it. An added vault is opened with `open()`, which does not block. Whether reading can prompt is a question about every vault in use (`vaultLines()`), never about `credentials.backend` alone.
+
+**Places inside a vault** (`VaultFolders`): a vault in 1Password, a folder, a collection, a secrets engine. The record names them by ID, never by name, and holds where new keys go (`within`, `projects`) and where each key is. aquaman's own records stay in the place the settings name. `moveTo()` stores, reads back, records, and deletes the old copy last. A store for a place shares the tool, session and queue of its vault and sees no item outside it. Names come from whoever made the place: they are shown on one line in quotes, with the ID outside the quotes when the name alone does not say which one it is (`unclearName()`). Once there is more than one place, `set` and `delete` are changes under the same lock as a move. A yes holds for the server or account the settings named then. In a place others can write to, only keys the record knows are aquaman's. Listing places can make a vault ask, so nothing does it by itself.
 
 **Bitwarden's lock** (`vault-lock.ts`, `vault-session.ts`): the daemon starts and stays up locked. `aquaman unlock` lets `bw` ask for the password at the terminal and hands the session to the daemon over the socket; it is never printed, stored or put in arguments, and is taken only for the account the daemon started with. A new user of the store maps `isVaultLocked()` to the 503 as well. A cached value is served only while the session is confirmed (`confirmSession()`).
 

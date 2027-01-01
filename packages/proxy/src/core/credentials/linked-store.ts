@@ -245,12 +245,12 @@ export class LinkedStore implements CredentialStore {
     return this.inner.forgetSession ? () => this.inner.forgetSession!() : undefined;
   }
 
-  async set(service: string, key: string, value: string, metadata?: Record<string, string>): Promise<void> {
+  async set(service: string, key: string, value: string, metadata?: Record<string, string>, place?: string): Promise<void> {
     const link = this.locatorOf(service, key);
     if (link) {
       throw new Error(`${service}/${key} is linked to ${link}, an item aquaman did not create and does not write to. To store a value here instead, first run: aquaman credentials unlink ${service}/${key}`);
     }
-    return this.inner.set(service, key, value, metadata);
+    return this.inner.set(service, key, value, metadata, place);
   }
 
   async delete(service: string, key: string): Promise<boolean> {

@@ -49,6 +49,11 @@ func serviceName(_ s: String) -> String {
   serviceNames[s] ?? s.prefix(1).uppercased() + s.dropFirst()
 }
 
+/// Who a line of the activity is about. A command that an agent ran says so itself.
+func who(_ a: Activity) -> String {
+  a.agent.map(hostTitle) ?? callerName(a.caller, kind: a.kind)
+}
+
 /// Who asked, as a person would say it.
 func callerName(_ caller: String, kind: String = "request") -> String {
   if caller.hasPrefix("agent:") { return hostTitle(String(caller.dropFirst(6))) }

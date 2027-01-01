@@ -106,6 +106,35 @@ aquaman vault remove bitwarden  # stop using it; nothing in it is changed
 
 `add` and `use` ask you in a window. Stored keys stay where they are, and each is read only from the vault it is in. The main vault also keeps aquaman's own records, so it stays.
 
+## Which 1Password vault or folder
+
+New keys go to the place in your vault that the table below names. Choose another one here, or on the vault's page in the Mac app:
+
+```bash
+aquaman vault place                             # list them
+aquaman vault place Work                        # new keys go there, stored ones move along
+aquaman vault place Work --keep-stored          # stored keys stay, and keep working
+aquaman vault place Team --create               # make it first (1Password, Bitwarden folders)
+aquaman vault place Private --project shop      # only new keys of this project
+aquaman vault move stripe/api_key Work          # one stored key
+aquaman move .env:STRIPE_API_KEY --to 1password/Work
+```
+
+| Vault | The place is | At first |
+|---|---|---|
+| 1Password | a vault | `aquaman`, or `credentials.onePasswordVault` |
+| Bitwarden | a folder | `aquaman`, or `credentials.bitwardenFolder` |
+| Bitwarden organization | a collection | `credentials.bitwardenCollectionId` |
+| Keeper | a folder | `credentials.keeperFolderUid` |
+| HashiCorp Vault | a KV v2 secrets engine | `secret`, or `credentials.vaultMountPath` |
+
+- You approve each change in a window. A key is checked at its new place before it is removed from the old one, and your projects and agents need no change.
+- Anyone who can open a shared vault or folder can read the keys in it.
+- aquaman's own records stay in the place the settings name. Do not change that setting afterwards: use `aquaman vault place`.
+- If you move an item yourself in the vault's own app, aquaman no longer finds it. Put it back, then use `aquaman vault move`.
+- To give a project no place of its own any more, give it the one all new keys go to: `aquaman vault place Work --project shop`.
+- Items of your own that you [linked](1password.md#use-the-items-you-already-have) stay where you have them, in any of these places.
+
 ## Stop using aquaman
 
 Put the keys back while aquaman still runs, because the files hold only tokens:

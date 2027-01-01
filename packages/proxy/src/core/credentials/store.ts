@@ -30,12 +30,26 @@ export interface Credential {
   rotateAfter?: Date;
 }
 
+/** A place of its own inside a vault: a vault in 1Password, a folder or collection in Bitwarden, a folder in Keeper, a secrets engine in HashiCorp Vault. */
+export interface VaultFolder { id: string; name: string }
+export interface VaultFolders {
+  /** What the vault calls such a place. */
+  word: 'vault' | 'folder' | 'collection' | 'secrets engine';
+  list(): Promise<VaultFolder[]>;
+  make?(name: string): Promise<VaultFolder>;
+  /** The one the settings name, which this store reads and writes. */
+  home(all: VaultFolder[]): VaultFolder | undefined;
+  /** The same vault, tool and session, in another place, and in no other. */
+  open(id: string): CredentialStore;
+}
+
 export interface CredentialStore {
   get(service: string, key: string): Promise<string | null>;
-  set(service: string, key: string, value: string, metadata?: Record<string, string>): Promise<void>;
+  /** `place` is where a key that is not stored yet goes, when it is not where new keys go (vaults.ts). */
+  set(service: string, key: string, value: string, metadata?: Record<string, string>, place?: string): Promise<void>;
   delete(service: string, key: string): Promise<boolean>;
   /** `linked` is the locator of the vault item a reference is read from, when it is a link; `vault` names the added vault it is in. */
-  list(service?: string): Promise<Array<{ service: string; key: string; linked?: string; vault?: string }>>;
+  list(service?: string): Promise<Array<{ service: string; key: string; linked?: string; vault?: string; folder?: string; folder_id?: string }>>;
   exists(service: string, key: string): Promise<boolean>;
   /**
    * Read an item aquaman did not write, named by a parsed locator of this
@@ -83,6 +97,8 @@ export interface CredentialStore {
   sessionStamp?(): string | null;
   /** Where a person can have added further vaults: the layer that knows them (vaults.ts), found through every wrapper. */
   readonly vaults?: VaultsStore;
+  /** On a vault that has places of its own, and on a cache in front of one. */
+  readonly folders?: VaultFolders;
 }
 
 /** The value as the vault has it now, past any copy in memory. */
@@ -453,6 +469,9 @@ export async function createCredentialStore(options: CredentialStoreOptions): Pr
     configDir: getConfigDir(),
     services: options.services ?? [],
     where: (backend) => placeOf({ ...options, backend }),
+    account: (backend) => accountOf({ ...options, backend }),
+    homeName: (backend) => homeFolderName(backend, options),
+    cached: (backend, inFolder) => wrapWithCache(inFolder, options.serving ? options.cacheTtl?.(backend) ?? 0 : 0),
     open: async (backend) => wrapWithCache(await createBackendStore({ ...options, backend }, true), options.serving ? options.cacheTtl?.(backend) ?? 0 : 0),
   }) : main;
   if (options.links === false) return store;
@@ -471,6 +490,21 @@ function placeOf(o: CredentialStoreOptions): string {
     keeper: [o.keeperFolderUid],
   };
   return (parts[o.backend] ?? []).filter(Boolean).join(', ');
+}
+
+/** The same without the folder: a folder a person chose is good for this server or account only. */
+function accountOf(o: CredentialStoreOptions): string {
+  return placeOf({ ...o, onePasswordVault: undefined, bitwardenCollectionId: undefined, bitwardenFolder: undefined, keeperFolderUid: undefined, vaultMountPath: undefined });
+}
+
+/** What the settings call the place a vault keeps aquaman's keys in; '' where they have an id only, or there are no such places. */
+export function homeFolderName(backend: CredentialBackend, o: Pick<CredentialStoreOptions, 'onePasswordVault' | 'bitwardenFolder' | 'bitwardenCollectionId' | 'vaultMountPath'>): string {
+  switch (backend) {
+    case '1password': return o.onePasswordVault || 'aquaman';
+    case 'bitwarden': return o.bitwardenCollectionId ? '' : o.bitwardenFolder || 'aquaman';
+    case 'vault': return o.vaultMountPath || 'secret';
+    default: return '';
+  }
 }
 
 /** `added`: a further vault, opened while the process may be serving already. */

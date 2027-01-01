@@ -424,7 +424,7 @@ describe('aquaman-coder CLI', () => {
       expect(out.permissionDecision).toBeUndefined();
       // tool_input is spread, only `command` is replaced.
       expect(out.updatedInput.description).toBe('d');
-      expect(out.updatedInput.command).toBe(`aquaman-coder exec -- ${SHELL} -c 'git push '"'"'origin'"'"''\nexit\ngit push 'origin'`);
+      expect(out.updatedInput.command).toBe(`aquaman-coder exec --for claude-code -- ${SHELL} -c 'git push '"'"'origin'"'"''\nexit\ngit push 'origin'`);
       expect(out.additionalContext).toContain('GITHUB_TOKEN');
       // The hook asked whether anything would resolve, and no value travelled.
       expect(requests.map((q) => q.url)).toEqual(['/_health', '/broker/available']);
@@ -450,7 +450,7 @@ describe('aquaman-coder CLI', () => {
       writeProjects({ app: { paths: [proj], env: { GITHUB_TOKEN: 'aquaman://github/token' } } });
       await startBroker();
       const wrapped = await run(['hook', '--host', 'codex'], { stdin: pre('git push') });
-      expect(JSON.parse(wrapped.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: `aquaman-coder exec -- ${SHELL} -c 'git push'\nexit\ngit push` } } });
+      expect(JSON.parse(wrapped.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: `aquaman-coder exec --for codex -- ${SHELL} -c 'git push'\nexit\ngit push` } } });
       const event = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: `token=${token}` });
       const [claude, codex] = await Promise.all([run(['hook'], { stdin: event }), run(['hook', '--host', 'codex'], { stdin: event })]);
       expect(JSON.parse(claude.stdout).hookSpecificOutput.updatedToolOutput).toBe('token=[REDACTED:github-token]');

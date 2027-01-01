@@ -167,14 +167,14 @@ enum Say {
   }
   static func vault(
     _ name: String, main: Bool = false, added: Bool = false, fresh: Bool = false,
-    needs: String? = nil
+    needs: String? = nil, folder: String? = nil
   ) -> String {
     let title = [
       "keychain": "Mac Keychain", "1password": "1Password", "bitwarden": "Bitwarden",
       "keeper": "Keeper", "vault": "HashiCorp Vault",
     ][name]!
     return
-      #"{"name":"\#(name)","title":"\#(title)","main":\#(main),"added":\#(added),"new_keys":\#(fresh),"found":\#(needs == nil),"asks":\#(name != "keychain")\#(needs.map { #","needs":"\#($0)""# } ?? "")}"#
+      #"{"name":"\#(name)","title":"\#(title)","main":\#(main),"added":\#(added),"new_keys":\#(fresh),"found":\#(needs == nil),"asks":\#(name != "keychain")\#(needs.map { #","needs":"\#($0)""# } ?? "")\#(folder.map { #","word":"vault","folder":"\#($0)""# } ?? "")}"#
   }
   static func kept(_ id: String, _ project: String, state: String = "ok") -> String {
     #"{"id":"\#(id)","project":"\#(project)","service":"openai","name":"OPENAI_API_KEY","file":"/p/\#(project)/.env","state":"\#(state)","uses_today":3,"last_used":"2026-01-02T10:00:00.000Z"}"#

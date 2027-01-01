@@ -8,7 +8,7 @@ import { vaultCliEnv, pinnedPath, runTool, ToolQueue, isVaultToolError, VaultToo
 import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CredentialStore } from '../store.js';
+import type { CredentialStore, VaultFolder, VaultFolders } from '../store.js';
 import type { ParsedLocator } from '../links.js';
 
 export interface OnePasswordStoreOptions {
@@ -153,7 +153,7 @@ export class OnePasswordStore implements CredentialStore {
   /** Set once `op` showed the vault exists: it is not asked again on every write. A vault removed later fails the write itself. */
   private vaultSeen = false;
   /** Titles of items `op` showed to exist, so a write edits at once; one that is gone meanwhile is created on the edit's refusal. */
-  private readonly itemsSeen = new Set<string>();
+  private itemsSeen = new Set<string>();
 
   private async ensureVaultExists(): Promise<void> {
     if (this.vaultSeen) return;
@@ -174,6 +174,23 @@ export class OnePasswordStore implements CredentialStore {
       }
     }
   }
+
+  /** The vaults of the account. An id and not a name says which one: two can have one name, and a name can change. */
+  readonly folders: VaultFolders = {
+    word: 'vault',
+    list: async () => (JSON.parse(await this.runOp(['vault', 'list', '--format', 'json'])) as VaultFolder[]).map(({ id, name }) => ({ id, name })),
+    make: async (name) => {
+      const { id } = JSON.parse(await this.runOp(['vault', 'create', name, '--format', 'json'])) as VaultFolder;
+      return { id, name };
+    },
+    home: (all) => all.find((v) => v.id === this.vault) ?? all.find((v) => v.name === this.vault),
+    open: (id) => {
+      const there = Object.create(this) as OnePasswordStore;
+      // Everything else is this store's own: the program, the account, and the one queue for both.
+      Object.assign(there, { vault: id, vaultSeen: true, itemsSeen: new Set<string>() });
+      return there;
+    },
+  };
 
   async get(service: string, key: string): Promise<string | null> {
     const itemName = this.getItemName(service, key);
@@ -321,10 +338,11 @@ export class OnePasswordStore implements CredentialStore {
    * rebuilt from the parsed parts and passed to `op read` as one argument.
    */
   async readLinked(locator: ParsedLocator): Promise<string | null> {
-    // Items named `aquaman-...` in aquaman's vault are the ones it wrote. They
-    // are reached by their own reference, never under a second name. An item
-    // addressed by its ID is not recognised here.
-    if (locator.path[0] === this.vault && locator.path[1].startsWith(`${ITEM_PREFIX}-`)) {
+    // Items named `aquaman-...` are the ones aquaman wrote, in whichever vault
+    // a person had it store them. They are reached by their own reference,
+    // never under a second name. An item addressed by its ID is not recognised
+    // here.
+    if (locator.path[1].toLowerCase().startsWith(`${ITEM_PREFIX}-`)) {
       throw new Error(`${locator.text} names an item aquaman itself wrote; use that credential by its own reference`);
     }
     const reference = `op://${[...locator.path, locator.field].join('/')}`;

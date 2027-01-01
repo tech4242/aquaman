@@ -16,6 +16,7 @@ import { getConfigDir, loadConfig } from '../core/index.js';
 import { KEYS_PATH } from '../caller.js';
 import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
 import { VAULT_READ_CAN_PROMPT } from '../core/credentials/vault-cli.js';
+import { isVaultName, VAULT_TITLE } from '../core/credentials/vaults.js';
 import { vaultLines } from './vaults.js';
 import { assignment, readPlain } from '../move/env-file.js';
 import { hostFile, hostReady, pluginInstall, pluginPresent, wireHost } from './hosts.js';
@@ -40,7 +41,7 @@ export interface KeyCliHelpers {
 
 const home = os.homedir();
 /** A path as a person reads it, with nothing in it that a terminal acts on. */
-const plain = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]/gu, '?');
+export const plain = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]/gu, '?');
 const short = (file: string): string => plain(file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file);
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const socketPath = (): string => path.join(getConfigDir(), 'proxy.sock');
@@ -51,7 +52,7 @@ export const noAnswer = (r: { error: string; code: string }): { error: string; c
   : r.code === 'bad_response' ? { error: 'An older version of aquaman is still running', code: r.code, fix: 'aquaman start' } : { error: r.error, code: r.code };
 
 /** What the vault holds, by name, as the daemon reads it; on some vaults that asks the person. */
-export interface Stored { service: string; key: string; linked: boolean; shared: boolean; vault?: string }
+export interface Stored { service: string; key: string; linked: boolean; shared: boolean; vault?: string; folder?: string }
 export async function stored(helpers: KeyCliHelpers): Promise<{ stored: Stored[] } | { error: string; code: string; fix?: string }> {
   const r = await helpers.proxyPost(socketPath(), KEYS_PATH, { action: 'stored' }, 180_000);
   if ('error' in r) return noAnswer(r);
@@ -195,8 +196,8 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
   const fail = (json: boolean, result: Record<string, unknown>, code = 1): never => {
     if (json) printJson({ ...result, status: result['status'] ?? 'error' });
     else {
-      console.error(String(result['error'] ?? result['reason'] ?? result['status']));
-      if (result['fix']) console.error(`Fix: ${command(String(result['fix']))}`);
+      console.error(String(result['error'] ?? result['reason'] ?? result['status']).split('\n').map(plain).join('\n'));
+      if (result['fix']) console.error(`Fix: ${plain(command(String(result['fix'])))}`);
     }
     process.exit(code);
   };
@@ -218,7 +219,7 @@ export function registerKeyCommands(program: Command, helpers: KeyCliHelpers): v
     if (json) printJson(r);
     else {
       for (const one of r.results ?? []) {
-        if (one.status === 'failed') { console.error(`  ✗ ${one.name}: ${one.error}`); if (one.fix) console.error(`    → ${command(one.fix)}`); }
+        if (one.status === 'failed') { console.error(`  ✗ ${one.name}: ${plain(String(one.error))}`); if (one.fix) console.error(`    → ${plain(command(one.fix))}`); }
         else console.log(`  ✓ ${words(one)}`);
         if (one.still) console.log(`    • The key itself is still written in ${short(one.file)}, line ${one.still.join(', ')}`);
       }
@@ -297,14 +298,20 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
     .description('Move keys from a .env file, Hermes or OpenClaw into your vault. What uses them keeps working. A person approves it in a dialog')
     .argument('[what...]', 'A .env file or a folder for every key that can be moved there, or <file>:<NAME> for one (default: .env here); or hermes, or openclaw')
     .option('--profile <name>', 'With hermes or openclaw: the profile whose keys to move')
+    .option('--to <vault>', 'Store them in this vault, or in a place inside it: 1password/Work')
+    .option('--for-project', 'With --to: new keys of the same project go there as well from now on')
     .option('--preview', 'Show the lines before and after, and change nothing')
     .option('--timeout <seconds>', `How long the dialog waits for an answer (${PROMPT_TIMEOUT_MIN_SECONDS}-${PROMPT_TIMEOUT_MAX_SECONDS})`, String(PROMPT_TIMEOUT_SECONDS))
     .option('--json', 'Print one JSON object and nothing else')
     .addHelpText('after', CODES)
-    .action(async (what: string[], opts: { json?: boolean; timeout: string; profile?: string; preview?: boolean }) => {
+    .action(async (what: string[], opts: { json?: boolean; timeout: string; profile?: string; preview?: boolean; to?: string; forProject?: boolean }) => {
       const json = Boolean(opts.json);
       const waits = seconds(opts.timeout, json);
       if (what.length === 1 && isAgentHost(what[0]) && opts.preview) fail(json, { error: '--preview shows changes to .env files; the settings of Hermes and OpenClaw are changed by their own programs' });
+      const [to, ...inside] = opts.to?.split('/') ?? [];
+      if (to !== undefined && !isVaultName(to)) fail(json, { error: `aquaman does not know a vault called ${to}`, fix: `One of: ${Object.keys(VAULT_TITLE).join(', ')}` });
+      if (what.length === 1 && isAgentHost(what[0]) && to !== undefined) fail(json, { error: '--to goes with .env files', fix: 'To choose where every new key goes: aquaman vault place' });
+      if (opts.forProject && to === undefined) fail(json, { error: '--for-project goes with --to' });
       if (what.length === 1 && isAgentHost(what[0])) return moveHost(what[0], opts.profile, waits, json);
       if (opts.profile !== undefined) fail(json, { error: '--profile goes with hermes or openclaw: aquaman move hermes --profile <name>' });
       const { items, problems } = moveItems(what, process.cwd());
@@ -326,7 +333,7 @@ Exit codes: 0 done, 1 not possible (or only some of them), 2 a person said no,
       }
       if (items.length > KEYS_PER_DIALOG) fail(json, { error: `${items.length} keys at once are more than one question can show`, fix: `Name at most ${KEYS_PER_DIALOG}: aquaman move <file>:<NAME> ...` });
       if (!json) console.log('If a window opens, answer it there.');
-      const answer = await post({ action: 'move', items }, json, waits);
+      const answer = await post({ action: 'move', items, ...(to === undefined ? {} : { to: { vault: to, ...(inside.length ? { folder: inside.join('/') } : {}) }, ...(opts.forProject ? { remember: true } : {}) }) }, json, waits);
       if (problems.length && answer.results) {
         answer.results.push(...problems.map((error) => ({ status: 'failed', name: 'Not moved', error })));
         if (answer.status === 'moved') answer.status = 'partly';

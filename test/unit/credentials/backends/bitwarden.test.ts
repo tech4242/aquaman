@@ -148,7 +148,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'status') {
           return mockSpawnResult(0, JSON.stringify({ status: 'unlocked' }));
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
     });
 
@@ -196,7 +196,7 @@ describe('BitwardenStore', () => {
             })
           );
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -219,7 +219,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'list' && args?.[1] === 'items') {
           return mockSpawnResult(0, JSON.stringify([]));
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -255,7 +255,7 @@ describe('BitwardenStore', () => {
             })
           );
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -297,7 +297,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(0, 'Syncing complete.');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -361,7 +361,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(0, 'Syncing complete.');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -406,7 +406,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(0, 'Syncing complete.');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -451,7 +451,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(0, 'Syncing complete.');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -477,7 +477,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'list' && args?.[1] === 'items') {
           return mockSpawnResult(0, JSON.stringify([]));
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -508,7 +508,7 @@ describe('BitwardenStore', () => {
             ])
           );
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -542,7 +542,7 @@ describe('BitwardenStore', () => {
             ])
           );
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -572,7 +572,7 @@ describe('BitwardenStore', () => {
             ])
           );
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -595,7 +595,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'list' && args?.[1] === 'items') {
           return mockSpawnResult(0, JSON.stringify([]));
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -636,7 +636,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(0, 'Syncing complete.');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -664,7 +664,7 @@ describe('BitwardenStore', () => {
             JSON.stringify([{ name: 'aquaman::service::complex-key-name' }])
           );
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -696,7 +696,7 @@ describe('BitwardenStore', () => {
             ])
           );
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -738,7 +738,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(0, 'Syncing complete.');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
     });
 
@@ -875,7 +875,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(0, 'Syncing complete.');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -894,7 +894,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(1, '', 'Session key is invalid');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -928,7 +928,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(0, 'Syncing complete.');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
     });
 
@@ -958,7 +958,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'sync') {
           return mockSpawnResult(0, 'Syncing complete.');
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
 
       const { BitwardenStore } = await import(
@@ -986,7 +986,7 @@ describe('BitwardenStore', () => {
         if (args?.[0] === 'status') {
           return mockSpawnResult(0, JSON.stringify({ status: 'unlocked' }));
         }
-        return mockSpawnResult(0, '{}');
+        return mockSpawnResult(0, args?.[0] === 'list' ? '[]' : '{}');
       });
     });
 

@@ -391,20 +391,37 @@ import XCTest
         extra: #""error":"denied by a rule","sent":false"#),
       Say.entry("4", "route", "GET /v1/lost", result: "failed", extra: #""sent":true"#),
       Say.entry("5", "route", "GET /v1/open", result: "unknown", extra: #""sent":true"#),
-      Say.entry("6", "operator", "key moved", kind: "change"))
+      Say.entry("6", "operator", "key moved", kind: "change"),
+      Say.entry(
+        "7", "operator", "api_key, app_key", kind: "read",
+        extra: #""agent":"claude-code","project":"shop","keys":["api_key","app_key"]"#),
+      Say.entry("8", "operator", "token", result: "blocked", kind: "read"))
     await store.readActivity()
     try await screen.expect(
       "POST /v1/shop", "api.openai.com", "Project shop", "Failed, 429", "Your own service",
-      "Blocked", "Not sent", "No answer yet", "You", "Done")
+      "Blocked", "Not sent", "No answer yet", "You", "Done", "Claude Code", "A command in shop",
+      "A command", "Not given")
+    XCTAssertEqual(
+      ActivityPage.filters(store.activity!),
+      ["All", "Claude Code", "OpenClaw", "Projects", "Blocked"])
+    try await screen.press("Claude Code")
+    try await screen.gone("POST /v1/claw")
+    try await screen.expect("api_key, app_key")
     try await screen.press("Projects")
     try await screen.gone("POST /v1/claw")
     try await screen.expect("POST /v1/shop")
     try await screen.press("Blocked")
     try await screen.expect("DELETE /v1/files")
     try await screen.gone("POST /v1/shop")
-    // The word is on the filter too: once there, and once as this line's result.
-    XCTAssertEqual(screen.text.components(separatedBy: "\n").filter { $0 == "Blocked" }.count, 2)
+    // The word is on the filter too: once there, and once as the result of each line.
+    XCTAssertEqual(screen.text.components(separatedBy: "\n").filter { $0 == "Blocked" }.count, 3)
     XCTAssertFalse(screen.shows("Allowed"))
+    // A filter that nothing is left for falls back to everything.
+    script.answers["audit tail"] = Say.log(Say.entry("9", "route", "GET /v1/last"))
+    await store.readActivity()
+    try await screen.expect("GET /v1/last")
+    try await screen.gone("DELETE /v1/files")
+    XCTAssertFalse(screen.canPress("Projects"))
   }
 
   // MARK: agents
@@ -862,6 +879,130 @@ import XCTest
     await store.remove(store.vault(named: "bitwarden")!)
     try await screen.expect("Bitwarden is no longer used. What is in it stays in it")
     XCTAssertFalse(screen.has("Bitwarden"))
+  }
+
+  // MARK: places inside a vault
+
+  private static func onePassword(_ folder: String) -> (Int32, String) {
+    Say.keys(
+      backend: "1password", asks: true,
+      vaults: Say.vault("1password", main: true, fresh: true, folder: folder) + ","
+        + Say.vault("keychain", added: true))
+  }
+  private static let held2 =
+    #"{"held":[{"service":"anthropic","key":"api_key","linked":false,"vault":"1password","folder":"aquaman","shared":false,"projects":["shop"],"uses_today":0},{"service":"github","key":"token","linked":false,"vault":"1password","folder":"Work","folder_id":"w1","shared":false,"projects":[],"uses_today":0},{"service":"npm","key":"token","linked":true,"vault":"1password","shared":false,"projects":[],"uses_today":0}]}"#
+  private static let places =
+    #"{"vault":"1password","word":"vault","can_make":true,"folders":[{"id":"h0","name":"aquaman","now":true,"keys":1},{"id":"w1","name":"Work","now":false},{"id":"w2","name":"Work","now":false}]}"#
+
+  func testTheVaultPageGroupsKeysByTheirPlaceAndSaysWhereNewOnesGo() async throws {
+    script.answers["keys --json"] = Self.onePassword("Work")
+    script.answers["vault --json"] = (0, Self.held2)
+    await store.lookAround()
+    store.page = .vault("1password")
+    try await screen.expect("New keys go to “Work”", "A vault in your 1Password")
+    try await screen.press("Show what it holds")
+    try await screen.expect("aquaman", "New keys", "Your own items")
+    XCTAssertTrue(screen.canPress("Move GitHub · token"))
+    XCTAssertFalse(screen.has("Move npm · token"), "an item of the person's own stays")
+    XCTAssertEqual(asked("vault place").count, 0, "the places are read when they are wanted")
+  }
+
+  func testNewKeysGetAnotherPlaceAndTheStoredOnesGoAlong() async throws {
+    script.answers["keys --json"] = Self.onePassword("aquaman")
+    script.answers["vault --json"] = (0, Self.held2)
+    script.answers["vault place --vault 1password --json"] = (0, Self.places)
+    script.answers["vault place w2 --vault 1password --timeout 120 --json"] = (
+      0,
+      #"{"status":"placed","vault":"1password","folder":"Work","results":[{"name":"anthropic/api_key","status":"moved"}]}"#
+    )
+    script.answers[
+      "vault place Team --vault 1password --create --keep-stored --timeout 120 --json"] = (
+        1,
+        #"{"status":"failed","error":"1Password has a vault with that name already","fix":"Choose it in the list, or take another name"}"#
+      )
+    await store.lookAround()
+    await store.readVault(wanted: true)
+    let vault = store.vault(named: "1password")!
+    var sheet = Screen(PlaceSheet(store: store, vault: vault, key: nil))
+    try await sheet.expect("Where should new keys go?", "Move the key in “aquaman” along", "w2")
+    XCTAssertFalse(sheet.canPress("Continue"), "nothing was chosen yet")
+    try await sheet.press("Work, w2")
+    try await sheet.press("Continue")
+    try await screen.expect("New keys go to “Work” in 1Password. 1 key moved there.")
+    sheet.close()
+    sheet = Screen(PlaceSheet(store: store, vault: vault, key: nil))
+    try await sheet.expect("New vault")
+    try await sheet.press("New vault")
+    XCTAssertFalse(sheet.canPress("Continue"), "it needs a name")
+    sheet.close()
+    await store.place(vault, "Team", make: true, along: false)
+    try await screen.expect("1Password has a vault with that name already")
+  }
+
+  func testAKeyThatStayedAndACopyThatWasLeftAreSaid() async throws {
+    script.answers["keys --json"] = Self.onePassword("aquaman")
+    script.answers["vault place w1 --vault 1password --timeout 120 --json"] = (
+      1,
+      #"{"status":"partly","vault":"1password","folder":"Work","results":[{"name":"a/b","status":"moved","copy_left":true},{"name":"c/d","status":"failed","error":"It is taken"}]}"#
+    )
+    await store.lookAround()
+    await store.place(store.vault(named: "1password")!, "w1", make: false, along: true)
+    try await screen.expect(
+      "1 key moved there. 1 key stayed where it was: It is taken. The vault did not delete the old copy of 1 key."
+    )
+  }
+
+  func testOneKeyIsMovedToAnotherPlace() async throws {
+    script.answers["keys --json"] = Self.onePassword("aquaman")
+    script.answers["vault --json"] = (0, Self.held2)
+    script.answers["vault place --vault 1password --json"] = (0, Self.places)
+    script.answers["vault move github/token h0 --timeout 120 --json"] = (
+      0, #"{"status":"moved","vault":"1password","folder":"aquaman","name":"github/token"}"#
+    )
+    await store.lookAround()
+    await store.readVault(wanted: true)
+    let key = store.held!.held[1]
+    let sheet = Screen(PlaceSheet(store: store, vault: store.vault(named: "1password")!, key: key))
+    try await sheet.expect("Move GitHub · token", "To another vault in your 1Password")
+    XCTAssertFalse(sheet.shows("along"))
+    try await sheet.press("aquaman")
+    try await sheet.press("Continue")
+    try await screen.expect("GitHub · token is in “aquaman” now.")
+    sheet.close()
+  }
+
+  func testPlacesThatCannotBeReadSayWhy() async throws {
+    script.answers["keys --json"] = Self.onePassword("aquaman")
+    script.answers["vault place --vault 1password --json"] = (
+      1, #"{"status":"failed","error":"1Password was not approved","fix":"Try again"}"#
+    )
+    await store.lookAround()
+    let sheet = Screen(PlaceSheet(store: store, vault: store.vault(named: "1password")!, key: nil))
+    try await sheet.expect("1Password was not approved", "Try again")
+    XCTAssertFalse(sheet.canPress("Continue"))
+    sheet.close()
+  }
+
+  func testAKeyOfAFileCanGoToAnotherPlace() async throws {
+    script.answers["keys --json"] = Self.onePassword("aquaman")
+    script.answers["scan --json"] = Say.scan(Say.found("shop", "move"))
+    script.answers[
+      "move /p/shop/.env:OPENAI_API_KEY --to 1password/w1 --for-project --timeout 120 --json"] = (
+        0,
+        #"{"status":"moved","results":[{"name":"OPENAI_API_KEY","file":"/p/shop/.env","status":"moved"}]}"#
+      )
+    await store.lookAround(again: true)
+    let key = try XCTUnwrap(store.scan?.keys.first)
+    var goes: Goes? = Goes(given: "1password/w1", title: "1Password › Work")
+    var all = false
+    let menu = Screen(
+      StoreIn(
+        store: store, project: "shop", goes: .init(get: { goes }, set: { goes = $0 }),
+        forProject: .init(get: { all }, set: { all = $0 })))
+    try await menu.expect("Store in", "Use this for every new key of “shop”")
+    menu.close()
+    await store.move([key], to: goes?.given, forProject: true)
+    try await screen.expect("1 key is in your vault.")
   }
 
   func testALockedVaultSaysWhatOpensItAndHoldsUpNoOther() async throws {

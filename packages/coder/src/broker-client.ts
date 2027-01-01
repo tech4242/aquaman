@@ -19,10 +19,14 @@ export function aquamanConfigDir(): string {
   return process.env['AQUAMAN_CONFIG_DIR'] || path.join(os.homedir(), '.aquaman');
 }
 
+/** Who asks, in the command's own words: for the log, and no proof of anything. `run` is the same for all keys of one command. */
+export interface AskedBy { agent?: string; project?: string; run?: string }
+
 export interface BrokerResolveOptions {
   service: string;
   key: string;
   ttlSeconds?: number;
+  by?: AskedBy;
 }
 
 export interface BrokerResolveResult {
@@ -100,6 +104,7 @@ export class BrokerClient {
       service: opts.service,
       key: opts.key,
       ttl_seconds: opts.ttlSeconds,
+      by: opts.by,
     });
 
     const { statusCode, payload } = await this.request('POST', '/broker/resolve', body);
@@ -166,7 +171,7 @@ export class BrokerClient {
    * holds other variables the program needs to start (for an AWS client, a
    * placeholder secret access key), none of them a stored value.
    */
-  async route(ref: { service: string; key: string }): Promise<{ url: string; token: string; env: Record<string, string> }> {
+  async route(ref: { service: string; key: string; by?: AskedBy }): Promise<{ url: string; token: string; env: Record<string, string> }> {
     const { statusCode, payload } = await this.request('POST', '/broker/route', JSON.stringify(ref));
     let json: any;
     try {

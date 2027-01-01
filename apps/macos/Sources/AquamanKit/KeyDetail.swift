@@ -9,20 +9,82 @@ func lastPart(_ name: String) -> String {
 
 // MARK: one key that was found
 
+/// A vault, or a place inside one, that a key goes to instead of where new keys go.
+struct Goes: Hashable {
+  var given: String
+  var title: String
+}
+
+/// Where the key goes. The places inside a vault are read when the person wants to see them, because the vault may ask.
+struct StoreIn: View {
+  @ObservedObject var store: Store
+  let project: String?
+  @Binding var goes: Goes?
+  @Binding var forProject: Bool
+  @State private var places: [String: PlacesReply] = [:]
+  @State private var reading = false
+  private var usual: String {
+    guard let v = store.newKeys else { return "Your vault" }
+    return v.folder.map { "\(v.title) › \($0)" } ?? v.title
+  }
+  var body: some View {
+    let vaults = store.vaults.filter(\.used)
+    if vaults.count > 1 || vaults.contains(where: { $0.word != nil }) {
+      VStack(alignment: .leading, spacing: 7) {
+        HStack {
+          Text("Store in")
+          SwiftUI.Menu(goes?.title ?? usual) {
+            Button(usual) { goes = nil }
+            ForEach(vaults) { v in
+              if let all = places[v.name]?.folders {
+                ForEach(all.filter { !(v.newKeys && $0.now) }, id: \.self) { p in
+                  item(Goes(given: "\(v.name)/\(p.given)", title: "\(v.title) › \(p.name)"))
+                }
+              } else {
+                if !v.newKeys { item(Goes(given: v.name, title: v.title)) }
+                if let word = v.word {
+                  Button("Show the \(word)s in \(v.title)…") { Task { await read(v) } }
+                }
+              }
+            }
+          }.fixedSize().disabled(reading || store.busy != nil)
+          if reading { ProgressView().controlSize(.small) }
+        }
+        if let e = places.values.compactMap(\.error).first { Small(e) }
+        if goes != nil, let project {
+          Toggle("Use this for every new key of “\(project)”", isOn: $forProject)
+        }
+      }
+    }
+  }
+  private func item(_ g: Goes) -> some View { Button(g.title) { goes = g } }
+  private func read(_ v: Vault) async {
+    reading = true
+    places[v.name] = await store.places(in: v)
+    reading = false
+  }
+}
+
 struct FoundDetail: View {
   @ObservedObject var store: Store
   let key: FoundKey
+  @State private var goes: Goes?
+  @State private var forProject = false
 
   var body: some View {
     Title(key.label, key.tail.map { "ends in \($0)" })
     switch key.action {
     case "move":
-      FromTo(store: store, key: key)
+      FromTo(store: store, key: key, to: goes?.title)
       Text(
         "The file gets a local token in its place: a stand-in that works only on this Mac, and only while the aquaman proxy runs. The app needs no change."
       ).fixedSize(horizontal: false, vertical: true)
       if let c = key.change { BeforeAfter(file: key.places.first?.file ?? "", change: c) }
-      Main("Move to your vault", store) { await store.move([key]) }
+      StoreIn(
+        store: store, project: key.places.first?.project, goes: $goes, forProject: $forProject)
+      Main("Move to your vault", store) {
+        await store.move([key], to: goes?.given, forProject: goes != nil && forProject)
+      }
     case "code":
       Text(
         "The app has to be told where to send its requests, in its code. Give this to your coding agent, then look again."
@@ -73,6 +135,8 @@ struct FoundDetail: View {
 struct FromTo: View {
   @ObservedObject var store: Store
   let key: FoundKey
+  /// Where the person wants it, when it is not where new keys go.
+  var to: String?
   var body: some View {
     Card {
       Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 5) {
@@ -82,7 +146,8 @@ struct FromTo: View {
         }
         GridRow {
           Text("To").foregroundStyle(.secondary)
-          Text(store.goesTo).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+          Text(to ?? store.goesTo).fontWeight(.semibold).fixedSize(
+            horizontal: false, vertical: true)
         }
       }.padding(10)
     }

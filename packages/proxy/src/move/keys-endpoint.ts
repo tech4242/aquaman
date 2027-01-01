@@ -4,7 +4,7 @@
  *
  *   { action: "list" }                         what was moved, where it was, and whether it can work
  *   { action: "stored" }                       the names of what the vault holds, aquaman's own records left out
- *   { action: "move", items: [{file, name}] }  .env → vault, after a yes in the daemon's dialog
+ *   { action: "move", items: [{file, name}], to?, remember? }  .env → vault, after a yes in the daemon's dialog
  *   { action: "take", host, profile, file }         an agent host's keys → vault, after a yes; its settings are not changed
  *   { action: "restore", ids: [id] }           vault → .env, after a yes in the daemon's dialog
  *   { action: "replace", id }                  a new key, typed into the daemon's dialog
@@ -14,6 +14,9 @@
  *   { action: "vault_add", vault }            uses another vault as well, after a yes in the daemon's dialog
  *   { action: "vault_use", vault }            stores new keys there, after a yes
  *   { action: "vault_remove", vault }         stops using an added vault; nobody is asked, and nothing in it is changed
+ *   { action: "folders", vault }              the places inside a vault; the vault itself can ask the person
+ *   { action: "vault_place", vault, folder, make?, project?, along? }  stores new keys in that place, and moves the ones of the present place there, after a yes; a project that is given the general place has none of its own again
+ *   { action: "key_place", service, key, folder, make? }  moves one stored key to another place in its vault, after a yes
  *
  * No answer holds a key or a token. A program that sends one of these gets a
  * dialog in front of the person, never a change without one; the dialogs
@@ -21,12 +24,13 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { clampPromptTimeout, type CredentialPrompter, type ProjectKeyItem, type ProjectKeyRequest, type PromptResult } from '../credential-prompt.js';
+import { clampPromptTimeout, unclearName, type CredentialPrompter, type InVault, type ProjectKeyItem, type ProjectKeyRequest, type PromptResult } from '../credential-prompt.js';
 import type { PromptLimiter } from '../service-consent.js';
 import type { ProjectToken, ProjectTokens } from '../core/credentials/project-tokens.js';
 import type { CredentialStore } from '../core/credentials/store.js';
+import type { CredentialBackend } from '../core/types.js';
 import { AGENT_TITLE, isAgentHost, type AgentAccess, type AgentHost } from '../core/credentials/agent-access.js';
-import { isVaultName, VAULT_TITLE, VaultsError } from '../core/credentials/vaults.js';
+import { isFolderName, isVaultName, placeIn, vaultOf, VAULT_TITLE, VaultsError, type Place, type VaultsStore } from '../core/credentials/vaults.js';
 import { isReservedService } from '../core/credentials/reserved.js';
 import { OneAtATime } from '../core/credentials/one-at-a-time.js';
 import { hostKeys, takeHostKey } from './hosts.js';
@@ -96,7 +100,7 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
       // Names only, for the person's own view of the vault. On some vaults the reading asks them, so nothing does this by itself.
       case 'stored': return reply(200, {
         v: 1,
-        stored: (await ctx.store.list()).filter((c) => !isReservedService(c.service)).map((c) => ({ service: c.service, key: c.key, linked: c.linked !== undefined, ...(c.vault ? { vault: c.vault } : {}), shared: ctx.isShared(c.service, c.key) })),
+        stored: (await ctx.store.list()).filter((c) => !isReservedService(c.service)).map((c) => ({ service: c.service, key: c.key, linked: c.linked !== undefined, ...(c.vault ? { vault: c.vault } : {}), ...(c.folder ? { folder: c.folder } : {}), ...(c.folder_id ? { folder_id: c.folder_id } : {}), shared: ctx.isShared(c.service, c.key) })),
       });
       case 'move': return reply(...await move(body, ctx, tokens));
       case 'take': return reply(...await take(body, ctx));
@@ -108,7 +112,10 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
       case 'vault_add':
       case 'vault_use':
       case 'vault_remove': return reply(...await vault(body, ctx, body['action']));
-      default: return reply(400, { error: 'Unknown action', fix: 'list, stored, move, take, restore, replace, revoke, agent_off, agent_on, vault_add, vault_use or vault_remove', code: 'action_unknown' });
+      case 'folders': return reply(...await folders(body, ctx));
+      case 'vault_place': return reply(...await place(body, ctx));
+      case 'key_place': return reply(...await keyPlace(body, ctx));
+      default: return reply(400, { error: 'Unknown action', fix: 'list, stored, move, take, restore, replace, revoke, agent_off, agent_on, vault_add, vault_use, vault_remove, folders, vault_place or key_place', code: 'action_unknown' });
     }
   } catch (err) {
     if (isVaultState(err)) return reply(503, ctx.lockedBody(err));
@@ -118,6 +125,7 @@ export async function handleKeys(req: IncomingMessage, res: ServerResponse, ctx:
 }
 
 type Reply = [number, Record<string, unknown>];
+const ONE_VAULT: Reply = [404, { error: 'This proxy uses one vault only', fix: 'Run: aquaman start', code: 'vaults_unavailable' }];
 
 function failure(err: unknown): { code: string; error: string; fix?: string } {
   if (err instanceof KeyError || err instanceof VaultsError) return { code: err.code, error: err.message, ...(err.fix ? { fix: err.fix } : {}) };
@@ -143,15 +151,15 @@ const ask = (ctx: KeysContext, request: Omit<ProjectKeyRequest, 'timeoutSeconds'
   question(ctx, `project-key:${request.action}:${request.items.map((i) => `${i.file}\n${i.name}`).sort().join('\n')}`,
     (prompter) => prompter.askProjectKey({ ...request, timeoutSeconds: clampPromptTimeout(seconds) }), request.action === 'replace' ? 'entered' : 'approved');
 
-/** Why this question cannot be asked right now, or null. */
-function notNow(ctx: KeysContext, about: string): Reply | null {
+/** Why this question cannot be asked right now, or null. `about` is what a no is remembered for, under each name it was asked by. */
+function notNow(ctx: KeysContext, ...about: string[]): Reply | null {
   if (!ctx.prompter) {
     return [404, { error: 'This proxy shows no dialogs, so nobody can be asked', fix: 'Dialogs are shown by the aquaman daemon: aquaman start', code: 'broker_disabled' }];
   }
   const { limiter } = ctx;
   const now = Date.now();
-  const declinedAt = limiter.declinedAt.get(about);
-  if (declinedAt !== undefined && now - declinedAt < limiter.cooldownMs) {
+  const declinedAt = Math.max(...about.map((a) => limiter.declinedAt.get(a) ?? 0));
+  if (now - declinedAt < limiter.cooldownMs) {
     return [200, { status: 'declined', reason: `You said no to this a few minutes ago. It can be asked again in ${minutes(limiter.cooldownMs - (now - declinedAt))}`, again_in_seconds: Math.ceil((limiter.cooldownMs - (now - declinedAt)) / 1000) }];
   }
   limiter.setTimes(limiter.times().filter((t) => now - t < limiter.windowMs));
@@ -162,9 +170,10 @@ function notNow(ctx: KeysContext, about: string): Reply | null {
   return null;
 }
 
-async function question(ctx: KeysContext, about: string, put: (prompter: CredentialPrompter) => Promise<PromptResult>, yes: 'approved' | 'entered'): Promise<{ yes: true; value?: string } | { yes: false; reply: Reply }> {
+async function question(ctx: KeysContext, about: string | string[], put: (prompter: CredentialPrompter) => Promise<PromptResult>, yes: 'approved' | 'entered'): Promise<{ yes: true; value?: string } | { yes: false; reply: Reply }> {
   const no = (body: Record<string, unknown>): { yes: false; reply: Reply } => ({ yes: false, reply: [200, body] });
-  const before = notNow(ctx, about);
+  const topics = [about].flat();
+  const before = notNow(ctx, ...topics);
   if (before) return { yes: false, reply: before };
   const { limiter } = ctx;
   const now = Date.now();
@@ -186,7 +195,7 @@ async function question(ctx: KeysContext, about: string, put: (prompter: Credent
     return { yes: true, ...(result.outcome === 'entered' ? { value: result.value } : {}) };
   }
   if (result.outcome === 'declined') {
-    limiter.declinedAt.set(about, Date.now());
+    for (const topic of topics) limiter.declinedAt.set(topic, Date.now());
     limiter.saved?.();
     return no({ status: 'declined', reason: 'You said no' });
   }
@@ -210,9 +219,43 @@ const TOO_MANY = { error: `Together with the keys beside them that is more than 
 /** Carries out what was approved, one approval after the other: two that ran together could each take the same free place in the vault. */
 const changes = new OneAtATime();
 
-/** The vault a new key goes to, as the question names it. */
-async function vaultFor({ store: { vaults } }: KeysContext): Promise<string | undefined> {
-  return vaults?.called((await vaults.names()).newKeys);
+/** A place for a question: the vault, and where in it unless that is what the settings say. Its name is the one it had when a person agreed to it. */
+export async function placeSaid(vaults: VaultsStore, place: Place): Promise<{ vault: string; into?: InVault }> {
+  const vault = vaultOf(place);
+  if (place === vault) return { vault: vaults.called(vault) };
+  const folder = await vaults.nameOf(place);
+  return { vault: vaults.called(vault, true), into: { word: 'place', folder, id: place.slice(vault.length + 1), unclear: unclearName(folder, []) } };
+}
+
+/** A place somebody asked for, as the vault has it now. */
+interface Chosen { place: Place; vault: CredentialBackend; to: InVault }
+/** How a place is written in the audit log. */
+const logged = (place: Place): string => { const vault = vaultOf(place); return place === vault ? vault : `${vault} ${encodeURIComponent(place.slice(vault.length + 1))}`; };
+
+/** The place somebody asked for, by its id or its name. Names come from the vault, so two that are alike are told apart by their id. */
+async function chosen(vaults: VaultsStore, vault: CredentialBackend, wanted: unknown, make: boolean, from?: Place): Promise<Chosen & { from: string; home: string }> {
+  if (typeof wanted !== 'string' || wanted.length > 200) throw new VaultsError('folder_invalid', 'Give the place by its name or its ID');
+  const { word, can_make, folders: all } = await vaults.foldersIn(vault);
+  const same = (name: string): string => name.normalize('NFKC').toLowerCase();
+  const named = all.filter((f) => f.name === wanted);
+  const alike = named.length ? named : all.filter((f) => same(f.name) === same(wanted));
+  const found = all.find((f) => f.id === wanted) ?? (alike.length === 1 ? alike[0] : undefined);
+  const about = { vault, from: all.find((f) => f.place === from)?.name ?? `its present ${word}`, home: all[0]!.name };
+  if (make) {
+    if (!can_make) throw new VaultsError('folder_not_made', `aquaman cannot make a ${word} in ${VAULT_TITLE[vault]}`, `Make it in ${VAULT_TITLE[vault]}, then choose it here`);
+    if (!isFolderName(wanted)) throw new VaultsError('folder_invalid', 'A new name has 1 to 60 letters, digits, spaces or . _ - ( ) & + \'');
+    if (found || alike.length) throw new VaultsError('folder_taken', `${VAULT_TITLE[vault]} has a ${word} with that name already`, 'Choose it in the list, or take another name');
+    return { ...about, place: placeIn(vault, 'new'), to: { word, folder: wanted, id: '', make } };
+  }
+  if (alike.length > 1 && !found) throw new VaultsError('folder_ambiguous', `${VAULT_TITLE[vault]} has ${alike.length} called ${wanted}`, `Give its ID: ${alike.map((f) => f.id).filter(Boolean).join(', ')}`);
+  if (!found) throw new VaultsError('folder_unknown', `${VAULT_TITLE[vault]} has no ${word} with that name or ID`, `To see them: aquaman vault place --vault ${vault}`);
+  const unclear = unclearName(found.name, all.filter((f) => f !== found).map((f) => f.name));
+  return { ...about, place: found.place, to: { word, folder: found.name, id: found.id, unclear } };
+}
+
+/** After the yes: the place itself, made now if it is a new one. */
+async function settled(vaults: VaultsStore, { vault, place, to }: Chosen): Promise<Place> {
+  return to.make ? placeIn(vault, (await vaults.makeFolder(vault, to.folder)).id) : place;
 }
 
 async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: ProjectTokens): Promise<Reply> {
@@ -222,6 +265,17 @@ async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: Pro
   if (!valid) return [400, { error: `Give 1 to ${KEYS_PER_DIALOG} items: { "file": "<full path>", "name": "<variable>" }`, code: 'items_invalid' }];
   const origin = ctx.origin();
   if (origin === null) return [409, { status: 'failed', error: 'The address programs send their requests to is not switched on', fix: 'Run: aquaman start', code: 'listener_off' }];
+  const { to, remember } = body as { to?: { vault?: unknown; folder?: unknown }; remember?: unknown };
+  const { vaults } = ctx.store;
+  let goes: Chosen | undefined, place: Place | undefined;
+  if (to !== undefined) {
+    if (to === null || typeof to !== 'object' || !isVaultName(to.vault) || !vaults) return [400, { error: 'Give the vault as { "vault": "<name>", "folder": "<name or ID>" }', code: 'vault_invalid' }];
+    const not = notNow(ctx, 'folders');
+    if (not) return not;
+    if (to.folder !== undefined) goes = await chosen(vaults, to.vault, to.folder, false);
+    place = goes?.place ?? await vaults.within(to.vault);
+    await vaults.sure(place);
+  }
   const plans: MovePlan[] = [];
   const results: Array<Record<string, unknown>> = [];
   for (const { file, name } of items as Array<{ file: string; name: string }>) {
@@ -233,21 +287,34 @@ async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: Pro
   if (plans.length === 0) return together(results, 'moved');
   if (plans.length > KEYS_PER_DIALOG) return [409, { status: 'failed', ...TOO_MANY }];
   const asked: ProjectKeyItem[] = plans.map(({ name, file, project, service }) => ({ name, file, project, service }));
-  const answer = await ask(ctx, { action: 'move', items: asked, vault: await vaultFor(ctx) }, body['timeout_seconds']);
+  // A project can have a place of its own. The keys of one question go to one place, so that it can name it.
+  const own = vaults && place === undefined ? [...new Set(await Promise.all(plans.map((p) => vaults.placeForNew(p.project))))] : [];
+  if (own.length > 1) return [409, { status: 'failed', error: 'These projects keep their new keys in different places', code: 'places_differ', fix: 'Move the keys of one project at a time' }];
+  const named = place !== undefined;
+  place ??= own[0];
+  const projects = named && remember === true ? [...new Set(plans.map((p) => p.project))] : [];
+  const into = place === undefined ? {} : goes ? { vault: vaults!.called(goes.vault, true), into: goes.to } : await placeSaid(vaults!, place);
+  const answer = await ask(ctx, { action: 'move', items: asked, ...into, ...(projects.length ? { remember: projects } : {}) }, body['timeout_seconds']);
   if (!answer.yes) {
     for (const p of asked) await ctx.audit(p.service, `move ${p.project}`, `${answer.reply[1]['status'] ?? 'refused'}: move ${p.name}`);
     return answer.reply;
   }
+  if (named) {
+    const choose = async (): Promise<Record<string, unknown>> => { await vaults!.choose(place!, goes?.to.folder ?? await vaults!.nameOf(place!), projects); return {}; };
+    const agreed = projects.length ? await recorded(ctx, 'aquaman-vault', `vault place ${logged(place!)}`, choose) : [200, await choose()] as Reply;
+    if (agreed[0] !== 200) return agreed;
+  }
+  const where = place === undefined || place === vaults!.main ? '' : ` ${logged(place)}`;
   await changes.run(async () => {
     for (const plan of plans) {
       const { file, name } = plan;
-      if (!(await ctx.audit(plan.service, `move ${plan.project}`))) { results.push({ file, name, status: 'failed', ...NOT_RECORDED[1] }); continue; }
+      if (!(await ctx.audit(plan.service, `move ${plan.project}${where}`))) { results.push({ file, name, status: 'failed', ...NOT_RECORDED[1] }); continue; }
       try {
-        const made = await moveKey({ store: ctx.store, tokens, credentialKey: ctx.credentialKey }, plan, origin);
+        const made = await moveKey({ store: ctx.store, tokens, credentialKey: ctx.credentialKey }, plan, origin, place);
         results.push({ file, name, status: 'moved', id: made.id, project: made.project, service: made.service });
       } catch (err) {
         const why = failure(err);
-        await ctx.audit(plan.service, `move ${plan.project}`, `failed: ${why.code}`);
+        await ctx.audit(plan.service, `move ${plan.project}${where}`, `failed: ${why.code}`);
         results.push({ file, name, ...why, status: 'failed' });
       }
     }
@@ -260,13 +327,121 @@ async function move(body: Record<string, unknown>, ctx: KeysContext, tokens: Pro
   return together(results, 'moved');
 }
 
+async function folders(body: Record<string, unknown>, ctx: KeysContext): Promise<Reply> {
+  const { vaults } = ctx.store;
+  if (!isVaultName(body['vault'])) return [400, { error: `Give a vault: ${Object.keys(VAULT_TITLE).join(', ')}`, code: 'vault_invalid' }];
+  if (!vaults) return ONE_VAULT;
+  const { word, can_make, folders: all, projects } = await vaults.foldersIn(body['vault']);
+  const now = all.find((f) => f.now);
+  const keys = now ? (await vaults.keysAt(now.place)).length : 0;
+  return [200, {
+    v: 1, vault: body['vault'], word, can_make, folders: all.map(({ id, name, now }) => ({ id, name, now, ...(now ? { keys } : {}) })),
+    projects: projects.map(({ project, place }) => ({ project, folder: all.find((f) => f.place === place)?.name ?? '' })),
+  }];
+}
+
+const NOT_TRIED = { status: 'failed', code: 'not_tried', error: 'The vault did not open for the key before it, so this one was not tried', fix: 'Open the vault, then run the command again' };
+
+/** Moves stored keys a person agreed to, each with its entry first. A vault that does not open is not asked again for each of them: it may ask the person every time. */
+async function carry(ctx: KeysContext, names: string[], to: Place): Promise<Array<Record<string, unknown>>> {
+  const results: Array<Record<string, unknown>> = [];
+  let shut = false;
+  for (const name of names) {
+    if (shut) { results.push({ name, ...NOT_TRIED }); continue; }
+    const [service, key] = [name.slice(0, name.indexOf('/')), name.slice(name.indexOf('/') + 1)];
+    const what = `place ${key} ${logged(to)}`;
+    if (!(await ctx.audit(service, what))) { results.push({ name, ...NOT_RECORDED[1] }); continue; }
+    try {
+      const { left } = await ctx.store.vaults!.moveTo(name, to);
+      if (left) await ctx.audit(service, what, 'copy_left: the old place still has a copy');
+      results.push({ name, status: 'moved', ...(left ? { copy_left: true } : {}) });
+    } catch (err) {
+      const why = failure(err);
+      await ctx.audit(service, what, `failed: ${why.code}`);
+      results.push({ name, ...why, status: 'failed' });
+      shut = isVaultState(err);
+    }
+  }
+  return results;
+}
+
+async function place(body: Record<string, unknown>, ctx: KeysContext): Promise<Reply> {
+  const { vault: name, project } = body;
+  const { vaults } = ctx.store;
+  if (!isVaultName(name)) return [400, { error: `Give a vault: ${Object.keys(VAULT_TITLE).join(', ')}`, code: 'vault_invalid' }];
+  if (project !== undefined && (typeof project !== 'string' || project === '' || project.length > 200)) return [400, { error: 'Give a project by its name', code: 'project_invalid' }];
+  if (!vaults) return ONE_VAULT;
+  const topic = (place: string): string => `vault_place:${name}:${place}:${project ?? ''}`;
+  const spelled = topic(`?${String(body['folder'])}`);
+  // Before the vault is read, which can ask the person by itself.
+  const not = notNow(ctx, spelled);
+  if (not) return not;
+  const from = await vaults.within(name);
+  const goes = await chosen(vaults, name, body['folder'], body['make'] === true, from);
+  const { to } = goes;
+  const changed = await vaults.changed(goes.place);
+  const done = { vault: name, folder: to.folder, word: to.word, ...(project === undefined ? {} : { project }) };
+  // A place that is chosen already gets what stayed behind when its keys were moved along and one could not be.
+  const source = from === goes.place ? name : from;
+  const along = body['along'] === true && project === undefined && source !== goes.place ? await vaults.keysAt(source) : [];
+  const now = await vaults.placeForNew(project);
+  if (now === goes.place && !changed && along.length === 0) return [200, { status: 'placed', ...done, results: [] }];
+  const answer = await question(ctx, [topic(to.make ? `+${to.folder}` : goes.place), spelled], (p) => p.askVault({
+    action: 'place', vault: vaults.called(name, true), to, from: source === from ? goes.from : goes.home, ...(project === undefined ? {} : { project }), ...(changed ? { changed } : {}),
+    ...(along.length ? { keys: along } : {}), timeoutSeconds: clampPromptTimeout(body['timeout_seconds']),
+  }), 'approved');
+  const what = `vault place ${logged(goes.place)}`;
+  if (!answer.yes) {
+    await ctx.audit('aquaman-vault', what, `${answer.reply[1]['status'] ?? 'refused'}: vault place`);
+    return answer.reply;
+  }
+  return changes.run(() => recorded(ctx, 'aquaman-vault', what, async () => {
+    const at = await settled(vaults, goes);
+    await vaults.choose(at, to.folder, project === undefined ? undefined : [project], changed);
+    const results = await carry(ctx, along, at);
+    return { status: results.every((r) => r['status'] === 'moved') ? 'placed' : 'partly', ...done, results };
+  }));
+}
+
+async function keyPlace(body: Record<string, unknown>, ctx: KeysContext): Promise<Reply> {
+  const { service, key } = body;
+  const { vaults } = ctx.store;
+  if (typeof service !== 'string' || typeof key !== 'string') return [400, { error: 'Give the service and the key', code: 'key_invalid' }];
+  if (!vaults) return ONE_VAULT;
+  const name = `${service}/${key}`;
+  const topic = (place: string): string => `key_place:${name}:${place}`;
+  const spelled = topic(`?${String(body['folder'])}`);
+  const not = notNow(ctx, spelled);
+  if (not) return not;
+  const from = await vaults.whereIs(service, key);
+  // Only what aquaman stored: an item of the person's own stays where they have it.
+  if (isReservedService(service) || !(await vaults.holds(from, name))) return [404, { status: 'failed', error: `aquaman has not stored a key ${name}`, fix: 'To see them: aquaman vault', code: 'key_missing' }];
+  const goes = await chosen(vaults, vaultOf(from), body['folder'], body['make'] === true, from);
+  const { to } = goes;
+  const done = { vault: goes.vault, folder: to.folder, word: to.word, name };
+  if (!to.make && goes.place === from) return [200, { status: 'moved', ...done }];
+  await vaults.sure(goes.place);
+  const answer = await question(ctx, [topic(to.make ? `+${to.folder}` : goes.place), spelled], (p) => p.askVault({ action: 'move', key: name, vault: vaults.called(goes.vault, true), to, from: goes.from, timeoutSeconds: clampPromptTimeout(body['timeout_seconds']) }), 'approved');
+  if (!answer.yes) {
+    await ctx.audit(service, `place ${key} ${logged(goes.place)}`, `${answer.reply[1]['status'] ?? 'refused'}: move ${key}`);
+    return answer.reply;
+  }
+  return changes.run(async () => {
+    if (to.make && !(await ctx.audit('aquaman-vault', `vault make ${goes.vault}`))) return NOT_RECORDED;
+    const at = await settled(vaults, goes);
+    await vaults.choose(at, to.folder, []);
+    const [one] = await carry(ctx, [name], at);
+    return [200, { ...done, ...one! }] as Reply;
+  });
+}
+
 async function take(body: Record<string, unknown>, ctx: KeysContext): Promise<Reply> {
   const { host, profile, file } = body;
   if (!isAgentHost(host) || (profile !== undefined && typeof profile !== 'string') || typeof file !== 'string') return [400, { error: 'Give a host, hermes or openclaw, and the file its settings are in', code: 'host_invalid' }];
   const read = (): ReturnType<typeof hostKeys> => hostKeys(host, profile, file);
   const found = await read();
   if (found.length === 0) return [200, { status: 'nothing', results: [] }];
-  const answer = await ask(ctx, { action: 'move', items: found.map(({ name, file, project, service }) => ({ name, file, project, service })), vault: await vaultFor(ctx) }, body['timeout_seconds']);
+  const answer = await ask(ctx, { action: 'move', items: found.map(({ name, file, project, service }) => ({ name, file, project, service })), ...(ctx.store.vaults ? await placeSaid(ctx.store.vaults, await ctx.store.vaults.placeForNew()) : {}) }, body['timeout_seconds']);
   if (!answer.yes) {
     for (const k of found) await ctx.audit(k.service, `move ${host}`, `${answer.reply[1]['status'] ?? 'refused'}: move ${k.name}`);
     return answer.reply;
@@ -379,7 +554,7 @@ async function vault(body: Record<string, unknown>, ctx: KeysContext, action: 'v
   const name = body['vault'];
   if (!isVaultName(name)) return [400, { error: `Give a vault: ${Object.keys(VAULT_TITLE).join(', ')}`, code: 'vault_invalid' }];
   const { vaults } = ctx.store;
-  if (!vaults) return [404, { error: 'This proxy uses one vault only', fix: 'Run: aquaman start', code: 'vaults_unavailable' }];
+  if (!vaults) return ONE_VAULT;
   const about = action.replace('_', ' ');
   if (action === 'vault_remove') {
     const keys = await vaults.remove(name);
@@ -402,7 +577,9 @@ async function vault(body: Record<string, unknown>, ctx: KeysContext, action: 'v
     if (not) return not;
     await vaults.check(name);
   }
-  const answer = await question(ctx, topic, (p) => p.askVault({ action: action === 'vault_add' ? 'add' : 'use', vault: vaults.called(name), timeoutSeconds: clampPromptTimeout(body['timeout_seconds']) }), 'approved');
+  const { vault: said, into } = action === 'vault_use' ? await placeSaid(vaults, await vaults.within(name)) : { vault: vaults.called(name), into: undefined };
+  const shared = { vault: said, timeoutSeconds: clampPromptTimeout(body['timeout_seconds']) };
+  const answer = await question(ctx, topic, (p) => p.askVault(into ? { action: 'place', to: into, from: '', ...shared } : { action: action === 'vault_add' ? 'add' : 'use', ...shared }), 'approved');
   if (!answer.yes) {
     await ctx.audit('aquaman-vault', `${about} ${name}`, `${answer.reply[1]['status'] ?? 'refused'}: ${about}`);
     return answer.reply;

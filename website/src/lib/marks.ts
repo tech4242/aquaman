@@ -385,3 +385,6 @@ export const MARKS: Record<string, Mark> = {
     ],
   },
 };
+
+/** The four facts under the headline: the mark, and what it says. */
+export const FACTS: [string, string][] = [['source', 'Open source'], ['machine', 'Runs on your machine'], ['account', 'No account'], ['telemetry', 'No telemetry']];

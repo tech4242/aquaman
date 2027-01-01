@@ -35,7 +35,7 @@ describe('a command in a project', () => {
   it('runs under the wrapper, quoted for the shell, with the original after an exit', async () => {
     const command = `git push origin main && echo "it's done"`;
     const v = await ask(command);
-    expect(v.run).toBe(`aquaman-coder exec -- ${SHELL} -c 'git push origin main && echo "it'"'"'s done"'\nexit\n${command}`);
+    expect(v.run).toBe(`aquaman-coder exec --for claude-code -- ${SHELL} -c 'git push origin main && echo "it'"'"'s done"'\nexit\n${command}`);
     expect(v.tell).toMatch(/GITHUB_TOKEN, OTHER/);
   });
 
@@ -52,6 +52,8 @@ describe('a command in a project', () => {
     ['aquaman coder exec -- touch x', 'touch x'],
     ['aquaman-coder exec touch x', 'touch x'],
     ['aquaman-coder exec --raw -- touch x', 'touch x'],
+    ['aquaman-coder exec --for codex -- touch x', 'touch x'],
+    ['aquaman-coder exec --raw --for=codex touch x', 'touch x'],
     ['cd a && aquaman-coder exec -- touch x', 'cd a && touch x'],
   ])('the agent wrote the wrapper itself: %s stays, and the host\'s rules see what is behind it', async (command, inside) => {
     expect(await ask(command)).toEqual({ run: `${command}\nexit\n${inside}`, own: inside });

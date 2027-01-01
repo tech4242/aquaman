@@ -165,7 +165,7 @@ describe('BitwardenStore: error and branch paths', () => {
 
     it('returns null when the item is found but cannot be read', async () => {
       bw((_c, args) => {
-        if (args[0] === 'list' && args[1] === 'items') return json([{ id: 'i1', name: 'aquaman::github::token' }]);
+        if (args[0] === 'list' && args[1] === 'items') return json([{ id: 'i1', name: 'aquaman::github::token', folderId: FOLDER_ID }]);
         if (args[0] === 'get') return fail('Item could not be decrypted.');
         return undefined;
       });
@@ -174,7 +174,7 @@ describe('BitwardenStore: error and branch paths', () => {
 
     it('returns null for an item with neither a password nor notes', async () => {
       bw((_c, args) => {
-        if (args[0] === 'list' && args[1] === 'items') return json([{ id: 'i1', name: 'aquaman::github::token' }]);
+        if (args[0] === 'list' && args[1] === 'items') return json([{ id: 'i1', name: 'aquaman::github::token', folderId: FOLDER_ID }]);
         if (args[0] === 'get') return json({ login: {} });
         return undefined;
       });
@@ -277,7 +277,7 @@ describe('BitwardenStore: error and branch paths', () => {
   });
 
   describe('delete', () => {
-    const found: Handler = (_c, args) => (args[0] === 'list' && args[1] === 'items' ? json([{ id: 'i1', name: 'aquaman::github::token' }]) : undefined);
+    const found: Handler = (_c, args) => (args[0] === 'list' && args[1] === 'items' ? json([{ id: 'i1', name: 'aquaman::github::token', folderId: FOLDER_ID }]) : undefined);
 
     it('returns false when the item vanished between the search and the delete', async () => {
       bw((c, args, o) => (args[0] === 'delete' ? fail('Item not found.') : found(c, args, o)));

@@ -19,6 +19,18 @@ const AUDIT_PATH_MAX = 512;
 /** An error text can repeat the path and what an upstream answered; neither may set the size of an entry. */
 const AUDIT_ERROR_MAX = 1024;
 
+/** What a command said of itself (`CredentialAccess.by`), as far as it is fit for the log: anything else in it is left out. */
+export function saidOfItself(by: unknown): { by?: NonNullable<CredentialAccess['by']> } {
+  if (by === null || typeof by !== 'object') return {};
+  const { agent, project, run } = by as Record<string, unknown>;
+  const said = {
+    ...(typeof agent === 'string' && /^[a-z][a-z-]{0,31}$/.test(agent) ? { agent } : {}),
+    ...(typeof project === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} ._@-]{0,79}$/u.test(project) ? { project } : {}),
+    ...(typeof run === 'string' && /^[0-9a-f-]{36}$/.test(run) ? { run } : {}),
+  };
+  return Object.keys(said).length ? { by: said } : {};
+}
+
 /**
  * One request as an audit entry: who asked, what for, and how it ended. The
  * path is recorded without its query, which is where values travel and which
@@ -39,6 +51,8 @@ export function recordInAuditLog(
     success: !info.error,
     error: info.error === undefined ? undefined : info.error.slice(0, AUDIT_ERROR_MAX),
     caller: info.caller,
+    ...(info.key ? { key: info.key } : {}),
+    ...(info.by ? { by: info.by } : {}),
     ...(INTERNAL_METHODS.has(info.method) ? {} : { method: info.method }),
     path,
     // A path longer than the entry holds is recorded as cut, with its length and digest, so a cut one cannot pass for a whole one.
@@ -66,7 +80,9 @@ export function formatAccess(data: CredentialAccess, unanswered = false): string
   const result = data.phase === 'intent'
     ? (unanswered ? 'SENT, outcome not recorded' : 'SENT')
     : data.success ? `OK${status}` : `FAIL${status}: ${data.error || 'unknown'}`;
-  const line = `${data.caller ? `${data.caller} ` : ''}${data.service} ${data.operation}${request} ${result}${data.note ? ` (${data.note})` : ''}`;
+  const key = data.key ? `/${data.key}` : '';
+  const by = data.by?.agent || data.by?.project ? ` for ${[data.by.agent, data.by.project && `project ${data.by.project}`].filter(Boolean).join(', ')}` : '';
+  const line = `${data.caller ? `${data.caller} ` : ''}${data.service}${key} ${data.operation}${request}${by} ${result}${data.note ? ` (${data.note})` : ''}`;
   return data.pruned ? [line, ...prunedLines(data.pruned)].join('\n') : line;
 }
 

@@ -55,6 +55,10 @@ cd packages/hermes && uv run --with pytest python -m pytest tests/ -q
 
 `scripts/e2e-agents.mjs` (five coding agents), `e2e-openclaw-setup.sh`, `e2e-hermes-setup.sh`, `e2e-openshell.sh` and `e2e-polkit.sh` run real programs in throwaway homes. Run the one for the adapter you changed.
 
+### Before a large change is pushed
+
+Have it read by reviewers who did not write it, each with the diff and one question, without your own opinion of it: **security** (what can a program or a token holder now reach, and what is the person not told), **reuse** (what exists already in this repository), **simplicity** (what can go, what is hard to follow), and **correctness** (which input or failure half way breaks it). Check what they find, fix it, and add a test for each real fault. A small change needs none of this.
+
 ### Tests
 
 - **They stay off the machine.** Use the `encrypted-file` backend with a `HOME` and `AQUAMAN_CONFIG_DIR` of the test's own. `AQUAMAN_CONFIG_DIR` alone does not isolate the macOS Keychain.

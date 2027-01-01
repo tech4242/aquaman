@@ -84,9 +84,9 @@ export const POLKIT_ACTIONS = {
     details: ['run', 'config'],
   },
   'key-move': {
-    description: 'Move a key from a project file into the vault',
-    message: 'aquaman: move the key $(name) out of $(file) into your vault. A local token takes its place and aquaman adds the key to requests to $(service). Cancel if you did not expect this.',
-    details: ['name', 'file', 'service'],
+    description: 'Move a key from a project file into a vault',
+    message: 'aquaman: move the key $(name) out of $(file) into $(vault). A local token takes its place and aquaman adds the key to requests to $(service). Cancel if you did not expect this.',
+    details: ['name', 'file', 'service', 'vault'],
   },
   'key-restore': {
     description: 'Write a key from the vault back into a project file',
@@ -112,6 +112,26 @@ export const POLKIT_ACTIONS = {
     description: 'Store new keys in another vault',
     message: 'aquaman: store new keys in $(vault) from now on. Keys that are stored already stay where they are. Cancel if you did not expect this.',
     details: ['vault'],
+  },
+  'vault-choose': {
+    description: 'Store new keys in another place of a vault',
+    message: 'aquaman: store new keys in $(vault) from now on. Anyone who can open that place can read the keys in it. Keys that are stored already stay where they are. Cancel if you did not expect this.',
+    details: ['vault'],
+  },
+  'vault-place': {
+    description: 'Store new keys in another place of a vault, and move the stored ones there',
+    message: 'aquaman: store new keys in $(vault) from now on, and move these stored keys there from $(from): $(keys). Anyone who can open that place can read the keys in it. Cancel if you did not expect this.',
+    details: ['vault', 'keys', 'from'],
+  },
+  'vault-project': {
+    description: 'Store the new keys of one project in another place of a vault',
+    message: 'aquaman: store new keys of the project $(project) in $(vault) from now on. Anyone who can open that place can read the keys in it. Cancel if you did not expect this.',
+    details: ['project', 'vault'],
+  },
+  'vault-move': {
+    description: 'Move a stored key to another place of a vault',
+    message: 'aquaman: move the stored key $(key) to $(vault). Anyone who can open that place can read the keys in it. Cancel if you did not expect this.',
+    details: ['key', 'vault'],
   },
   'audit-accept': {
     description: 'Accept the audit log as it is',

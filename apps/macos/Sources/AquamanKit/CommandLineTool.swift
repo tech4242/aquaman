@@ -158,7 +158,9 @@ public final class CommandLineTool: Tool, @unchecked Sendable {
   /// minutes for the answer and may then have an agent's own program save it.
   /// Connecting an agent can have that program download the plugin.
   static func limit(_ args: [String]) -> TimeInterval {
-    args.contains("--timeout") || args.contains("connect") ? 600 : 120
+    // Moving the stored keys along can take the tool of a vault several seconds for each.
+    args.starts(with: ["vault", "place"]) && args.contains("--timeout")
+      ? 2000 : args.contains("--timeout") || args.contains("connect") ? 600 : 120
   }
 
   func runNow(_ args: [String], limit: TimeInterval? = nil) throws -> Reply {

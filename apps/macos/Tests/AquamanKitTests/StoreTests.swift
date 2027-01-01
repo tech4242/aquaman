@@ -561,7 +561,10 @@ extension Script {
     XCTAssertEqual(
       try went("request", "failed", #","sent":false,"error":"vault_locked""#), "Not sent")
     XCTAssertEqual(try went("request", "ok", #","sent":true"#), "Your own service")
-    XCTAssertEqual(try went("read", "ok"), "")
+    XCTAssertEqual(try went("read", "ok"), "A command")
+    XCTAssertEqual(try went("read", "ok", #","project":"shop""#), "A command in shop")
+    XCTAssertEqual(try went("read", "blocked"), "Not given")
+    XCTAssertEqual(try went("change", "ok"), "–")
   }
 
   func testAVaultWithAnAccountIsNotSaidToBeOnThisMac() async {

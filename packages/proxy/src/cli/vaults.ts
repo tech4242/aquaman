@@ -3,6 +3,7 @@
 import { getConfigDir, loadConfig } from '../core/index.js';
 import type { CredentialBackend } from '../core/types.js';
 import { findOnPath, VAULT_READ_CAN_PROMPT } from '../core/credentials/vault-cli.js';
+import { homeFolderName } from '../core/credentials/store.js';
 import { shownVaults, VAULT_TITLE } from '../core/credentials/vaults.js';
 
 export interface VaultLine {
@@ -18,6 +19,10 @@ export interface VaultLine {
   asks: boolean;
   /** An added vault that a person has to unlock first; known only while aquaman runs. */
   locked?: boolean;
+  /** What this vault calls the places inside it, for one that has them. */
+  word?: string;
+  /** The one that new keys of this vault go to. Left out when only its ID is known. */
+  folder?: string;
   /** What has to be there first, for one that is not found. */
   needs?: string;
 }
@@ -33,7 +38,9 @@ const NEEDS: Partial<Record<CredentialBackend, string>> = {
 };
 
 export function vaultLines(): VaultLine[] {
-  const main = loadConfig().credentials.backend;
+  const { credentials } = loadConfig();
+  const main = credentials.backend;
+  const words: Partial<Record<CredentialBackend, string>> = { '1password': 'vault', bitwarden: credentials.bitwardenOrganizationId ? 'collection' : 'folder', keeper: 'folder', vault: 'secrets engine' };
   const shown = shownVaults(getConfigDir(), main);
   const added = shown?.added ?? [];
   const inUse = [main, ...added];
@@ -43,9 +50,10 @@ export function vaultLines(): VaultLine[] {
       const tool = TOOL[name];
       // Keeper takes a setting besides its tool, so the tool alone does not make it ready.
       const found = name === main || added.includes(name) || name === 'keychain' || name === 'systemd-creds' || (name !== 'keeper' && tool !== undefined && findOnPath(tool) !== null);
+      const folder = shown?.within[name] ?? homeFolderName(name, credentials);
       return {
         name, title: VAULT_TITLE[name], main: name === main, added: added.includes(name), new_keys: name === (shown?.newKeys ?? main), found,
-        asks: VAULT_READ_CAN_PROMPT.has(name), ...(found || !NEEDS[name] ? {} : { needs: NEEDS[name] }),
+        asks: VAULT_READ_CAN_PROMPT.has(name), ...(words[name] ? { word: words[name] } : {}), ...(folder ? { folder } : {}), ...(found || !NEEDS[name] ? {} : { needs: NEEDS[name] }),
       };
     });
 }

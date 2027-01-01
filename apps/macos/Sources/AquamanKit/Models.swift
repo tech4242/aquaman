@@ -107,6 +107,10 @@ public struct Vault: Codable, Hashable, Identifiable {
   public var needs: String?
   /// An added one that a person has to unlock before its keys can be used.
   public var locked: Bool?
+  /// What it calls the places inside it, where it has some.
+  public var word: String?
+  /// The one its new keys go to, if more than its ID is known.
+  public var folder: String?
   public var id: String { name }
   var used: Bool { main || added }
   /// Where what is in it is kept. One with an account keeps a copy elsewhere, and that is said.
@@ -151,6 +155,10 @@ public struct VaultReply: Codable, Equatable {
     public var linked: Bool
     /// The name of the vault it is in.
     public var vault: String
+    /// The place inside it, as the vault called it.
+    public var folder: String?
+    /// Its ID, where it is not the place the settings name.
+    public var folderId: String?
     /// The key agents get for this service.
     public var shared: Bool
     public var projects: [String]
@@ -159,6 +167,25 @@ public struct VaultReply: Codable, Equatable {
     public var id: String { "\(service)/\(key)" }
   }
   public var held: [Held]
+  public var error: String?
+  public var fix: String?
+}
+
+/// The places inside a vault, from `aquaman vault place`.
+public struct PlacesReply: Codable, Equatable {
+  public struct Place: Codable, Hashable {
+    public var id: String
+    public var name: String
+    /// New keys go here.
+    public var now: Bool
+    /// How many keys are there, for the place new keys go to.
+    public var keys: Int?
+    /// What a command is given: the ID says which one it is. One that looks like an option is named instead.
+    var given: String { id.isEmpty || id.hasPrefix("-") ? name : id }
+  }
+  public var word: String?
+  public var canMake: Bool?
+  public var folders: [Place]?
   public var error: String?
   public var fix: String?
 }
@@ -186,7 +213,10 @@ public struct Outcome: Codable {
     public var error: String?
     public var fix: String?
     public var still: [Int]?
+    /// The old place did not let it go.
+    public var copyLeft: Bool?
   }
+  public var copyLeft: Bool?
   public var status: String?
   public var error: String?
   public var fix: String?
@@ -197,6 +227,8 @@ public struct Outcome: Codable {
   public var found: Int?
   public var left: Int?
   public var copies: [String]?
+  /// The name of the place inside a vault that was chosen.
+  public var folder: String?
   public var results: [One]?
   public var humanSteps: [String]?
 }
@@ -267,6 +299,10 @@ public struct Activity: Codable, Hashable, Identifiable {
   public var sent: Bool?
   /// The host it went to, where that is known.
   public var to: String?
+  /// The coding agent and the project, as the command said them, and the keys it was given.
+  public var agent: String?
+  public var project: String?
+  public var keys: [String]?
 }
 public struct ActivityReply: Codable { public var entries: [Activity] }
 

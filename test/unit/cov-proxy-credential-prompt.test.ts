@@ -8,6 +8,7 @@
  * and how each exit is read (value, cancel, timeout, no dialog).
  */
 
+import { polkitDetail } from '../../packages/proxy/src/polkit.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -615,6 +616,7 @@ describe('keys in files, vaults and agents', () => {
     ['a key is written back', 'askProjectKey', { action: 'restore', items: [ITEM] }, 'Write back', projectKeyMessage],
     ['a vault is added', 'askVault', { action: 'add', vault: 'Bitwarden' }, 'Allow', vaultMessage],
     ['new keys go to a vault', 'askVault', { action: 'use', vault: 'Bitwarden' }, 'Allow', vaultMessage],
+    ['new keys go to a place in a vault', 'askVault', { action: 'place', vault: '1Password', to: { word: 'vault', folder: 'Work', id: 'w1' }, from: 'aquaman' }, 'Allow', vaultMessage],
     ['an agent gets its access back', 'askAgent', { agent: 'Hermes' }, 'Allow', agentMessage],
   ] as const;
 
@@ -661,6 +663,42 @@ describe('keys in files, vaults and agents', () => {
     expect(await prompter.askVault({ action: 'use', vault: 'Bitwarden' })).toEqual(YES);
     expect(await prompter.askAgent({ agent: 'Hermes' })).toEqual(NO);
     expect(asked).toEqual([['vault-add', { vault: 'Bitwarden' }], ['vault-use', { vault: 'Bitwarden' }], ['agent-on', { agent: 'Hermes' }]]);
+  });
+
+  it('Linux: a place inside a vault is named in the prompt, by its ID when polkit cannot show its name', async () => {
+    const IN = { vault: '1Password (me@example.com)', from: 'aquaman', to: { word: 'vault', folder: 'Work', id: 'w1' } };
+    const { prompter, asked } = linux(Array.from({ length: 8 }, () => YES));
+    await prompter.askVault({ action: 'place', ...IN });
+    await prompter.askVault({ action: 'place', ...IN, keys: ['openai/api_key', 'stripe/api_key', 'a/b', 'c/d'] });
+    await prompter.askVault({ action: 'place', ...IN, project: 'shop' });
+    await prompter.askVault({ action: 'place', ...IN, to: { word: 'vault', folder: 'Team', id: '', make: true } });
+    await prompter.askVault({ action: 'move', ...IN, to: { ...IN.to, folder: 'B\u00fcro <b>' }, key: 'openai/api_key' });
+    await prompter.askVault({ action: 'add', vault: 'HashiCorp Vault (https://vault.example.com, secret)' });
+    await prompter.askProjectKey({ action: 'move', items: [ITEM], vault: '1Password', into: { ...IN.to, unclear: true }, remember: ['app'] });
+    const at = '1Password, me@example.com';
+    expect(asked).toEqual([
+      ['vault-choose', { vault: `${at}: Work` }],
+      ['vault-place', { vault: `${at}: Work`, keys: 'openai/api_key, stripe/api_key, a/b and 1 more', from: 'aquaman' }],
+      ['vault-project', { vault: `${at}: Work`, project: 'shop' }],
+      ['vault-choose', { vault: `a new vault of ${at}: Team` }],
+      ['vault-move', { vault: `${at}: the vault with the ID w1`, key: 'openai/api_key' }],
+      ['vault-add', { vault: 'HashiCorp Vault, https://vault.example.com, secret' }],
+      ['vault-project', { vault: '1Password: Work, ID w1', project: 'app' }],
+      ['key-move', { name: ITEM.name, file: ITEM.file, service: 'openai', vault: '1Password: Work, ID w1' }],
+    ]);
+    for (const [, details] of asked) for (const text of Object.values(details as Record<string, string>)) expect(polkitDetail(text)).toBe(text);
+  });
+
+  it('a new value for a project with a place of its own: the window says where it goes', () => {
+    const into = { vault: '1Password', at: { word: 'place', folder: 'Team', id: 't1' } };
+    expect(promptMessage({ service: 'github', key: 'token', project: 'shop', into }, 'value')).toContain('\nStored in, as chosen for this project: 1Password, \u201cTeam\u201d\n');
+    expect(promptMessage({ service: 'github', key: 'token', project: 'shop', into }, 'approval')).not.toContain('Team');
+  });
+
+  it('Linux: a no to where the project keeps its keys ends the move', async () => {
+    const { prompter, asked } = linux([NO]);
+    expect(await prompter.askProjectKey({ action: 'move', items: [ITEM], vault: 'Mac Keychain', remember: ['app'] })).toEqual(NO);
+    expect(asked.length).toBe(1);
   });
 
   it('Linux: every key is asked for by itself, and the first no ends it', async () => {

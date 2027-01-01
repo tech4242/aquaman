@@ -14,7 +14,7 @@ const claudeCode = ALL['claude-code'].answer, codex = ALL.codex.answer, grokBuil
 
 const TOKEN = 'ghp_' + 'c4'.repeat(18);
 const CMD = 'npm publish';
-const RUN = `aquaman-coder exec -- ${SHELL} -c 'npm publish'\nexit\nnpm publish`;
+const ran = (agent: string) => `aquaman-coder exec --for ${agent} -- ${SHELL} -c 'npm publish'\nexit\nnpm publish`;
 const said = expect.stringMatching(/^aquaman: /);
 let dir: string, proj: string, ctx: (broker: unknown) => HookContext;
 beforeEach(() => {
@@ -60,7 +60,7 @@ const HOSTS: Record<string, Host> = {
       { hook_event_name: 'PreToolUse', tool_name: 'run_terminal_command', tool_input: { command: CMD } },
       { hook_event_name: 'preToolUse', tool_name: 'Shell', tool_input: { command: CMD } },
     ],
-    run: pre({ updatedInput: { command: RUN, timeout: 5000 }, additionalContext: said }),
+    run: pre({ updatedInput: { command: ran('claude-code'), timeout: 5000 }, additionalContext: said }),
     tell: pre({ additionalContext: said }),
     deny: refuse,
     printed: (text) => ({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_response: { stdout: text, code: 0 } }),
@@ -71,7 +71,7 @@ const HOSTS: Record<string, Host> = {
     shell: (cwd) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: CMD }, cwd, turn_id: 't' }),
     other: [{ hook_event_name: 'PreToolUse', tool_name: 'apply_patch', tool_input: { command: CMD } }, { hook_event_name: 'Stop' }],
     // Read only beside "allow", and a field Codex does not take makes it run the original command.
-    run: pre({ permissionDecision: 'allow', updatedInput: { command: RUN } }),
+    run: pre({ permissionDecision: 'allow', updatedInput: { command: ran('codex') } }),
     tell: pre({ additionalContext: said }),
     deny: refuse,
     printed: (text) => ({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: text }),
@@ -81,7 +81,7 @@ const HOSTS: Record<string, Host> = {
     answer: grokBuild,
     shell: (cwd) => ({ hook_event_name: 'PreToolUse', hookEventName: 'pre_tool_use', tool_name: 'run_terminal_command', tool_input: { command: CMD, description: 'x' }, cwd }),
     other: [{ hook_event_name: 'PreToolUse', tool_name: 'read_file', tool_input: {} }, { hook_event_name: 'stop' }],
-    run: pre({ updatedInput: { command: RUN, description: 'x' }, additionalContext: said }),
+    run: pre({ updatedInput: { command: ran('grok-build'), description: 'x' }, additionalContext: said }),
     tell: pre({ additionalContext: said }),
     deny: refuse,
     printed: (text) => ({ hook_event_name: 'PostToolUse', tool_name: 'read_file', tool_response: { output_for_prompt: text, output: [116] } }),
@@ -92,7 +92,7 @@ const HOSTS: Record<string, Host> = {
     shell: (cwd) => ({ hook_event_name: 'preToolUse', tool_name: 'Shell', tool_input: { command: CMD, cwd }, workspace_roots: null }),
     other: [{ hook_event_name: 'preToolUse', tool_name: 'Read', tool_input: {} }, { hook_event_name: 'preToolUse', tool_name: 'Shell' }],
     // The app blocks the call over a field of another name or type.
-    run: { updated_input: { command: RUN, cwd: expect.any(String) }, additional_context: said },
+    run: { updated_input: { command: ran('grok-build'), cwd: expect.any(String) }, additional_context: said },
     tell: { additional_context: said },
     deny: { permission: 'deny', user_message: said, agent_message: said },
     printed: (text) => ({ hook_event_name: 'postToolUse', tool_name: 'Shell', tool_output: JSON.stringify({ output: text }) }),
@@ -102,7 +102,7 @@ const HOSTS: Record<string, Host> = {
     answer: antigravity,
     shell: (cwd) => ({ hookEventName: 'PreToolUse', cwd, toolCall: { name: 'run_command', args: { CommandLine: CMD, WaitMsBeforeAsync: 5000 } } }),
     other: [{ hookEventName: 'PreToolUse', cwd: '/', toolCall: { name: 'read_file', args: {} } }, { hookEventName: 'Stop' }],
-    run: { overwrite: { CommandLine: RUN } },
+    run: { overwrite: { CommandLine: ran('antigravity') } },
     tell: null,
     deny: { decision: 'deny', reason: said },
     printed: (text) => ({ hookEventName: 'PostToolUse', toolCall: { name: 'read_file' }, result: text }),
@@ -112,7 +112,7 @@ const HOSTS: Record<string, Host> = {
     answer: ALL.copilot.answer,
     shell: (cwd) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: CMD, description: 'x' }, cwd }),
     other: [{ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { command: CMD } }, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: CMD }, { hook_event_name: 'Stop' }],
-    run: { modifiedArgs: { command: RUN, description: 'x' } },
+    run: { modifiedArgs: { command: ran('copilot'), description: 'x' } },
     tell: null,
     deny: { permissionDecision: 'deny', permissionDecisionReason: said },
     printed: (text) => ({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_result: { result_type: 'success', text_result_for_llm: text } }),
@@ -145,7 +145,7 @@ it('Codex gets an "allow" for a command that has the wrapper in it only where th
 
 it('Claude Code\'s Monitor runs a command too and is wrapped the same way', async () => {
   const e = { hook_event_name: 'PreToolUse', tool_name: 'Monitor', tool_input: { command: CMD, description: 'x' }, cwd: proj };
-  expect((await claudeCode(e, ctx(KEY)) as any).hookSpecificOutput.updatedInput).toEqual({ command: RUN, description: 'x' });
+  expect((await claudeCode(e, ctx(KEY)) as any).hookSpecificOutput.updatedInput).toEqual({ command: ran('claude-code'), description: 'x' });
 });
 
 it.each([

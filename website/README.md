@@ -32,7 +32,7 @@ The GitHub star count in the header is read from the GitHub API once per build (
 
 ## The README's pictures
 
-`node scripts/draw-readme.mjs` writes the two pictures GitHub shows into `../docs/assets/`: `aquaman.gif`, the share image moving and without a version, and `how-it-fits.svg`, the one diagram (`src/lib/diagram.ts`), which the guide of that name shows as well. Run it after a change to either drawing or to the app's pictures.
+`node scripts/draw-readme.mjs` writes the two pictures GitHub shows into `../docs/assets/`: `aquaman.gif`, the top of the home page, moving, and `how-it-fits.svg`, the one diagram (`src/lib/diagram.ts`), which the guide of that name shows as well. Run it after a change to either drawing or to the app's pictures.
 
 ## Deploying
 

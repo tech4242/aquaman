@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleKeys } from './move/keys-endpoint.js';
+import { handleKeys, placeSaid } from './move/keys-endpoint.js';
 import { isProjectToken, type ProjectTokens, LOCAL_TOKEN_ANYWHERE } from './core/credentials/project-tokens.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +58,8 @@ import { isVaultLocked as isLockedVault, VAULT_LOCKED_CODE, VAULT_UNLOCK_FIX } f
 import { isVaultToolError } from './core/credentials/vault-cli.js';
 import { handleVaultUnlock, handleVaultLock, VAULT_UNLOCK_PATH, VAULT_LOCK_PATH } from './vault-session.js';
 import { AGENT_HOSTS, isAgentHost, type AgentAccess, type AgentHost } from './core/credentials/agent-access.js';
+import { saidOfItself } from './audit-record.js';
+import type { CredentialAccess } from './core/types.js';
 import { type Caller, type Endpoint, CACHE_DROP_PATH, KEYS_PATH, callerLabel, endpointFor, isOperator, mayCall, ON_BEHALF_HEADER } from './caller.js';
 
 /**
@@ -342,6 +344,9 @@ export interface RequestInfo {
   error?: string;
   /** Who asked: `operator`, `loopback`, `route` or `agent:<name>`. */
   caller?: string;
+  /** The name of the key that was asked for, and what the command said of itself; see `CredentialAccess`. */
+  key?: string;
+  by?: CredentialAccess['by'];
   /** What else the request may be to an upstream that honours an override header; see `CredentialAccess.also`. */
   also?: { methods?: string[]; paths?: string[]; unread?: true };
   /**
@@ -2487,7 +2492,7 @@ export class CredentialProxy {
         return;
       }
     }
-    let body: { service?: unknown; key?: unknown } | null;
+    let body: { service?: unknown; key?: unknown; by?: unknown } | null;
     try {
       body = JSON.parse(bodyBuf);
     } catch {
@@ -2634,6 +2639,8 @@ export class CredentialProxy {
       timestamp: new Date(),
       authenticated: true,
       statusCode: 200,
+      key,
+      ...saidOfItself(body?.by),
     });
     if (!recorded) {
       reply(500, { error: `The audit log could not be written, so no route was given for ${service}`, fix: AUDIT_UNAVAILABLE_FIX, code: 'audit_unavailable' });
@@ -2930,7 +2937,7 @@ export class CredentialProxy {
     if (!exists && linkFrom === undefined && this.options.store.vaults && !this.requestRefusedNow(ref)) {
       this.requestChecking++;
       try {
-        await this.options.store.vaults.checkRoom(service, key);
+        await this.options.store.vaults.checkRoom(service, key, project);
       } catch (err) {
         audit(`not stored: ${service}/${key}`);
         if (vaultUnavailable(err)) reply(503, vaultUnavailableBody(err));
@@ -2941,6 +2948,11 @@ export class CredentialProxy {
         this.requestChecking--;
       }
     }
+
+    // The place is decided here, so that the window names the one the value goes to.
+    const { vaults } = this.options.store;
+    const goes = exists || linkFrom !== undefined ? undefined : await vaults?.placeForNew(project);
+    const into = goes !== undefined && goes !== await vaults!.placeForNew() ? await placeSaid(vaults!, goes) : undefined;
 
     const now = Date.now();
     // Asked again here, with no wait between this look and the dialog opening.
@@ -2972,7 +2984,7 @@ export class CredentialProxy {
         ? await requests.prompter.askApproval({ service, key, project, timeoutSeconds, routed: keptFromCallers, from: linkFrom, linkOnly: linkOnly && !handedOut })
         : exists
           ? await requests.prompter.askApproval({ service, key, project, timeoutSeconds, routed: keptFromCallers })
-          : await requests.prompter.askValue({ service, key, project, timeoutSeconds, routed: keptFromCallers });
+          : await requests.prompter.askValue({ service, key, project, timeoutSeconds, routed: keptFromCallers, ...(into ? { into: { vault: into.vault, ...(into.into ? { at: into.into } : {}) } } : {}) });
     } catch (err) {
       result = { outcome: 'unavailable', reason: err instanceof Error ? err.message : String(err) };
     } finally {
@@ -3016,7 +3028,7 @@ export class CredentialProxy {
       }
       // Checked again: the dialog was open for a while, and a stored value is never replaced.
       if (result.outcome === 'entered' && !(await this.options.store.exists(service, key))) {
-        await this.options.store.set(service, key, result.value);
+        await this.options.store.set(service, key, result.value, undefined, goes);
       }
       // The approval first: a declared reference without one is refused, the other way round it would be handed out.
       if (approvals && !approved) await (routed ? approvals.approveRoute(service, key) : approvals.approve(service, key));
@@ -3053,7 +3065,7 @@ export class CredentialProxy {
       }
     }
 
-    let body: { service?: unknown; key?: unknown; ttl_seconds?: unknown };
+    let body: { service?: unknown; key?: unknown; ttl_seconds?: unknown; by?: unknown };
     try {
       body = JSON.parse(bodyBuf);
     } catch {
@@ -3095,6 +3107,9 @@ export class CredentialProxy {
       return;
     }
 
+    // For the log. An agent's own token says who it is, so only the person's commands are asked.
+    const asked = { key, ...(isOperator(caller) ? saidOfItself(body.by) : {}) };
+
     // TTL defaults to 60 seconds; clamp to [1, 3600].
     let ttlSeconds = 60;
     if (ttlInput !== undefined) {
@@ -3123,7 +3138,7 @@ export class CredentialProxy {
       res.statusCode = 404;
       res.end(JSON.stringify({ error: decision.reason, fix: decision.fix, code: decision.code }));
       this.emitRequest({
-        id: requestId,
+        id: requestId, ...asked,
         service,
         method: 'BROKER',
         path: '/broker/resolve',
@@ -3147,7 +3162,7 @@ export class CredentialProxy {
         res.statusCode = locked ? 503 : 500;
         res.end(JSON.stringify(locked ? vaultUnavailableBody(err) : { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor' }));
         this.emitRequest({
-          id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
+          id: requestId, ...asked, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
           authenticated: false, statusCode: res.statusCode, error: `${locked ? vaultCode(err) : 'approvals_unreadable'}: ${service}/${key}`,
         });
         return;
@@ -3160,7 +3175,7 @@ export class CredentialProxy {
           code: 'broker_ref_unapproved',
         }));
         this.emitRequest({
-          id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
+          id: requestId, ...asked, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
           authenticated: false, statusCode: 404, error: `broker_ref_unapproved: ${service}/${key}`,
         });
         return;
@@ -3178,7 +3193,7 @@ export class CredentialProxy {
         res.statusCode = 503;
         res.end(JSON.stringify(vaultUnavailableBody(err)));
         this.emitRequest({
-          id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
+          id: requestId, ...asked, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
           authenticated: false, statusCode: 503, error: `${vaultCode(err)}: ${service}/${key}`,
         });
         return;
@@ -3190,7 +3205,7 @@ export class CredentialProxy {
         fix: 'Check that the configured backend (keychain, 1password, vault, etc.) is accessible. Run: aquaman doctor'
       }));
       this.emitRequest({
-        id: requestId,
+        id: requestId, ...asked,
         service,
         method: 'BROKER',
         path: `/broker/resolve`,
@@ -3210,7 +3225,7 @@ export class CredentialProxy {
         code: 'credential_not_found'
       }));
       this.emitRequest({
-        id: requestId,
+        id: requestId, ...asked,
         service,
         method: 'BROKER',
         path: `/broker/resolve`,
@@ -3226,7 +3241,7 @@ export class CredentialProxy {
     // The audit entry comes first (service and outcome, never the value): a
     // value leaves this process only once its read is on record.
     const recorded = await this.recordRequest({
-      id: requestId,
+      id: requestId, ...asked,
       service,
       method: 'BROKER',
       path: `/broker/resolve`,

@@ -17,6 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { Command } from 'commander';
 import { VERSION } from '../index.js';
 import {
@@ -180,7 +181,8 @@ program
   .passThroughOptions()
   .allowUnknownOption()
   .option('--raw', 'Disable stdout/stderr redaction', false)
-  .action(async (cmd: string, args: string[], opts: { raw?: boolean }) => {
+  .option('--for <agent>', 'The coding agent that runs the command, for the log (the hook sets it)')
+  .action(async (cmd: string, args: string[], opts: { raw?: boolean; for?: string }) => {
     // Unredacted output is for a person at a terminal. Anything that captures
     // the output instead (an agent's shell tool, a pipe) would be handed the values.
     if (opts.raw && !process.stdout.isTTY) {
@@ -196,6 +198,9 @@ program
     }
 
     const broker = new BrokerClient();
+    // Claude Code marks the shells it starts; a command it wrapped itself has no --for.
+    const agent = opts.for ?? (process.env['CLAUDECODE'] === '1' ? 'claude-code' : undefined);
+    const by = { ...(agent && isCodingAgent(agent) ? { agent } : {}), project: match.name, run: randomUUID() };
     const env: Record<string, string> = { ...process.env as Record<string, string> };
     const injectedValues: string[] = [];
     let boxed = false;
@@ -209,7 +214,7 @@ program
           // Routed: the command gets the local proxy's address and token, and
           // the proxy adds the credential on the way out. The value itself is
           // never fetched, so it is never in this process or the command.
-          const target = await broker.route(parsed);
+          const target = await broker.route({ ...parsed, by });
           env[envName] = target.token;
           env[route.url_env] = target.url + (route.base_path ?? '');
           // Variables the proxy says the program also needs, such as the
@@ -225,7 +230,7 @@ program
           injectedValues.push(target.token);
           continue;
         }
-        const result = await broker.resolve({ service: parsed.service, key: parsed.key, ttlSeconds: 60 });
+        const result = await broker.resolve({ service: parsed.service, key: parsed.key, ttlSeconds: 60, by });
         env[envName] = result.value;
         injectedValues.push(result.value);
       } catch (err) {

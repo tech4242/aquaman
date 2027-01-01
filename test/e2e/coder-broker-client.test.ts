@@ -84,7 +84,7 @@ describe('aquaman-coder broker-client E2E', () => {
     );
     const out = result?.hookSpecificOutput as any;
     expect(out.permissionDecision).toBeUndefined();
-    expect(out.updatedInput.command).toContain('aquaman-coder exec --');
+    expect(out.updatedInput.command).toContain('aquaman-coder exec --for claude-code -- ');
     expect(out.updatedInput.command).toContain('curl https://api.github.com');
     expect(out.additionalContext).toContain('ANTHROPIC_API_KEY');
   });

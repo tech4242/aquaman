@@ -190,6 +190,25 @@ describe('each endpoint as each kind of caller', () => {
     expect(entries.map((r) => r.caller)).toEqual(entries.map(() => kind));
   });
 
+  const RUN = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const said = { agent: 'claude-code', project: 'My shop', run: RUN };
+  it.each<[string, string, unknown, unknown]>([
+    ['the person\'s command is taken at its word', 'operator', said, said],
+    ['an agent with a token of its own is known by that, whatever it says', 'loopback', said, undefined],
+    ['a line break or a control character stays out', 'operator', { agent: 'claude-code\nx', project: 'a\u001b[2Jb', run: RUN }, { run: RUN }],
+    ['a long text stays out', 'operator', { agent: 'a'.repeat(33), project: 'p'.repeat(81), run: 'r'.repeat(36) }, undefined],
+    ['other fields and other types stay out', 'operator', { agent: ['codex'], project: { a: 1 }, note: REAL_KEY }, undefined],
+    ['something that is no object is nothing', 'operator', 'codex', undefined],
+  ])('who a command says it runs for, in the log: %s', async (_what, kind, by, kept) => {
+    for (const path of kind === 'operator' ? ['/broker/resolve', '/broker/route'] : ['/broker/resolve']) {
+      log.length = 0;
+      const init = { method: 'POST', headers: { 'Content-Type': 'application/json', ...(kind === 'loopback' ? { 'x-aquaman-token': TOKEN } : {}) }, body: JSON.stringify({ service: 'stripe', key: 'secret_key', by }) };
+      const status = kind === 'operator' ? (await udsFetch(socketPath, path, init)).status : (await fetch(`http://${proxy.getLoopbackAddress()}${path}`, init)).status;
+      expect(status).toBe(200);
+      expect(log.map((r) => [r.caller, r.key, r.by])).toEqual([[kind, 'secret_key', kept]]);
+    }
+  });
+
   it('only the operator is told the process id and given the route token', async () => {
     for (const kind of LIVE_KINDS) {
       const health = JSON.parse((await call(kind, 'health')).body);

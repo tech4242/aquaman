@@ -56,6 +56,13 @@ export interface CredentialAccess {
   note?: string;
   /** Who asked: `operator`, `loopback`, `route` or `agent:<name>`. */
   caller?: string;
+  /** For a value that was handed out, or asked for: the key's name. */
+  key?: string;
+  /**
+   * What the person's command said of itself: the coding agent and the project it runs for,
+   * and a number that all keys of one command share. Said, not proven.
+   */
+  by?: { agent?: string; project?: string; run?: string };
   /** For a forwarded request: its HTTP method and its path, without the query. */
   method?: string;
   path?: string;

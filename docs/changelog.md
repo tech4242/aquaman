@@ -19,12 +19,14 @@ aquaman now deals with the keys you already have: it finds the ones that lie in 
 **New**
 
 - **A Mac app.** What needs you, your keys, every request, and a page per vault and agent. The menu bar shows the state.
+- **The log names the coding agent, the project and the key** when a command is given one. The command says so itself, so it helps you read the log and proves nothing.
 - **`aquaman scan`** finds keys in `.env` files, shell start-up files and agents' settings, with `--chats` also in what you typed to an agent. It only reads and prints no key.
 - **`aquaman move .env`** moves them into your vault and leaves a local token in the file, so the app needs no change. `--preview` shows the lines first. `aquaman move hermes` and `move openclaw` do the same for an agent's keys. [Guide](move-keys.md).
 - **`aquaman keys`** lists, replaces, restores and ends moved keys. **`aquaman vault`** shows what your vaults hold, by name.
 - **[Grok Build](grok-build.md) (formerly Cursor), [Antigravity](antigravity.md) and [Copilot CLI](copilot.md)** are supported like Claude Code and Codex.
 - **`aquaman agents`** shows who can use your keys and what aquaman wrote into their settings. `connect` sets one up, with `--preview`; `disconnect` takes a coding agent's hook out; `off openclaw` (or `hermes`) cuts one off at once, also for requests under way.
 - **[Several vaults at once](move-keys.md#more-than-one-vault):** `aquaman vault add bitwarden`.
+- **[Choose the 1Password vault or the folder](move-keys.md#which-1password-vault-or-folder)** your keys are in: `aquaman vault place Work`. Stored keys move along, one key can go elsewhere, and a project can have its own.
 - **`aquaman start`** starts aquaman in the background with everything the above needs.
 - Google's Gemini API is a built-in service (`gemini`), 28 in all. Output at the terminal has colours, except in a pipe, with `--json` or with `NO_COLOR`.
 
@@ -33,7 +35,7 @@ aquaman now deals with the keys you already have: it finds the ones that lie in 
 - **The Claude Code hook no longer approves commands.** Claude Code asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). The Codex hook still answers for the commands it changes, because Codex takes a change only that way.
 - **OpenClaw and Hermes each have a token of their own.** Run `aquaman openclaw setup` and `aquaman hermes setup` once to give each its own; the log then says which of them sent a request.
 - **OpenClaw 2026.6.5 is the oldest version aquaman works with.** `setup` and `doctor` say so.
-- **On Linux, run `sudo aquaman polkit install` again.** Moving a key, adding a vault and giving an agent access again are new questions, which the policy file of 1.x does not have. `aquaman doctor` says so.
+- **On Linux, run `sudo aquaman polkit install` again.** Moving a key, adding a vault, choosing a place in it and giving an agent access again are new questions, which the policy file of 1.x does not have. `aquaman doctor` says so.
 - **`aquaman openclaw configure` is gone**, and `aquaman openclaw start` and the plugin set no variables for OpenClaw. `aquaman openclaw setup` does the routing, and `doctor` tells you when an old line is still in your shell.
 - **`aquaman openclaw doctor` fails** when no provider is routed through the proxy.
 - **In a sandbox that keeps a command from aquaman**, the command runs without its keys and says so, instead of not running.
