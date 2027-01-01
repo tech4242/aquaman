@@ -148,7 +148,7 @@ const META: Record<string, { title?: string; description: string }> = {
   'configuration': { description: "aquaman's settings: vaults, request policies, services, the audit log, and how each part connects to the daemon." },
   'autostart': { description: 'Keep the aquaman daemon running across logins and reboots with a launchd agent or systemd user unit that a person approves, and how to remove it.' },
   'changelog': { description: 'What changed in each release of aquaman, newest first: fixes, new commands, breaking changes and what to check when you update.' },
-  'compare': { title: 'aquaman vs other agent credential tools', description: 'Where aquaman fits among agent credential tools such as op run, Infisical, Doppler and fnox, and when something else is the better choice.' },
+  'compare': { title: 'aquaman vs other agent credential tools', description: 'Where aquaman fits among agent credential tools such as varlock, fnox, nono, OneCLI and op run, and when something else is the better choice.' },
   'security': { description: "aquaman's security policy: how to report a vulnerability privately, what is in scope, and which versions receive fixes." },
   'compliance/atlas-mapping': { description: "How aquaman's controls map to MITRE ATLAS v5.4.0 techniques for AI systems, with the test that exercises each one." },
   'compliance/nist-800-53': { description: 'How aquaman maps to NIST SP 800-53 Rev 5 controls for authentication, access enforcement, key management and audit.' },
