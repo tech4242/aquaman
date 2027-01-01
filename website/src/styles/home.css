@@ -12,6 +12,8 @@ html:has(.miami) { scroll-behavior: smooth; background: #251c54; }
 /* As wide as the page under it. */
 .miami .site-header .wrap { max-width: 1100px; padding-inline: 28px; }
 .miami .site-header { position: absolute; inset: 0 0 auto; z-index: 2; background: none; border: 0; }
+/* The header lies on the sky without a colour of its own, so the open menu on a phone needs one. */
+.miami .site-header:has(.nav-toggle:checked) { background: #251c54; }
 
 /* Sky, horizon and picture. The sea starts behind the picture, at 42% of its height. */
 .surface { position: relative; background: linear-gradient(#251c54, #4d2a6e 28%, #97407c 48%, #e0707c 63%, #f7b384 72%); }
