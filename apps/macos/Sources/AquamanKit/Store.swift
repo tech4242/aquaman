@@ -527,6 +527,7 @@ public struct Notice: Equatable {
 
   public func move(_ keys: [FoundKey]) async {
     var changed = false
+    let open = selected
     await working("Answer the question that just appeared…") {
       guard try await started() else { return }
       let targets = keys.compactMap(\.target)
@@ -562,7 +563,8 @@ public struct Notice: Equatable {
         }
       }
     }
-    if changed { selected = nil }
+    // Not one the person opened since: the list is read again before this.
+    if changed, selected == open { selected = nil }
     attention()
     if changed { await look() }
   }
@@ -589,6 +591,7 @@ public struct Notice: Equatable {
   func moveHost(_ key: FoundKey) async {
     guard let args = Self.hostArguments(key) else { return }
     var changed = false
+    let open = selected
     await working("Answer the question that just appeared…") {
       guard try await started() else { return }
       let (r, not) = try await act(args + ["--timeout", Self.waits], done: "moved")
@@ -610,7 +613,8 @@ public struct Notice: Equatable {
       }
       notice = Notice(.done, text, fix: r.pluginInstall)
     }
-    if changed { selected = nil }
+    // Not one the person opened since: the list is read again before this.
+    if changed, selected == open { selected = nil }
     attention()
     if changed {
       await look()

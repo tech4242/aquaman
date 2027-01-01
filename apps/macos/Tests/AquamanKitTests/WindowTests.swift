@@ -101,6 +101,28 @@ import XCTest
     try await screen.expect("Plain text")
   }
 
+  func testAKeyOpenedRightAfterAMoveStaysOpen() async throws {
+    script.answers["scan --json"] = Say.scan(Say.found("shop", "move"))
+    script.answers["move"] = (0, #"{"status":"moved","results":[{"name":"K","status":"moved"}]}"#)
+    script.after["move"] = [
+      "scan --json": Say.scan(), "keys --json": Say.keys(Say.kept("a1", "shop")),
+    ]
+    script.held = ["move"]
+    await store.lookAround(again: true)
+    let found = store.scan!.keys[0]
+    store.show(key: "f:\(found.ref)")
+    let moving = Task { await store.move([found]) }
+    try await screen.until("the question") { asked("move").count == 1 }
+    // The move is done and said, and the list is being read again.
+    script.held = ["keys"]
+    try await screen.expect("1 key is in your vault.")
+    store.selected = "v:a1"
+    script.held = []
+    await moving.value
+    XCTAssertEqual(store.selected, "v:a1")
+    try await screen.expect("/p/shop/.env holds a local token.")
+  }
+
   func testNothingElseCanBePressedWhileAQuestionIsOpen() async throws {
     script.answers["scan --json"] = Say.scan(Say.found("a", "move"), Say.found("b", "move"))
     script.answers["move"] = (2, #"{"status":"declined","reason":"You said no"}"#)

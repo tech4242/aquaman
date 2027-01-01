@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: '30 6 * * 1'   # weekly, Monday 06:30 UTC
 
+# A new push to a pull request ends the run of the one before. Nothing else is ended.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
