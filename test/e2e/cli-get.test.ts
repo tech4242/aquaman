@@ -8,6 +8,7 @@
  * fix on stderr and nothing on stdout.
  */
 
+import { runTs } from '../helpers/run-ts.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -63,7 +64,7 @@ describe('aquaman get', () => {
 
   async function startDaemon(): Promise<void> {
     const socket = path.join(env.aquamanDir, 'proxy.sock');
-    daemon = spawn('npx', ['tsx', CLI_PATH, 'daemon'], {
+    daemon = spawn(process.execPath, [...runTs(CLI_PATH), 'daemon'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, ...env.env },
     });

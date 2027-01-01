@@ -8,6 +8,7 @@
  * 4. Custom service defined in services.yaml is routable through proxy
  */
 
+import { runTs } from '../helpers/run-ts.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { CredentialProxy, createCredentialProxy, createServiceRegistry } from 'aquaman-proxy';
 import { MemoryStore } from 'aquaman-core';
@@ -205,7 +206,7 @@ describe('plugin-mode hostMap in startup JSON', () => {
     const { createTempEnv } = await import('../helpers/temp-env.js');
     const isolated = createTempEnv({ withConfig: true });
     const connectionInfo = await new Promise<any>((resolve, reject) => {
-      const proc = spawn('npx', ['tsx', CLI_PATH, 'openclaw', 'plugin-mode'], {
+      const proc = spawn(process.execPath, [...runTs(CLI_PATH), 'openclaw', 'plugin-mode'], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, ...isolated.env },
       });
