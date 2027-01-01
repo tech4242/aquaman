@@ -88,6 +88,11 @@ h1, h2, h3 { line-height: 1.15; letter-spacing: -0.015em; text-wrap: balance; }
 .prose th, .prose td, .home th, .home td { text-align: left; vertical-align: top; padding: 0.55rem 0.9rem 0.55rem 0; border-bottom: 1px solid var(--line); }
 .prose th, .home th { font-weight: 650; border-bottom-color: var(--ink); }
 .prose td, .prose th { min-width: 9rem; }
+/* A comparison of several tools: narrow columns, and aquaman's own stands out. */
+.prose table:has(th:nth-child(7)) { font-size: 0.86rem; }
+.prose table:has(th:nth-child(7)) :is(th, td) { min-width: 5.6rem; padding-right: 0.7rem; }
+.prose table:has(th:nth-child(7)) :is(th, td):nth-child(3) { padding-left: 0.6rem; }
+:is(th, td):nth-child(2) { background: color-mix(in srgb, var(--accent) 12%, transparent); padding-left: 0.6rem; }
 
 /* Docs layout */
 .docs { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 3.5rem; padding-top: 2.5rem; }
