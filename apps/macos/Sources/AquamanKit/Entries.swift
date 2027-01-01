@@ -70,13 +70,15 @@ extension Store {
           "move": "Plain text", "code": "Code needs a change", "host": "Plain text",
           "stays": "Stays for now",
         ][k.action ?? ""] ?? "In an AI chat"
+      let place: String = p?.project ?? k.host.map(hostTitle) ?? "Elsewhere"
+      let dot: Color = k.replace ? .red : k.action == "stays" ? .secondary : .orange
       return Entry(
         id: "f:\(k.ref)", of: .found(k),
-        group: k.action == nil ? "AI chats" : p?.project ?? k.host.map(hostTitle) ?? "Elsewhere",
+        group: k.action == nil ? "AI chats" : place,
         file: p?.file ?? "",
         name: p?.name.map(lastPart) ?? k.label, service: k.label, state: state,
         detail: k.tail.map { "ends in \($0)" } ?? "",
-        dot: k.replace ? .red : k.action == "stays" ? .secondary : .orange, inVault: false)
+        dot: dot, inVault: false)
     }
     let agents = (vault?.agents ?? []).map { a -> Entry in
       let cut = agent(a.host)?.access == "off"
@@ -87,13 +89,14 @@ extension Store {
         state: cut ? "Access ended" : "In your vault", detail: usage(a.lastUsed, a.usesToday),
         dot: cut ? .secondary : .green, inVault: true)
     }
-    let kept = (vault?.keys ?? []).map { k in
-      Entry(
+    let states = ["ok": "In your vault", "ended": "Access ended", "gone": "File is not there"]
+    let kept = (vault?.keys ?? []).map { k -> Entry in
+      let state: String = states[k.state] ?? "File was changed"
+      let dot: Color = k.state == "ok" ? .green : k.state == "ended" ? .secondary : .orange
+      return Entry(
         id: "v:\(k.id)", of: .vault(k), group: k.project, file: k.file, name: k.name,
         service: serviceName(k.service),
-        state: ["ok": "In your vault", "ended": "Access ended", "gone": "File is not there"][
-          k.state] ?? "File was changed", detail: usage(k.lastUsed, k.usesToday),
-        dot: k.state == "ok" ? .green : k.state == "ended" ? .secondary : .orange, inVault: true)
+        state: state, detail: usage(k.lastUsed, k.usesToday), dot: dot, inVault: true)
     }
     return plain + agents + kept
   }

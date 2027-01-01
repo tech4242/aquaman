@@ -89,12 +89,25 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/app-clients/bin/python" anthropic slack_sdk requests httpx
           echo "$RUNNER_TEMP/app-clients/bin" >> "$GITHUB_PATH"
       - run: npm test
-      - name: Mac app
-        if: runner.os == 'macOS' && !cancelled()
+
+  mac-app:
+    name: Mac app and Homebrew
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Format, warnings, tests and coverage of the app
         run: apps/macos/check.sh
+      - name: Install npm dependencies and build
+        if: ${{ !cancelled() }}
+        run: |
+          npm ci --legacy-peer-deps --ignore-scripts
+          npm run build
       - name: Disk image, formula and cask
         # As a release makes them, but unsigned and from this checkout.
-        if: runner.os == 'macOS' && !cancelled()
+        if: ${{ !cancelled() }}
         run: packaging/homebrew/test-local.sh
 
   coverage:
