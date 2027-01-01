@@ -59,7 +59,11 @@ function same(a: string, b: string): boolean {
 
 /** A folder's name as it is written into the record: plain, short, never empty. */
 export function projectLabel(folder: string): string {
-  return folder.normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 48) || 'project';
+  const plain = folder.normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g, '-');
+  let from = 0, to = plain.length;
+  while (from < to && '-.'.includes(plain[from]!)) from++;
+  while (to > from && '-.'.includes(plain[to - 1]!)) to--;
+  return plain.slice(from, to).slice(0, 48) || 'project';
 }
 
 export class ProjectTokens {

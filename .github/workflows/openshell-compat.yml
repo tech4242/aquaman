@@ -1,7 +1,7 @@
 name: OpenShell compat
 
 # aquaman as the credential driver of a real NVIDIA OpenShell gateway, against
-# the latest and the previous OpenShell release. OpenShell ships weekly, so this
+# the newest two OpenShell releases that can be started. OpenShell ships weekly, so this
 # also runs nightly to catch protocol drift without a change on our side.
 on:
   pull_request:
@@ -31,7 +31,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tags=$(gh release list -R ai-openshell/openshell --exclude-pre-releases --limit 2 --json tagName --jq '[.[].tagName]')
+          # The newest two that come with the Docker driver, without which no gateway starts.
+          tags=$(gh api "repos/ai-openshell/openshell/releases?per_page=50" --jq \
+            '[.[] | select(.prerelease == false and any(.assets[]; .name == "openshell-driver-docker-x86_64-unknown-linux-gnu.tar.gz")) | .tag_name][:2]')
+          [ "$(jq length <<<"$tags")" -gt 0 ] || { echo "::error::no OpenShell release with a Docker driver"; exit 1; }
           echo "OpenShell releases under test: $tags"
           echo "matrix=$tags" >> "$GITHUB_OUTPUT"
 
