@@ -87,6 +87,8 @@ import XCTest
     try await screen.until("the first reading to end") {
       store.activity != nil && store.logIsWhole != nil && store.agents != nil
     }
+    // The keys are read beside those three. One more reading waits for what is under way.
+    await store.refresh()
     return (app, window, screen)
   }
 
