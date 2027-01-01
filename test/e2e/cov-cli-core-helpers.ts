@@ -10,6 +10,7 @@
  * found, let alone run.
  */
 
+import { runTs } from '../helpers/run-ts.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -111,7 +112,7 @@ export function createSandbox(): Sandbox {
           stdio: [stdin, 'pipe', 'pipe'],
           env: { ...childEnv, NODE_OPTIONS: `--import=${TSX_LOADER}` },
         })
-      : spawn(TSX, [PROXY_CLI, ...args], { cwd: opts.cwd ?? project, stdio: [stdin, 'pipe', 'pipe'], env: childEnv });
+      : spawn(process.execPath, [...runTs(PROXY_CLI), ...args], { cwd: opts.cwd ?? project, stdio: [stdin, 'pipe', 'pipe'], env: childEnv });
     if (opts.input !== undefined) child.stdin!.end(opts.input);
     return child;
   };

@@ -9,6 +9,11 @@ on:
     branches: [main]
     paths: ['website/**', 'docs/**', 'SECURITY.md', '.github/workflows/website.yml']
 
+# A new push to a pull request ends the run of the one before. Nothing else is ended.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

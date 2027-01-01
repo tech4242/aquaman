@@ -7,7 +7,7 @@
  *
  * The contract under test (AGENTS.md, "OpenClaw integration"): register
  * everything in every mode, do side effects (files, process env, logs) only on
- * a full load; never set sentinel URLs without a proxy; the interceptor covers
+ * a full load; write no file and set no variable in any; the interceptor covers
  * only the services the operator configured.
  */
 
@@ -57,8 +57,7 @@ describe('aquaman-plugin register(api)', () => {
   let started: Array<{ stop(ctx: any): Promise<void> | void }>;
   let servers: http.Server[];
 
-  const profilesPath = () => path.join(stateDir, 'agents', 'main', 'agent', 'auth-profiles.json');
-  const defaultSock = () => path.join(home, '.aquaman', 'proxy.sock');
+  const defaultSock = () => path.join(fake.configDir, 'proxy.sock');
 
   /** A fresh copy of the plugin: its proxy, interceptor and socket live in module state. */
   async function loadPlugin() {
@@ -180,7 +179,7 @@ describe('aquaman-plugin register(api)', () => {
   });
 
   describe.each([['full', 'full'], ['absent (older hosts)', undefined]])('registrationMode %s', (_label, mode) => {
-    it('registers everything and does the load-time side effects', async () => {
+    it('registers everything, writes no file and sets no variable', async () => {
       const made = await register({ mode, version: '2026.5.1', config: { services: ['anthropic', 'openai', 'github', 'cloudflare-ai'] } });
 
       expect(made.services.map((s) => s.id)).toEqual(['aquaman-proxy']);
@@ -190,27 +189,9 @@ describe('aquaman-plugin register(api)', () => {
       expect(made.logs.info[0]).toBe('Aquaman plugin loaded');
       expect(made.logs.info.at(-1)).toBe('Aquaman plugin registered successfully');
       expect(made.logs.info).toContain('aquaman proxy found, will start proxy on gateway start');
-      expect(made.logs.warn).toEqual([]);
-
-      // Sentinel URLs for the configured services, each under the name its client reads.
-      expect(process.env.ANTHROPIC_BASE_URL).toBe('http://aquaman.local/anthropic');
-      expect(process.env.OPENAI_BASE_URL).toBe('http://aquaman.local/openai');
-      expect(process.env.GITHUB_API_URL).toBe('http://aquaman.local/github');
-      expect(process.env.CLOUDFLARE_AI_BASE_URL).toBe('http://aquaman.local/cloudflare-ai');
-      expect(made.logs.info).toContain('Set GITHUB_API_URL=http://aquaman.local/github');
-
-      // Placeholder profiles for the two LLM providers only, private to the user, never a key.
-      const profiles = JSON.parse(fs.readFileSync(profilesPath(), 'utf-8'));
-      expect(profiles).toEqual({
-        version: 1,
-        profiles: {
-          'anthropic:default': { type: 'api_key', provider: 'anthropic', key: 'aquaman-proxy-managed' },
-          'openai:default': { type: 'api_key', provider: 'openai', key: 'aquaman-proxy-managed' },
-        },
-        order: { anthropic: ['anthropic:default'], openai: ['openai:default'] },
-      });
-      expect(fs.statSync(profilesPath()).mode & 0o777).toBe(0o600);
-      expect(fs.statSync(path.dirname(profilesPath())).mode & 0o777).toBe(0o700);
+      expect(made.logs.warn).toEqual(['Model traffic for anthropic, openai is not routed through the proxy. Run: aquaman openclaw setup']);
+      for (const k of ENV_KEYS) expect(process.env[k]).toBeUndefined();
+      expect(fs.readdirSync(stateDir)).toEqual([]);
 
       // Registering starts no process; that waits for the gateway to start the service.
       expect(fake.calls()).toEqual([]);
@@ -220,90 +201,31 @@ describe('aquaman-plugin register(api)', () => {
 
   it('defaults to anthropic and openai when the plugin has no config', async () => {
     const made = await register({ mode: 'full' });
-    expect(process.env.ANTHROPIC_BASE_URL).toBe('http://aquaman.local/anthropic');
-    expect(process.env.OPENAI_BASE_URL).toBe('http://aquaman.local/openai');
-    expect(process.env.GITHUB_API_URL).toBeUndefined();
     expect((await status(made)).services).toEqual(['anthropic', 'openai']);
   });
 
-  // ---------------- auth-profiles.json ----------------
+  // ---------------- model routing ----------------
 
-  describe('legacy auth-profiles.json', () => {
-    it('leaves an existing file alone', async () => {
-      fs.mkdirSync(path.dirname(profilesPath()), { recursive: true });
-      fs.writeFileSync(profilesPath(), '{"mine":true}');
-      const made = await register({ mode: 'full', version: '2026.5.1' });
-      expect(fs.readFileSync(profilesPath(), 'utf-8')).toBe('{"mine":true}');
-      expect(made.logs.info.join('\n')).not.toContain('Generated auth-profiles.json');
-    });
-
-    it.each(['2026.6.5', '2026.9.1-beta.2', '2026.11.3', '2027.1.1'])('is not written on gateway %s, which reads SecretRefs; setup is named instead', async (version) => {
-      const made = await register({ mode: 'full', version });
-      expect(fs.existsSync(profilesPath())).toBe(false);
-      expect(made.logs.warn).toHaveLength(1);
-      expect(made.logs.warn[0]).toContain(`OpenClaw ${version} reads provider credentials from SecretRefs`);
-      expect(made.logs.warn[0]).toContain('aquaman openclaw setup');
-    });
-
-    it.each(['2026.6.4', '2026.5.30', '2025.12.9', 'dev', undefined])('is written on gateway %s (older, or a version it cannot read)', async (version) => {
-      const made = await register({ mode: 'full', version });
-      expect(fs.existsSync(profilesPath())).toBe(true);
-      expect(made.logs.warn).toEqual([]);
-      expect(made.logs.info).toContain(`Generated auth-profiles.json with placeholder keys at ${profilesPath()}`);
-    });
-
-    it('is skipped when openclaw.json carries the aquaman SecretRef provider, whatever the version', async () => {
-      fs.writeFileSync(path.join(stateDir, 'openclaw.json'), JSON.stringify({
-        secrets: { providers: { aquaman: { source: 'exec', pluginIntegration: { pluginId: 'aquaman-plugin' } } } },
-      }));
-      const made = await register({ mode: 'full', version: '2026.5.1' });
-      expect(fs.existsSync(profilesPath())).toBe(false);
-      expect(made.logs.info).toContain('SecretRef wiring active — skipping legacy auth-profiles.json generation');
-      expect(made.logs.warn).toEqual([]);
-    });
-
-    it('a SecretRef provider that belongs to another plugin does not count', async () => {
-      fs.writeFileSync(path.join(stateDir, 'openclaw.json'), JSON.stringify({
-        secrets: { providers: { aquaman: { source: 'exec', pluginIntegration: { pluginId: 'someone-else' } } } },
-      }));
-      await register({ mode: 'full', version: '2026.5.1' });
-      expect(fs.existsSync(profilesPath())).toBe(true);
-    });
-
-    it('is not written when the operator set autoGenerateAuthProfiles: false', async () => {
-      const made = await register({ mode: 'full', version: '2026.5.1', config: { autoGenerateAuthProfiles: false } });
-      expect(fs.existsSync(profilesPath())).toBe(false);
-      expect(made.logs.info).toContain('auto-generation of auth-profiles.json disabled by plugin config');
-    });
-  });
-
-  // ---------------- sentinel env vars ----------------
-
-  it('sets no sentinel URL for a provider openclaw.json already routes to a loopback listener', async () => {
+  it.each([
+    ['the proxy', { anthropic: 'http://127.0.0.1:8585/anthropic', openai: 'http://[::1]:8585/openai/v1' }, ['anthropic', 'openai'], []],
+    ['no address', { anthropic: 'http://127.0.0.1:8585/anthropic' }, ['anthropic'], ['openai']],
+    ['the retired aquaman.local host', { anthropic: 'http://aquaman.local/anthropic', openai: 'http://localhost:8585/openai/v1' }, ['openai'], ['anthropic']],
+    ['an address of the person\'s own', { anthropic: 'https://llm.internal.example/v1', openai: 'http://127.0.0.1:8585/openai/v1' }, ['openai'], []],
+  ])('says which providers openclaw.json routes: %s', async (_name, urls, routed, notRouted) => {
     fs.writeFileSync(path.join(stateDir, 'openclaw.json'), JSON.stringify({
-      models: {
-        providers: {
-          anthropic: { baseUrl: 'http://127.0.0.1:8585/anthropic' },
-          // Not loopback: the user's own endpoint is not "routed by aquaman".
-          openai: { baseUrl: 'https://llm.internal.example/v1' },
-          mistral: { baseUrl: 'http://[::1]:8585/mistral' },
-        },
-      },
+      models: { providers: Object.fromEntries(Object.entries(urls).map(([name, baseUrl]) => [name, { baseUrl }])) },
     }));
-    const made = await register({ mode: 'full', version: '2026.9.37', config: { services: ['anthropic', 'openai', 'mistral'] } });
-    expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined();
-    expect(process.env.MISTRAL_BASE_URL).toBeUndefined();
-    expect(process.env.OPENAI_BASE_URL).toBe('http://aquaman.local/openai');
-    expect(made.logs.info.find((m) => m.startsWith('Model traffic for'))).toContain('anthropic, mistral');
+    const made = await register({ mode: 'full', version: '2026.9.37' });
+    expect((await status(made)).modelTraffic).toEqual({ routed, notRouted });
+    expect(made.logs.warn).toHaveLength(notRouted.length === 0 ? 0 : 1);
   });
 
-  it('with no proxy installed: warns with the install steps, sets no sentinel URL, registers no service', async () => {
+  it('with no proxy installed: warns with the install steps, registers no service', async () => {
     process.env.PATH = fake.emptyDir;
     const made = await register({ mode: 'full', version: '2026.9.37' });
     expect(made.services).toEqual([]);
     expect(made.logs.warn).toContain('aquaman proxy not found. Install with: npm install -g aquaman-proxy');
     expect(made.logs.warn).toContain('Then run: aquaman openclaw setup');
-    // A sentinel URL with nothing behind it would break every API call.
     for (const k of ENV_KEYS) expect(process.env[k]).toBeUndefined();
 
     const s = await status(made);
@@ -313,7 +235,6 @@ describe('aquaman-plugin register(api)', () => {
       httpInterceptorActive: false,
       socketPath: defaultSock(),
       fix: 'Run: npm install -g aquaman-proxy && aquaman openclaw setup',
-      environmentVariables: { ANTHROPIC_BASE_URL: null, OPENAI_BASE_URL: null },
     });
   });
 
@@ -331,10 +252,7 @@ describe('aquaman-plugin register(api)', () => {
       services: ['anthropic', 'openai'],
       httpInterceptorActive: false,
       fix: 'Run: aquaman openclaw setup',
-      environmentVariables: {
-        ANTHROPIC_BASE_URL: 'http://aquaman.local/anthropic',
-        OPENAI_BASE_URL: 'http://aquaman.local/openai',
-      },
+      modelTraffic: { routed: [], notRouted: ['anthropic', 'openai'] },
     });
     expect(JSON.parse(result.content[0].text)).toEqual(result.details);
     expect(result.content[0].type).toBe('text');
@@ -385,19 +303,17 @@ describe('aquaman-plugin register(api)', () => {
       expect(isAlive(call.pid)).toBe(false);
     }, T);
 
-    it('start: falls back to the builtin host map when the proxy sends none, and warns on a version mismatch', async () => {
+    it('start: warns on a version mismatch, and redirects nothing when the proxy sends no host map', async () => {
       process.env.AQUAMAN_FAKE_VERSION = '0.0.1';
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const made = await register({ mode: 'full', version: '2026.9.37', config: { services: ['anthropic', 'slack'] } });
       await startService(made);
 
-      // api.anthropic.com, slack.com and *.slack.com out of the builtin map.
-      const line = made.logs.info.find((m) => m.startsWith('HTTP interceptor active'))!;
-      expect(line).toMatch(/^HTTP interceptor active: 3 host patterns redirected through proxy \(\d+ known patterns skipped/);
+      expect(made.logs.info.find((m) => m.startsWith('HTTP interceptor active'))).toMatch(/^HTTP interceptor active: 0 host patterns/);
       const mismatch = made.logs.warn.filter((m) => m.includes('plugin version'));
       expect(mismatch).toHaveLength(1);
       expect(mismatch[0]).toContain(`plugin version ${PLUGIN_VERSION} ≠ proxy version 0.0.1`);
-      expect(mismatch[0]).toContain('npm install -g aquaman-proxy && openclaw plugins install aquaman-plugin');
+      expect(mismatch[0]).toContain('npm install -g aquaman-proxy (or: brew upgrade aquaman) && openclaw plugins install clawhub:@tech4242/aquaman-plugin');
     }, T);
 
     it('starts the proxy again when it exits on its own', async () => {
@@ -443,15 +359,6 @@ describe('aquaman-plugin register(api)', () => {
       );
       expect(globalThis.fetch).not.toBe(realFetch);
       expect(await status(made)).toMatchObject({ proxyRunning: false, httpInterceptorActive: true, socketPath: defaultSock() });
-    }, T);
-
-    it('start: an already-running proxy without a host map gets the builtin one', async () => {
-      process.env.AQUAMAN_FAKE_MODE = 'fail';
-      vi.spyOn(console, 'error').mockImplementation(() => {});
-      await listenOnDefaultSocket({});
-      const made = await register({ mode: 'full', version: '2026.9.37', config: { services: ['anthropic', 'openai'] } });
-      await startService(made);
-      expect(made.logs.info.find((m) => m.startsWith('HTTP interceptor active'))).toMatch(/^HTTP interceptor active: 2 host patterns/);
     }, T);
 
     it('start: with no proxy anywhere, says so and leaves fetch alone', async () => {
@@ -511,46 +418,22 @@ describe('aquaman-plugin register(api)', () => {
       expect(creds.commands.map((c) => c.name()).sort()).toEqual(['add', 'list']);
     });
 
-    it('status: before the proxy runs it names the action needed; while it runs it lists the env vars', async () => {
+    it('status: says whether a proxy answers, whoever started it', async () => {
       const made = await register({ mode: 'full', version: '2026.9.37', config: { services: ['anthropic', 'openai', 'slack'] } });
       const cli = await cliFor(made);
       await cli('status');
       expect(out).toContain('  Proxy binary: found');
-      expect(out).toContain('  Proxy running: false');
+      expect(out).toContain('  Proxy running: no (it starts with the gateway)');
       expect(out).toContain(`  Socket path: ${defaultSock()}`);
       expect(out).toContain('  Services: anthropic, openai, slack');
-      expect(out).toContain('\n  Action needed: Run: aquaman openclaw setup');
-      expect(out.join('\n')).not.toContain('Environment Variables');
+      expect(out).toContain('  openai: not routed through the proxy. Run: aquaman openclaw setup');
 
       out.length = 0;
       await startService(made);
       await cli('status');
-      expect(out).toContain('  Proxy running: true');
+      expect(out).toContain('  Proxy running: yes');
       expect(out).toContain(`  Socket path: ${fake.socketPath}`);
       expect(out.join('\n')).not.toContain('Action needed');
-      expect(out).toContain('\nEnvironment Variables:');
-      expect(out).toContain('  ANTHROPIC_BASE_URL=http://aquaman.local/anthropic');
-      expect(out).toContain('  OPENAI_BASE_URL=http://aquaman.local/openai');
-      expect(out).toContain('  SLACK_BASE_URL=http://aquaman.local/slack');
-    }, T);
-
-    it('status reads back the variable names the plugin sets, for GitHub and for a hyphenated service', async () => {
-      const made = await register({ mode: 'full', version: '2026.9.37', config: { services: ['github', 'cloudflare-ai'] } });
-      expect(process.env.GITHUB_API_URL).toBe('http://aquaman.local/github');
-      expect(process.env.CLOUDFLARE_AI_BASE_URL).toBe('http://aquaman.local/cloudflare-ai');
-
-      const tool = await made.tools[0].factory().execute('call-1', {});
-      expect(tool.details.environmentVariables).toEqual({
-        GITHUB_API_URL: 'http://aquaman.local/github',
-        CLOUDFLARE_AI_BASE_URL: 'http://aquaman.local/cloudflare-ai',
-      });
-
-      const cli = await cliFor(made);
-      await startService(made);
-      await cli('status');
-      expect(out).toContain('  GITHUB_API_URL=http://aquaman.local/github');
-      expect(out).toContain('  CLOUDFLARE_AI_BASE_URL=http://aquaman.local/cloudflare-ai');
-      expect(out.join('\n')).not.toContain('(not set)');
     }, T);
 
     it('status: says when the proxy binary is missing', async () => {
@@ -593,7 +476,7 @@ describe('aquaman-plugin register(api)', () => {
       expect(out).toContain('\n  Run in your terminal:\n    aquaman openclaw setup\n');
       await cli('credentials', 'add', 'slack', 'bot_token');
       expect(out).toContain('\n  Run in your terminal:\n    aquaman credentials add slack bot_token\n');
-      expect(process.exitCode ?? 0).toBe(0);
+      expect(process.exitCode).toBe(1);
     }, T);
 
     it('doctor relays the proxy CLI’s output and exit code', async () => {
@@ -618,7 +501,7 @@ describe('aquaman-plugin register(api)', () => {
       const made = await register({ mode: 'full' });
       process.env.PATH = fake.emptyDir;
       await (await cliFor(made))('doctor');
-      expect(err).toEqual(['Failed to run aquaman doctor: aquaman proxy binary not found. Install with: npm install -g aquaman-proxy']);
+      expect(err).toEqual(['Failed to run aquaman openclaw doctor: aquaman proxy binary not found. Install with: npm install -g aquaman-proxy']);
       expect(process.exitCode).toBe(1);
     }, T);
 
@@ -643,7 +526,7 @@ describe('aquaman-plugin register(api)', () => {
       expect(writtenErr).toEqual([]);
       process.env.PATH = fake.emptyDir;
       await cli(...argv);
-      expect(err).toEqual(['Failed: aquaman proxy binary not found. Install with: npm install -g aquaman-proxy']);
+      expect(err).toEqual([`Failed to run aquaman ${expected.join(' ')}: aquaman proxy binary not found. Install with: npm install -g aquaman-proxy`]);
     }, T);
   });
 

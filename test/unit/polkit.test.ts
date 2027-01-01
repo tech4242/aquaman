@@ -197,6 +197,11 @@ describe('asking polkit', () => {
   it('status asks without raising a prompt, and is ready only when a password would be required', async () => {
     const ready = scripted(NEEDS_PASSWORD);
     expect(await polkitStatus(ready.run, () => null, SUBJECT)).toEqual({ ready: true });
+    // A file of an earlier version lacks the actions that came later, and an approval for one of those cannot be asked for.
+    const now = polkitPolicy(['alice']), earlier = now.replace(/ {2}<action id="sh\.aquaman\.key-move">[\s\S]*?<\/action>\n/, '');
+    expect(earlier).not.toBe(now);
+    expect(await polkitStatus(scripted(NEEDS_PASSWORD).run, () => null, SUBJECT, undefined, () => now)).toEqual({ ready: true });
+    expect(await polkitStatus(scripted(NEEDS_PASSWORD).run, () => null, SUBJECT, undefined, () => earlier)).toMatchObject({ ready: false, fix: expect.stringContaining('sudo aquaman polkit install') });
     expect(ready.calls[0].args).not.toContain('--allow-user-interaction');
     expect(ready.calls[0].binary).toBe(PKCHECK);
     expect((await polkitStatus(scripted(answer(0)).run, () => null, SUBJECT)).ready).toBe(false);

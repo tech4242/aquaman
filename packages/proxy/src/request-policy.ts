@@ -269,9 +269,7 @@ export function getDefaultPolicyPresets(): Record<string, ServicePolicy> {
       rules: [
         // Slack admin methods. Real Slack Web API traffic arrives as
         // /api/admin.users.list (the interceptor keeps the full slack.com
-        // path; the proxy doesn't prepend the upstream's base path). Through
-        // v0.14.x this preset only had '/admin.*', which never matched a
-        // working request (verified against slack.com 2026-09-18).
+        // path; the proxy doesn't prepend the upstream's base path).
         { method: '*', path: '/api/admin.*', action: 'deny' },
         { method: '*', path: '/admin.*', action: 'deny' },
       ]

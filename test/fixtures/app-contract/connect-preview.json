@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "status": "preview",
+  "agent": "openclaw",
+  "changes": [
+    "OpenClaw installs aquaman's plugin from OpenClaw's own catalog",
+    "OpenClaw's requests to Anthropic go through aquaman, which adds the key from your vault",
+    "OpenClaw stores a local token that works only on this machine. It does not get the key"
+  ],
+  "left": [],
+  "plugin_may": [
+    "start together with OpenClaw, and start aquaman if it is not running",
+    "add one tool, aquaman_status, which says whether aquaman works",
+    "answer when OpenClaw needs a key, with a local token and never with the key",
+    "add text to what your agent is told, which aquaman does not do. It may not read your conversations"
+  ],
+  "after": [
+    "Restart the OpenClaw gateway so that it reads its new settings"
+  ]
+}

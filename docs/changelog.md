@@ -5,10 +5,67 @@ What changed in each release of aquaman, newest first. The same notes are on [Gi
 To update:
 
 ```bash
-npm install -g aquaman-proxy aquaman-coder
-openclaw plugins install clawhub:aquaman-plugin   # OpenClaw users
-pip install -U aquaman-hermes                     # Hermes users
+npm install -g aquaman-proxy aquaman-coder                  # or, if you installed with Homebrew:
+brew update && brew upgrade aquaman aquaman-app
+openclaw plugins install clawhub:@tech4242/aquaman-plugin   # OpenClaw users
+pip install -U aquaman-hermes                               # Hermes users
+aquaman stop && aquaman start                               # the running daemon is still the old version
 ```
+
+## 2.0.0
+
+aquaman now deals with the keys you already have: it finds the ones that lie in plain text and moves them into your vault, and your projects keep working. And there is a Mac app.
+
+**New**
+
+- **A Mac app.** What needs you, your keys, every request, and a page per vault and agent. The menu bar shows the state.
+- **The log names the coding agent, the project and the key** when a command is given one. The command says so itself, so it helps you read the log and proves nothing.
+- **`aquaman scan`** finds keys in `.env` files, shell start-up files and agents' settings, with `--chats` also in what you typed to an agent. It only reads and prints no key.
+- **`aquaman move .env`** moves them into your vault and leaves a local token in the file, so the app needs no change. `--preview` shows the lines first. `aquaman move hermes` and `move openclaw` do the same for an agent's keys. [Guide](move-keys.md).
+- **`aquaman keys`** lists, replaces, restores and ends moved keys. **`aquaman vault`** shows what your vaults hold, by name.
+- **[Grok Build](grok-build.md) (formerly Cursor), [Antigravity](antigravity.md) and [Copilot CLI](copilot.md)** are supported like Claude Code and Codex.
+- **`aquaman agents`** shows who can use your keys and what aquaman wrote into their settings. `connect` sets one up, with `--preview`; `disconnect` takes a coding agent's hook out; `off openclaw` (or `hermes`) cuts one off at once, also for requests under way.
+- **[Several vaults at once](move-keys.md#more-than-one-vault):** `aquaman vault add bitwarden`.
+- **[Choose the 1Password vault or the folder](move-keys.md#which-1password-vault-or-folder)** your keys are in: `aquaman vault place Work`. Stored keys move along, one key can go elsewhere, and a project can have its own.
+- **`aquaman start`** starts aquaman in the background with everything the above needs.
+- Google's Gemini API is a built-in service (`gemini`), 28 in all. Output at the terminal has colours, except in a pipe, with `--json` or with `NO_COLOR`.
+
+**Changed: check these when you update**
+
+- **The Claude Code hook no longer approves commands.** Claude Code asks about them as your own rules say; [how to allow one](claude-code.md#what-happens-under-the-hood). The Codex hook still answers for the commands it changes, because Codex takes a change only that way.
+- **OpenClaw and Hermes each have a token of their own.** Run `aquaman openclaw setup` and `aquaman hermes setup` once to give each its own; the log then says which of them sent a request.
+- **OpenClaw 2026.6.5 is the oldest version aquaman works with.** `setup` and `doctor` say so.
+- **On Linux, run `sudo aquaman polkit install` again.** Moving a key, adding a vault, choosing a place in it and giving an agent access again are new questions, which the policy file of 1.x does not have. `aquaman doctor` says so.
+- **`aquaman openclaw configure` is gone**, and `aquaman openclaw start` and the plugin set no variables for OpenClaw. `aquaman openclaw setup` does the routing, and `doctor` tells you when an old line is still in your shell.
+- **`aquaman openclaw doctor` fails** when no provider is routed through the proxy.
+- **In a sandbox that keeps a command from aquaman**, the command runs without its keys and says so, instead of not running.
+- **`aquaman setup` keeps the vault you use** when it runs again. Name another one with `--backend`.
+- **Hermes: a provider with an address of your own stays as it is.** `aquaman hermes setup` says which, and `--replace-keys` routes it.
+- **An agent's own `aquaman` commands and a lone `cd` are no longer wrapped** by the hook, except `aquaman get`.
+- **`aquaman coder status --json` has `agents` in place of `hooks`**, and `AQUAMAN_DISABLE_OUTPUT_REWRITE` is gone.
+
+**Fixed**
+
+- **`aquaman openclaw setup --profile`** copies the tokens of that profile, not of the default one.
+- **`aquaman hermes doctor`** says when project secrets are bound and their source is switched off.
+- **`aquaman openclaw migrate --cleanup` leaves the tokens of channels in `openclaw.json`**, and `doctor` no longer asks you to remove them: OpenClaw sends them itself, so a placeholder there stops the channel. `doctor` names a channel that has one. Telegram can be routed, with `aquaman move openclaw`.
+- **`openclaw aquaman setup`** works on the OpenClaw that `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` name, and `openclaw aquaman status` says whether the proxy really runs.
+- **`aquaman policy test aws ...`** takes `--aws-service` and `--aws-action`.
+- **`aquaman request --via-proxy`** says when the key was allowed for direct use before and still is.
+- **`aquaman hermes doctor --profile`** checks the project secrets of that profile.
+- **A stray argument is an error** instead of being ignored, so a mistyped command says so.
+- **One proxy per machine.** An OpenClaw gateway joins the daemon when one is running, and a daemon that starts takes over from a gateway's proxy.
+- **OpenClaw with 1Password (service account or Connect), Keeper or a Linux keyring:** the plugin's proxy now gets the variables those vaults need.
+- **The plugin is installed by its full name**, `clawhub:@tech4242/aquaman-plugin`, which ClawHub finds.
+- **A `Trailer` header no longer stops the daemon.** A request from a program that holds a local token, or an answer from a service, could end the process with it. Headers about the connection itself are no longer passed on.
+- **An app that leaves ends its request at the service too**, and an answer that breaks off at the service breaks off for the app.
+- **Your deny rules also hold** for a command an agent wrapped in `aquaman-coder exec` itself, and in Codex for commands with a quote in them. Claude Code's Monitor commands get their keys, and Codex reads shell output with secrets taken out.
+- **A settings file that is a link stays one** when `aquaman coder setup` writes to it, and `config.yaml` is replaced in one step.
+- **More kinds of keys are taken out of an agent's output:** Telegram, Hugging Face, Groq, xAI, Perplexity and SendGrid.
+- **A `config.yaml` with a mistake in it is left as it is**, and setup says where the mistake is.
+- **One locked vault no longer stops a command** whose other keys are there. The command says which one is missing.
+- **A `CLAUDE.md` that is a link to the project's `AGENTS.md`** gets aquaman's block there.
+- **Hermes that does not know its own version** (`vunknown`) is asked what it can do instead of being refused.
 
 ## 1.1.3
 
@@ -35,7 +92,7 @@ One fix, for OpenClaw users whose Node was installed by a distribution package o
 - `aquaman openclaw doctor` has a "Secrets resolver" check. It fails, with the fix, when OpenClaw would not start the provider that is in `openclaw.json`; until now doctor reported the wiring as active in that state.
 - `aquaman-plugin` pins undici 7.30.5 (was 7.30.3).
 
-If you are affected, update and run `aquaman openclaw setup` once. Run with OpenClaw 2026.12.10 and a root-owned Node; the refusal itself was also seen on 2026.10.35.
+If you are affected, update and run `aquaman openclaw setup` once.
 
 ## 1.1.0
 
@@ -67,10 +124,6 @@ The daemon keeps answering while a vault's command-line tool runs, a token holde
 
 - **Redaction: two injected values that overlap in a command's output are replaced together,** with nothing of the second left behind, and a value that contains `[` or `]` is no longer matched across a `[REDACTED]` marker that another value's replacement put there.
 - **`aquaman-coder exec -- <command> | head -1` ends quietly.** When the reader goes away the wrapper stops reading and the command ends on its closed pipe, as it would without the wrapper. It used to print a stack trace.
-
-### Hosts this release was run with
-
-Claude Code 2.1.346 (the real CLI with a real model), Codex 0.177.3 (the real CLI with a stand-in for the model's API), Hermes 1.0.2, and OpenClaw 2026.10.35 and 2026.12.10 in CI.
 
 ## 1.0.0
 
@@ -192,12 +245,6 @@ The daemon now decides once per request who is calling and what that caller may 
 - The plugin does not send a token that contains white space or control characters, and no longer repeats in a warning a value that was put where a reference or a name belongs.
 - A base URL that names `localhost` is sent to `127.0.0.1`; the name is not given to a resolver.
 
-### What was run
-
-- The whole test suite, which includes real daemon processes for `aquaman get`, the approval refusal, `doctor`, `stop`, a refused config and the waiting login-item start, and two real processes writing one audit log.
-- An independent review of this release by four reviewers, each reading the code without the others' findings. What it found and was fixed is in the lists above.
-- The dialogs were not shown by the tests: approval is tested in the daemon's process with a scripted answer. `launchctl` and `systemctl` are not run by the tests. Vault tools were stand-ins, not live 1Password, Bitwarden or Keeper accounts; the form in which a Keeper UID with a leading dash is passed was taken from Keeper Commander's source and was run against the stand-in only.
-
 ## 0.22.2
 
 One change, for Hermes users. Update with `npm install -g aquaman-proxy`.
@@ -205,7 +252,6 @@ One change, for Hermes users. Update with `npm install -g aquaman-proxy`.
 - **aquaman no longer reads the Hermes `.env`.** Since 0.21.1 it has not written the file, but setup, `aquaman hermes status` and `aquaman hermes doctor` still read all of it, your other provider keys included, to see whether the settings were there. They now ask Hermes instead, one name at a time and only for the six settings aquaman manages: `hermes config get <NAME> --raw`. The file's permissions are still checked. Asked for in the review of aquaman's entry in the Hermes plugin catalog.
 - Hermes answers that question with a variable exported in your shell when the profile has none stored. aquaman takes its six names out of the environment it runs Hermes in, so a key that is only in your shell is not taken for one in the file.
 - Without the Hermes CLI, and on a Hermes before 0.21.4 (whose `config get` has no `--raw`), `status` and `doctor` say the Hermes settings were not checked. They used to read the file there.
-- What was run: setup, status and doctor against Hermes 0.23.1 and 0.23.4, and against 0.19.0 (nothing stored, settings reported as not checked).
 
 ## 0.22.1
 
@@ -226,7 +272,7 @@ aquaman now describes itself as a credential broker: one daemon that reads the v
 
 ### Helper commands
 
-- A new page, [Helper commands](https://aquaman.sh/docs/helper-commands/), gives the working form of `aquaman get` behind Claude Code's `apiKeyHelper`, the auth command of a Codex provider, Hermes's `key_cmd` and an OpenClaw exec secrets provider, and how each host behaves when the command fails. Each was run against a stand-in API.
+- A new page, [Helper commands](https://aquaman.sh/docs/helper-commands/), gives the working form of `aquaman get` behind Claude Code's `apiKeyHelper`, the auth command of a Codex provider, Hermes's `key_cmd` and an OpenClaw exec secrets provider, and how each host behaves when the command fails.
 - **The Codex example was wrong.** The docs and `aquaman get --help` showed the auth command on Codex's built-in `openai` provider, which Codex refuses. It works on a provider you define.
 - **The README named the wrong Hermes setting.** The one that takes `aquaman get` as it is, is `key_cmd`. Hermes's command secret source expects `KEY=VALUE` lines.
 
@@ -235,7 +281,6 @@ aquaman now describes itself as a credential broker: one daemon that reads the v
 - A config directory so deep that the proxy's socket path is over the system limit (104 bytes on macOS, 108 on Linux) stopped the daemon with a `listen EINVAL` stack trace. It now says what is wrong and how to fix it.
 - **Claude Code's sandbox and a symlinked config directory.** `aquaman-coder setup claude-code` wrote the proxy socket into the sandbox's allow-list by the path it was given. Claude Code 2.1.332 opens the socket only for its real path, so with `~/.aquaman` (or `AQUAMAN_CONFIG_DIR`) reached through a symlink, sandboxed commands could not reach the daemon. Setup now writes the real path, and `aquaman-coder doctor` no longer counts an entry spelled through a symlink. Run setup again if this applies to you.
 - **`aquaman-coder doctor` and Codex hook trust.** With `CODEX_HOME` reached through a symlink, doctor kept saying the hooks were not trusted after you had trusted them, because Codex records trust under the real path.
-- The hook contract was run again on Claude Code 2.1.332 and Codex 0.172.0, with a stand-in API returning the tool call: the rewrite, the permission rules still applying to the original command, and redaction of the result all behave as documented.
 - When a sandbox blocks the proxy socket, the message no longer names Claude Code first under Codex: it says the agent host's sandbox and gives the fix for each host.
 - `aquaman init` told you to run `aquaman start`, which does not exist. It says `aquaman daemon`.
 - `audit.maxArchives` in `config.yaml` sets how many 10 MB audit log files are kept before the oldest is deleted: 10 by default, `0` keeps all.
@@ -264,7 +309,6 @@ The two things the Hermes review found in 0.21.1 had counterparts on the OpenCla
 - Without an `openclaw` program, with `OPENCLAW_CONFIG_READONLY=1` or `OPENCLAW_NIX_MODE=1`, or with a config that uses `$include`, nothing is changed: the patch is saved as `~/.aquaman/openclaw-setup.patch.json` and the command that applies it is printed. The patch holds references and no secret.
 - **Profiles.** `--profile <name>` on `aquaman openclaw setup` and `doctor`, and `OPENCLAW_CONFIG_PATH` is honoured.
 - **The Telegram token is no longer in `openclaw.json`.** `channels.telegram.botToken` becomes a reference, as the provider keys already were. Run setup again to move an existing install over.
-- What was run: setup against the `openclaw` program in 2026.6.10, 2026.10.33 and 2026.11.10, and gateways 2026.6.10 and 2026.11.10 with the Telegram reference against a stand-in Bot API. CI runs the setup check on both OpenClaw lanes.
 - Update the plugin too (`openclaw plugins install clawhub:aquaman-plugin`): the resolver change is in the plugin.
 
 ## 0.21.1
@@ -278,7 +322,6 @@ Two changes to the Hermes integration, both asked for in the review of aquaman's
 - **A real provider key in the file is not replaced unless you say so.** `hermes config set` replaces the line, so setup stops when `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` holds something other than aquaman's placeholder, and names what to do: store the key in the vault, then `--replace-keys`.
 - **Hermes 0.21.4 or later is needed for this.** An earlier Hermes puts the base URLs in `config.yaml` when asked through `hermes config set`, so setup runs nothing there and tells you which lines to add to the `.env` yourself. The same when Hermes is not installed. An install that an earlier aquaman set up keeps working as it is.
 - Hermes keeps the permissions of a `.env` that already exists. Setup says when other users of the machine can read the file, and `aquaman hermes doctor` fails on it.
-- What was run: setup against Hermes 0.23.1 (default and named profile, settings read back, a real key left alone) and against 0.19.0 (nothing run). CI runs both on every change.
 
 ### The Hermes plugin talks to the local proxy only
 
@@ -299,7 +342,7 @@ Three things that kept aquaman from being the answer in cases people asked about
 - **Fixed: output redaction of a value that arrives in two pieces.** When the output of a command was split inside an injected value and the first piece already looked like a key of a known format (the first half of an Anthropic, OpenAI, Slack or GitLab key does), that piece was replaced and the rest of the value was written as it was. The part held back between pieces is now kept as it arrived and redacted together with what follows. The tests cut values of five formats at every position and at every pair of positions. The redactor also holds back a token that is still arriving, a private key block whose END line has not come, and a header or variable name whose value follows on the next line (`Authorization: Bearer`, `aws_secret_access_key`). A seeded random test compares the result with redacting the whole output in one piece on twelve kinds of text, and it is the same wherever the text stays inside these limits: a single token of at most 1 MiB; a key block of at most 64 KiB with nothing but key lines between BEGIN and END; at most 256 characters between a header or variable name and where the output currently ends. A BEGIN line followed by other text, as in a log message or a JSON string that mentions one, is written at once and not waited for.
 - A token bound with `--via-proxy` gives the server a local token and the proxy's address in place of the key, so the key is never in the server's process.
 - `exec` passes SIGTERM, SIGINT and SIGHUP on to the command, so a server stops when its host stops the wrapper.
-- What was run, in Claude Code 2.1.330 with a stand-in server and a stand-in API: the server connected, the tool that calls the API was answered with the real key added by the proxy, the tool that returns its own token came back redacted, and no server was left running after the session. Guide: [Credentials for MCP servers](https://aquaman.sh/docs/mcp/).
+- Guide: [Credentials for MCP servers](https://aquaman.sh/docs/mcp/).
 
 ### AWS through the proxy
 
@@ -308,7 +351,6 @@ Three things that kept aquaman from being the answer in cases people asked about
 - Refused with an error, a code and a fix, and never forwarded half-signed: bodies sent as signed chunks, presigned URLs, SigV4A, and bodies over 16 MiB other than S3 uploads with an unsigned payload.
 - Request policy applies to the AWS service a request is signed for (`awsService` on a rule), the action it names in `X-Amz-Target` or an `Action` parameter (`awsActions`), the method and the path AWS receives. An S3 copy is also checked as a read (`GET`) of the object it names in `x-amz-copy-source`, and each object of an S3 multi-object delete as a `DELETE`. **An allow rule for `aws` now has to name its service:** one without `awsService` allows no AWS request, because every AWS service answers on `/`. Add `awsService: s3` (or the service you mean) to existing allow rules.
 - At most 8 request bodies are held to be hashed at one time, each for at most 60 seconds (`sigv4_busy`, `sigv4_body_timeout`).
-- What was run: the signer against ten cases of AWS's published Signature Version 4 test suite, and an app using the AWS SDK for JavaScript v3 (S3, DynamoDB, IAM, Bedrock Runtime) started by `aquaman-coder exec`, against a local server that checks every signature with the stored secret using the SDK's own signer.
 - `POST /broker/route` can name further variables for the program in `env` (for `aws`, the placeholder secret and the two endpoint variables). `exec` sets them, except names that change how programs are loaded and names the project binds itself.
 - Built-in services: 27.
 
@@ -343,7 +385,6 @@ Four fixes come with it, listed at the end. Everything the guides describe works
 
 [Credentials for MCP servers](https://aquaman.sh/docs/mcp/) covers three cases. A remote server with OAuth needs the host's own sign-in and not aquaman. A remote server that takes a fixed token in a header gets it from Claude Code's `headersHelper` running `aquaman get`. A stdio server gets a start command that reads the token with `aquaman get`, so nothing is in `.mcp.json`.
 
-- Both aquaman forms were run inside Claude Code 2.1.327 with stand-in servers: both connected, and neither token appeared in Claude Code's output.
 - `aquaman-coder exec` cannot wrap a stdio MCP server: its output redaction holds back the end of each reply until more output arrives. The page says so and gives the form that works.
 
 ### An item that is already in your vault, on every host page
@@ -351,7 +392,7 @@ Four fixes come with it, listed at the end. Everything the guides describe works
 Pointing a reference at an existing vault item (`aquaman request --from`, `aquaman credentials link`, since 0.19.0) was only described in the agent contract. It is now in the README, the agent contract's opening, `llms.txt` and each host guide.
 
 - [Claude Code](https://aquaman.sh/docs/claude-code/) and [Codex](https://aquaman.sh/docs/codex/): a worked example with two tokens that are already in 1Password, for `npm test` and `npm publish --dry-run`, and what that gives and does not give compared with `op run`.
-- [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/): the flow for an existing 1Password or Bitwarden item, where the Bitwarden session lives and why a daemon started at login does not have it, `sbx secret set-custom` for a service `sbx` has no definition for (run with `sbx` 0.54.0), and that cloud sandboxes take no `--command` source.
+- [Docker Sandboxes](https://aquaman.sh/docs/docker-sandboxes/): the flow for an existing 1Password or Bitwarden item, where the Bitwarden session lives and why a daemon started at login does not have it, `sbx secret set-custom` for a service `sbx` has no definition for, and that cloud sandboxes take no `--command` source.
 
 ### Host guides
 
@@ -362,17 +403,6 @@ Pointing a reference at an existing vault item (`aquaman request --from`, `aquam
 ### What to know before trusting it
 
 The [section of that name](https://aquaman.sh/docs/compare/#what-to-know-before-trusting-it) on the comparison page states the same facts in a different order: first what you can check yourself (provenance, no install scripts, local and without an account, the test count and coverage floors, the attack tests and their pinned limits, the 0.18.2 assessment), then what counts against the project (one maintainer, no third-party audit, started in February 2026 and still 0.x, the advisory GHSA-9qh6-wffq-9m9v). Nothing was removed.
-
-### Run by hand for this release
-
-With the published 0.19.0 packages on macOS, before these pages were written:
-
-- The dialogs: typing a value, approving a stored credential, approving a link to an existing vault item. Each ended in the status the contract documents, and a link written into `config.yaml` by hand was refused.
-- The login item: `aquaman service install` approved in its dialog, launchd running the daemon, a restart one second after the daemon was killed, no restart after `aquaman stop`, a repeat install answering `already_installed`, and `aquaman service uninstall` leaving nothing behind.
-- Both MCP recipes inside Claude Code 2.1.327, and an app on the Claude Agent SDK 0.3.327 routed with `--via-proxy`.
-- `sbx` 0.54.0 storing a built-in and a custom secret whose source is `aquaman get`.
-
-These used a KeePassXC database made for the run. Reads from 1Password, Bitwarden, HashiCorp Vault and Keeper items are covered by the automated tests against stand-ins for those tools, not by a live account.
 
 ### Fixes
 
@@ -412,7 +442,6 @@ aquaman credentials unlink github/token
 - Your approval is recorded in the vault, and a link is read only with it. A link written into `config.yaml` by hand is not read. `aquaman credentials unlink` removes the link and the approval. Software that can write to your vault with the vault's own tools can write the approval record; aquaman does not guard against that.
 - A running daemon picks up a new link without a restart, and writes a link that is added, changed or removed while it runs to the audit log. `aquaman credentials list` shows links, and `aquaman doctor` reports one that does not fit the configured vault.
 - The `encrypted-file` and `systemd-creds` vaults hold only what aquaman wrote, so they take no links.
-- Reading linked items was tested against stand-ins for each vault's tooling, not against live accounts.
 
 Details: [the agent contract](https://aquaman.sh/docs/agent-setup/) and [what you approve](https://aquaman.sh/docs/approve/).
 
@@ -441,7 +470,7 @@ aquaman request aquaman://zendesk/api_token --env ZENDESK_API_TOKEN --via-proxy 
 
 - A service on your own host (a Zendesk tenant) is a few lines in `services.yaml` with `authMode: basic`. Those entries are now checked: an unknown `authMode` or a malformed key list is refused.
 - Slack bindings default to the `/api` base path, as OpenAI ones default to `/v1`.
-- The [app guide](https://aquaman.sh/docs/app-through-proxy/) has a worked example of an app that calls Anthropic, Stripe read-only, Slack and Zendesk, and every client it shows is run in aquaman's tests: the Anthropic SDK and Slack in JavaScript and Python, OpenAI, Octokit, Stripe, and `fetch`, `requests` and `httpx` with basic auth. The Claude Agent SDK is described and not run in the tests.
+- The [app guide](https://aquaman.sh/docs/app-through-proxy/) has a worked example of an app that calls Anthropic, Stripe read-only, Slack and Zendesk; it shows the Anthropic SDK and Slack in JavaScript and Python, OpenAI, Octokit, Stripe, and `fetch`, `requests` and `httpx` with basic auth.
 
 ### The audit log is anchored in your vault
 

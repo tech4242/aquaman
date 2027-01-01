@@ -46,6 +46,15 @@ export interface ServiceDefinition {
   /** OAuth client credentials config for authMode 'oauth' */
   oauthConfig?: OAuthConfig;
   /**
+   * The first segment of the API's paths, for clients that leave it to the
+   * base URL. It is put before a path whose first segment is, letter for
+   * letter, one of `before`, ahead of policy and the audit log. Any other
+   * spelling is left as it was sent: adding a segment to a path that an
+   * upstream might read as having it already would hide it from a deny rule.
+   * Builtin definitions only.
+   */
+  apiRoot?: { segment: string; before: readonly string[] };
+  /**
    * Floor for the upstream idle timeout, in ms. A long-polling API holds the
    * connection open with no bytes flowing, which the proxy's default 30s idle
    * timeout would kill mid-poll. The effective timeout is the larger of this
@@ -82,6 +91,7 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     description: 'Anthropic Claude API',
     authMode: 'header',
     hostPatterns: ['api.anthropic.com'],
+    apiRoot: { segment: 'v1', before: ['messages', 'models', 'files', 'skills'] },
     minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {
@@ -93,6 +103,16 @@ const BUILTIN_SERVICES: ServiceDefinition[] = [
     description: 'OpenAI API',
     authMode: 'header',
     hostPatterns: ['api.openai.com'],
+    minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
+  },
+  {
+    name: 'gemini',
+    upstream: 'https://generativelanguage.googleapis.com',
+    authHeader: 'x-goog-api-key',
+    credentialKey: 'api_key',
+    description: 'Google Gemini API',
+    authMode: 'header',
+    hostPatterns: ['generativelanguage.googleapis.com'],
     minRequestTimeout: MODEL_REQUEST_TIMEOUT_MS
   },
   {

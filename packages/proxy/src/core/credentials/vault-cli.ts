@@ -35,7 +35,7 @@ const TOOL_PREFIXES: Record<VaultCli, readonly string[]> = {
 };
 
 /** What the hosts and helpers read for themselves. A name here that looks like a secret is still left out (`looksSecret()`). */
-const HELPER_PREFIXES: readonly string[] = ['AQUAMAN_', 'OPENCLAW_', 'HERMES_', 'CLAWHUB_', 'CODEX_', 'CLAUDE_', 'npm_config_', 'NPM_CONFIG_', 'NVM_', 'UV_', 'PIP_', 'VIRTUAL_ENV', 'SUDO_USER'];
+const HELPER_PREFIXES: readonly string[] = ['AQUAMAN_', 'OPENCLAW_', 'HERMES_', 'CLAWHUB_', 'CODEX_', 'CLAUDE_', 'GROK_', 'npm_config_', 'NPM_CONFIG_', 'NVM_', 'UV_', 'PIP_', 'VIRTUAL_ENV', 'SUDO_USER'];
 
 /** Variables that make a program load code or change what it runs, whatever list they would otherwise be on. */
 export function isLoaderName(name: string): boolean {
@@ -78,6 +78,9 @@ export function pinnedPath(whichStdout: unknown): string | null {
   const text = String(whichStdout ?? '').trim();
   return text.startsWith('/') && !/[\r\n]/.test(text) ? text : null;
 }
+
+/** Vaults whose tool can ask the person for each read, so they are read only when somebody asked for that. */
+export const VAULT_READ_CAN_PROMPT: ReadonlySet<string> = new Set(['1password', 'bitwarden', 'keeper']);
 
 /** An `AQUAMAN_*` variable that carries a secret: the encrypted-file and KeePassXC passwords, the loopback token, a Vault token. */
 function isOwnSecretName(name: string): boolean {

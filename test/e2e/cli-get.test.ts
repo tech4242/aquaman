@@ -8,6 +8,7 @@
  * fix on stderr and nothing on stdout.
  */
 
+import { runTs } from '../helpers/run-ts.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -63,7 +64,7 @@ describe('aquaman get', () => {
 
   async function startDaemon(): Promise<void> {
     const socket = path.join(env.aquamanDir, 'proxy.sock');
-    daemon = spawn('npx', ['tsx', CLI_PATH, 'daemon'], {
+    daemon = spawn(process.execPath, [...runTs(CLI_PATH), 'daemon'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, ...env.env },
     });
@@ -174,8 +175,8 @@ describe('aquaman get', () => {
 describe('aquaman get is not reachable through the OpenClaw plugin', () => {
   it('the plugin never forwards `get` to the proxy CLI', () => {
     const src = fs.readFileSync(path.resolve('packages/plugin/index.ts'), 'utf-8');
-    const forwarded = [...src.matchAll(/execAquamanProxy(?:Cli|Interactive)\(\[\s*'([^']+)'/g)].map((m) => m[1]);
-    expect(forwarded.length).toBeGreaterThan(0);
+    const forwarded = [...src.matchAll(/\b(?:ask\(\[|show\()"([^"]+)"/g)].map((m) => m[1]);
+    expect(forwarded).toHaveLength(7);
     expect(forwarded).not.toContain('get');
   });
 });

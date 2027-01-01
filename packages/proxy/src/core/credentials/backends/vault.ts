@@ -3,7 +3,7 @@
  * Requires: Vault server accessible and valid token
  */
 
-import type { CredentialStore } from '../store.js';
+import type { CredentialStore, VaultFolders } from '../store.js';
 import type { ParsedLocator } from '../links.js';
 
 export interface VaultStoreOptions {
@@ -116,6 +116,22 @@ export class VaultStore implements CredentialStore {
     return `${this.mountPath}/metadata/${AQUAMAN_PATH_PREFIX}`;
   }
 
+  /** The KV v2 engines this token may see. Making one is an administrator's task. */
+  readonly folders: VaultFolders = {
+    word: 'secrets engine',
+    list: async () => {
+      const { data } = await this.request('GET', 'sys/internal/ui/mounts');
+      const mounts = (data?.['secret'] ?? {}) as Record<string, { type?: string; options?: { version?: string } | null }>;
+      return Object.entries(mounts).filter(([, m]) => m?.type === 'kv' && m.options?.version === '2').map(([at]) => at.replace(/\/+$/, '')).map((at) => ({ id: at, name: at }));
+    },
+    home: (all) => all.find((m) => m.id === this.mountPath),
+    open: (id) => {
+      // A part of the address of every request, so nothing in it may lead elsewhere.
+      if (!id.split('/').every((part) => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(part))) throw new Error('That is not the path of a secrets engine');
+      return Object.assign(Object.create(this) as VaultStore, { mountPath: id });
+    },
+  };
+
   async get(service: string, key: string): Promise<string | null> {
     // request() reports a 404 status as { status: 404 }. Any other failure
     // throws and is passed on: "not stored" must never stand in for an error.
@@ -205,10 +221,12 @@ export class VaultStore implements CredentialStore {
    * `<mount>/<path>`. Each part is encoded as one URL segment.
    */
   async readLinked(locator: ParsedLocator): Promise<string | null> {
-    // What sits under aquaman's prefix on its own mount is what it wrote. Those
-    // are reached by their own reference, never under a second name.
-    const own = [...this.mountPath.split('/'), AQUAMAN_PATH_PREFIX];
-    if (own.every((part, i) => locator.path[i] === part) && locator.mountParts === own.length - 1) {
+    // What sits under aquaman's prefix is what it wrote, on whichever mount a
+    // person had it stored. Those are reached by their own reference, never
+    // under a second name.
+    const own = locator.path.slice(0, locator.mountParts).join('/') === this.mountPath;
+    const [prefix, ...names] = locator.path.slice(locator.mountParts);
+    if (prefix === AQUAMAN_PATH_PREFIX && (own || names.length === 2)) {
       throw new Error(`${locator.text} names an item aquaman itself wrote; use that credential by its own reference`);
     }
     const segments = locator.path.map((p) => encodeURIComponent(p));

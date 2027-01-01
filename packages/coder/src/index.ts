@@ -1,7 +1,7 @@
 /**
  * aquaman-coder
  *
- * Vault adapter for AI coding agents (Claude Code, Codex).
+ * Vault adapter for AI coding agents (Claude Code, Codex, Grok Build, Antigravity, Copilot CLI).
  *
  * This package is the user-facing layer for the v0.12.0 coding-agent pivot.
  * It depends on `aquaman-proxy` (the canonical core daemon) for vault access
@@ -27,6 +27,10 @@ export {
   type ProjectsFile,
   defaultProjectsPath,
   loadProjects,
+  readProjects,
+  projectAt,
+  changeProjects,
+  ProjectError,
   saveProjects,
   findProjectForCwd,
   parseRef,
@@ -43,15 +47,10 @@ export {
   sandboxSocketHint,
 } from './broker-client.js';
 
-export {
-  type HookEvent,
-  type HookDecision,
-  type HookContext,
-  handlePreToolUse,
-  handlePostToolUse,
-  runHookFromStdin,
-  withPermissionTail,
-} from './adapters/claude-code/hook.js';
+export { type HookContext, type Verdict, decide, clean, withPermissionTail } from './decision.js';
+export { runHook } from './hook.js';
+export type { Host, Check, Problem } from './adapters/host.js';
+export { type AgentState, type CodingAgent, agentState, agentChecks, CODING_AGENTS, HOSTS, isCodingAgent } from './hosts.js';
 
 export {
   type ClaudeSettings,
@@ -64,14 +63,10 @@ export {
   socketAllowedByEntry,
   sandboxSocketStatus,
   claudeHookFailsClosed,
-  versionAtLeast,
-  ON_FAILURE_MIN_VERSION,
 } from './adapters/claude-code/setup.js';
 
 export {
-  type CodexHooksFile,
   type CodexSetupOptions,
-  type CodexSetupResult,
   type CodexHookStatus,
   type CodexSandboxStatus,
   CODEX_HOOK_COMMAND,
@@ -83,18 +78,27 @@ export {
   codexSandboxStatus,
 } from './adapters/codex/setup.js';
 
-export { handleCodexPreToolUse, handleCodexPostToolUse } from './adapters/codex/hook.js';
+
+export { type GrokPaths, type GrokHookStatus, GROK_HOOK_COMMAND, grokHookPaths, installGrokHooks, uninstallGrokHooks, grokHookStatus } from './adapters/grok-build/setup.js';
 
 export {
-  type CodingAgent,
+  ANTIGRAVITY_HOOK_COMMAND,
+  antigravityHooksPath,
+  installAntigravityHooks,
+  uninstallAntigravityHooks,
+  antigravityHookInstalled,
+  antigravitySandboxOn,
+} from './adapters/antigravity/setup.js';
+export { COPILOT_HOOK_COMMAND, copilotHookInstalled, copilotHooksPath, installCopilotHooks, uninstallCopilotHooks } from './adapters/copilot/setup.js';
+
+export {
   type AgentsFileResult,
   SKILL_NAME,
   SKILL_MD,
   AGENTS_BLOCK,
-  agentsBlock,
-  type RunMode,
   agentsFileName,
   writeAgentsBlock,
   skillPath,
   installSkill,
+  removeSkill,
 } from './agent-setup.js';

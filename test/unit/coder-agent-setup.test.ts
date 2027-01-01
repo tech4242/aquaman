@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { writeAgentsBlock, installSkill, skillPath, agentsFileName, agentsBlock, AGENTS_BLOCK, SKILL_MD, SKILL_NAME } from 'aquaman-coder';
+import { writeAgentsBlock, installSkill, skillPath, agentsFileName, AGENTS_BLOCK, SKILL_MD, SKILL_NAME } from 'aquaman-coder';
 
 describe('agent setup', () => {
   let dir: string;
@@ -38,13 +38,29 @@ describe('agent setup', () => {
       expect(fs.readFileSync(file, 'utf-8')).toBe(after);
     });
 
-    it('refuses to write through a link, so the block cannot land outside the project', () => {
+    it('writes through no link that leads out of the project or to anything but a Markdown file', () => {
       const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-outside-')), 'target.md');
       fs.writeFileSync(outside, 'someone else\'s file\n');
-      fs.symlinkSync(outside, path.join(dir, 'CLAUDE.md'));
-      expect(() => writeAgentsBlock('claude-code', dir)).toThrow(/not a regular file/);
-      expect(fs.readFileSync(outside, 'utf-8')).toBe('someone else\'s file\n');
+      fs.writeFileSync(path.join(dir, 'config'), 'not text for people\n');
+      const file = path.join(dir, 'CLAUDE.md');
+      for (const target of [outside, 'config', 'missing.md', 'folder.md']) {
+        if (target === 'folder.md') fs.mkdirSync(path.join(dir, target));
+        fs.symlinkSync(target, file);
+        expect(writeAgentsBlock('claude-code', dir), target).toMatchObject({ action: 'skipped', reason: expect.stringContaining('CLAUDE.md') });
+        fs.rmSync(file);
+      }
+      expect(fs.readFileSync(outside, 'utf-8') + fs.readFileSync(path.join(dir, 'config'), 'utf-8')).toBe('someone else\'s file\nnot text for people\n');
       fs.rmSync(path.dirname(outside), { recursive: true, force: true });
+    });
+
+    it('a CLAUDE.md that is a link to the project\'s AGENTS.md: the block goes there once', () => {
+      const real = path.join(fs.realpathSync(dir), 'AGENTS.md');
+      fs.writeFileSync(real, '# Mine\n');
+      fs.symlinkSync('AGENTS.md', path.join(dir, 'CLAUDE.md'));
+      expect(writeAgentsBlock('claude-code', dir)).toEqual({ path: real, action: 'added' });
+      expect(writeAgentsBlock('codex', dir).action).toBe('unchanged');
+      expect(fs.readFileSync(real, 'utf-8')).toBe(`# Mine\n\n${AGENTS_BLOCK}`);
+      expect(fs.lstatSync(path.join(dir, 'CLAUDE.md')).isSymbolicLink()).toBe(true);
     });
 
     it('replaces an older block in place and keeps the text around it', () => {
@@ -63,18 +79,9 @@ describe('agent setup', () => {
   });
 
   describe('run mode', () => {
-    it('the exec block tells the agent to prefix commands and never claims they are injected already', () => {
-      const r = writeAgentsBlock('claude-code', dir, 'exec');
-      const text = fs.readFileSync(r.path, 'utf-8');
-      expect(text).toBe(agentsBlock('exec'));
-      expect(text).toContain('aquaman-coder exec -- <command>');
-      expect(text).not.toContain('already have its variables injected');
-    });
-
-    it('a later run in the other mode replaces the block', () => {
-      writeAgentsBlock('claude-code', dir, 'exec');
-      expect(writeAgentsBlock('claude-code', dir, 'hook').action).toBe('updated');
-      expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf-8')).toBe(AGENTS_BLOCK);
+    it('the block holds with a hook and without one, because agents with and without share the file', () => {
+      expect(AGENTS_BLOCK).toContain('aquaman-coder exec -- <command>');
+      expect(AGENTS_BLOCK).toContain('where aquaman\'s hook is installed');
     });
 
     it('the skill explains both modes and names the form that changes no host setting', () => {

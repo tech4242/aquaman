@@ -1,30 +1,38 @@
 ---
+import { FACTS } from '../lib/marks';
+import { getImage } from 'astro:assets';
 import Base from '../layouts/Base.astro';
 import '../styles/home.css';
 import Sprite from '../components/Sprite.astro';
-import { HOSTS, HOST_GROUPS, AGENT_PROMPT, shellHtml } from '../lib/hosts';
+import overview from '../assets/app-overview.png';
+import activity from '../assets/app-activity.png';
 import { docUrl } from '../lib/links.mjs';
-import { SUMMARY, HOME_TITLE, packageVersion } from '../lib/site';
+import { SUMMARY, HOME_TITLE, getVersions, packageVersion } from '../lib/site';
+import { scorecardScore, SCORECARD_URL } from '../lib/scorecard';
 
+const AGENTS = [
+  ['openclaw', 'OpenClaw'], ['hermes', 'Hermes'], ['claude-code', 'Claude Code'], ['codex', 'Codex'],
+  ['grok-build', 'Grok Build'], ['antigravity', 'Antigravity'], ['copilot', 'Copilot CLI'],
+];
 const VAULTS = [
-  { name: 'macOS Keychain', note: 'default on a Mac' },
-  { name: 'Linux keyring', note: 'libsecret' },
-  { name: '1Password', note: 'op CLI' },
-  { name: 'Bitwarden', note: 'bw CLI' },
-  { name: 'HashiCorp Vault', note: 'company Vault' },
-  { name: 'KeePassXC', note: 'KeePass file' },
-  { name: 'Keeper', note: 'Commander' },
-  { name: 'systemd-creds', note: 'TPM2' },
-  { name: 'Encrypted file', note: 'AES-256-GCM' },
+  ['keychain', 'macOS Keychain'], ['1password', '1Password'], ['bitwarden', 'Bitwarden'], ['vault', 'HashiCorp Vault'], ['keepassxc', 'KeePassXC'],
+  ['keeper', 'Keeper'], ['keyring', 'Linux keyring'], ['systemd-creds', 'systemd-creds'], ['encrypted-file', 'Encrypted file'],
 ];
+const VAULT_GUIDES = ['1password', 'bitwarden', 'keeper'];
 
-// Seventh by downloads in ClawHub's Security category when checked on 2026-11-17. Recheck now and then; remove if it stops being true.
-const USES = [
-  { cap: 'Coding assistants', hosts: 'Claude Code, Codex', how: 'The key is set for one command. Output is redacted.' },
-  { cap: 'Personal agents', hosts: 'OpenClaw, Hermes', how: 'Model calls go through aquaman, which adds the key.' },
-  { cap: 'Your own app', hosts: 'Any SDK, MCP servers', how: 'The app holds a local token. aquaman adds the key.' },
-  { cap: 'Sandboxes', hosts: 'Docker Sandboxes, OpenShell', how: 'The sandbox isolates. aquaman supplies the key.' },
-];
+/** The drawing under "One place in the middle": who is on the right, and what each gets. */
+const USERS = [['Your apps', 'a local token'], ...AGENTS.map(([id, name]) => [name, ['openclaw', 'hermes'].includes(id) ? 'aquaman adds the key' : 'one command at a time'])];
+const ROW = 44;
+const MID = (USERS.length * ROW) / 2;
+const wires = [`M210 ${MID}H290`, ...USERS.map((_, i) => `M520 ${MID}C600 ${MID} 590 ${i * ROW + 22} 660 ${i * ROW + 22}`)];
+
+const picture = async (src: ImageMetadata) => (await getImage({ src, width: 2088, format: 'webp', quality: 86 })).src;
+const [overviewSrc, activitySrc] = [await picture(overview), await picture(activity)];
+const repo = 'https://github.com/tech4242/aquaman';
+const scorecard = await scorecardScore();
+const { macApp, released, current } = getVersions();
+/** The cask needs the formula named beside it: Homebrew trusts only what is named. */
+const BREW = 'brew install tech4242/tap/aquaman tech4242/tap/aquaman-app';
 
 const software = {
   '@context': 'https://schema.org',
@@ -39,261 +47,134 @@ const software = {
   license: 'https://www.apache.org/licenses/LICENSE-2.0',
   author: { '@type': 'Person', name: 'tech4242', url: 'https://github.com/tech4242' },
   downloadUrl: 'https://www.npmjs.com/package/aquaman-proxy',
-  sameAs: ['https://github.com/tech4242/aquaman', 'https://www.npmjs.com/package/aquaman-proxy', 'https://pypi.org/project/aquaman-hermes/'],
+  sameAs: [repo, 'https://www.npmjs.com/package/aquaman-proxy', 'https://pypi.org/project/aquaman-hermes/'],
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
 };
 const jsonLd = [software, { '@context': 'https://schema.org', '@type': 'WebSite', name: 'aquaman', url: Astro.site!.href }];
 const description =
-  'The local credential broker for your AI agents: Claude Code, Codex, OpenClaw, Hermes, your own app and sandboxes. Open source, runs on your machine, uses the vault you already have.';
-import { scorecardScore, SCORECARD_URL } from '../lib/scorecard';
-
-const scorecard = await scorecardScore();
+  'The open source, local credential broker for your AI agents: Claude Code, Codex, Copilot CLI, Grok Build, Antigravity, OpenClaw, Hermes and your own apps. Runs on your machine and uses the vault you already have.';
 ---
-<Base description={description} markdown="/index.md" jsonLd={jsonLd} wide look="gb">
-  <div class="home">
-    <section class="zone surface">
-      <div class="wrap">
-        <div class="herogrid">
-        <div class="herotext">
-        <header class="zh">
-          <h1>The local credential broker for your AI agents</h1>
-          <p class="depth" aria-hidden="true">Depth 000 m: the surface</p>
-        </header>
-        <p class="what">Uses the vault you already have. Open source, runs on your machine. No account, no cloud, no certificate to install.</p>
-        <div class="cta">
-          <a class="btn a" href="#start">Start</a>
-          <a class="btn b" href="/docs/approve/">My agent asked to install it</a>
-        </div>
-        <p class="rank">
-          <span class="item">
-            <Sprite name="LOBSTER" px={1} />
-            <span>Top 10 Security plugin on ClawHub</span>
-          </span>
-          {scorecard !== null && (
-            <a class="item" href={SCORECARD_URL}>
-              <Sprite name="SHELL" px={1} />
-              <span>OpenSSF Scorecard {scorecard.toFixed(1)} of 10</span>
-            </a>
-          )}
-          <a class="item" href="https://www.bestpractices.dev/projects/17039">
-            <Sprite name="STAR" px={1} />
-            <span>OpenSSF Best Practices: passing</span>
-          </a>
-        </p>
-        </div>
-        <div class="sides">
-          <figure class="box">
-            <figcaption>What a routed app holds</figcaption>
-            <pre><code>OPENAI_API_KEY=<span class="masked">aqm_rt_…</span>
-<span class="prompt"># a local token. Not the key.</span></code></pre>
-          </figure>
-          <p class="mid-arrow">&#9660; aquaman swaps it on the way out</p>
-          <figure class="box">
-            <figcaption>What OpenAI receives</figcaption>
-            <pre><code>Authorization: Bearer <span class="masked">sk-proj-&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;</span>
-<span class="prompt"># the real key, read from your vault</span></code></pre>
-          </figure>
-        </div>
-        </div>
-        <div class="raft">
-          <Sprite name="ROBOT" px={3} label="A small robot on a raft: your agent, on the surface" />
-        </div>
+<Base description={description} markdown="/index.md" jsonLd={jsonLd} wide look="miami">
+  <div class="surface">
+    <div class="sky" aria-hidden="true">
+      <i style="left:5%;top:70px"></i><i style="left:18%;top:96px"></i><i style="left:46%;top:88px"></i><i style="left:78%;top:84px"></i><i style="left:12%;top:250px"></i>
+      <img class="cloud" src="/sprites/evening-cloud.svg" alt="" width="155" height="65" style="left:calc(50% - 700px);top:128px" />
+      <img class="cloud slow" src="/sprites/evening-cloud.svg" alt="" width="124" height="52" style="left:calc(50% + 590px);top:352px" />
+      <img class="sun" src="/sprites/low-sun.svg" alt="" width="160" height="160" />
+    </div>
+    <div class="w hero">
+      <h1>The open source, <em>local</em> credential broker for your AI agents</h1>
+      <p class="lead">It finds the keys in your .env files, moves them into the vault you already have, and adds them when a request needs one.</p>
+      <div class="cta">
+        <a class="main" href={macApp ?? '#get'}>
+          <svg viewBox="0 0 11 11" width="17" height="17" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M4 0h3v4h2v1h-1v1h-1v1h-1v1h-1v-1h-1v-1h-1v-1h-1v-1h2zM0 8h2v1h7v-1h2v3h-11z" /></svg>
+          Download for macOS
+        </a>
+        <a href="#get">Install the command line</a>
       </div>
-      <div class="sky" aria-hidden="true">
-        <Sprite name="SUN" px={4} class="sun" />
-        <Sprite name="CLOUD" px={4} class="cloud c1" />
-        <Sprite name="CLOUD" px={3} class="cloud c2" />
+      {released && <div class="brew"><code>{BREW}</code><button type="button" hidden>Copy</button></div>}
+      <ul class="facts">
+        {FACTS.map(([id, text]) => <li><img src={`/sprites/mark-fact-${id}.svg`} alt="" width="14" height="14" /><span>{text}</span></li>)}
+      </ul>
+      <div class="stage">
+        <img class="setting" src="/sprites/low-sun.svg" alt="" width="140" height="140" />
+        <div class="sea" aria-hidden="true"></div>
+        <div class="pic first"><img src={overviewSrc} width="1120" height="800" alt="The Mac app: keys in the vault, keys in plain text, and what is connected" /></div>
       </div>
-      <div class="waves" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <div class="water mid">
+    <section class="w" id="works">
+      <div class="fish" aria-hidden="true"><Sprite name="FISH" px={2} /><Sprite name="FISH" px={3} /></div>
+      <h2>Works with what you have</h2>
+      <p>Your agents on one side, your vault on the other. Nothing to switch.</p>
+      <h3>Agents</h3>
+      <ul class="tiles agents">
+        {AGENTS.map(([id, name]) => <li><a href={docUrl(id)}><img src={`/sprites/mark-${id}.svg`} alt="" width="36" height="36" />{name}</a></li>)}
+      </ul>
+      <h3>Vaults</h3>
+      <ul class="tiles vaults">
+        {VAULTS.map(([id, name]) => {
+          const inside = <><img src={`/sprites/mark-${id}.svg`} alt="" width="36" height="36" />{name}</>;
+          return <li>{VAULT_GUIDES.includes(id) ? <a href={docUrl(id)}>{inside}</a> : <span>{inside}</span>}</li>;
+        })}
+      </ul>
+      <p class="also">Also <a href={docUrl('app-through-proxy')}>your own app</a>, <a href={docUrl('mcp')}>MCP servers</a>, <a href={docUrl('docker-sandboxes')}>Docker Sandboxes</a> and <a href={docUrl('openshell')}>OpenShell</a>. The command line runs on Linux and WSL2 too.</p>
     </section>
 
-    <section class="zone floor d1" id="start" aria-labelledby="start-heading">
-      <div class="line" aria-hidden="true"></div>
-      <div class="wrap">
-        <header class="zh">
-          <h2 id="start-heading">Start here: pick your host</h2>
-          <p class="depth" aria-hidden="true">Depth 005 m: press start</p>
-        </header>
-        <fieldset class="hosts">
-          <legend>Pick your host</legend>
-          {HOSTS.map((h, i) => <input type="radio" name="host" id={`host-${h.id}`} checked={i === 0} />)}
-          <div class="groups">
-            {HOST_GROUPS.map((g) => (
-              <div class="group">
-                <p class="cap">{g.name}</p>
-                <div class="tabs">
-                  {HOSTS.filter((h) => h.group === g.id).map((h) => <label for={`host-${h.id}`}>{h.name}</label>)}
-                </div>
-              </div>
-            ))}
-          </div>
-          {HOSTS.map((h) => (
-            <div class="panel box" data-host={h.id}>
-              <h3>{h.name}</h3>
-              <p class="how">{h.how}</p>
-              <pre><code set:html={shellHtml(h.commands)} /></pre>
-              {h.agentPrompt && (
-                <details>
-                  <summary>Or hand it to your agent</summary>
-                  <p>Paste this into {h.name}:</p>
-                  <pre><code>{AGENT_PROMPT}</code></pre>
-                </details>
-              )}
-              {h.note && <p class="note" set:html={h.note.replace(/`([^`]+)`/g, '<code>$1</code>')} />}
-              <p><a href={docUrl(h.guide)}>Full guide</a></p>
-            </div>
-          ))}
-        </fieldset>
-        <p class="all-hosts">Every host's guide: {HOSTS.map((h, i) => <>{i > 0 && ', '}<a href={docUrl(h.guide)}>{h.name}</a></>)}. All of them in one file: <a href="/index.md">/index.md</a>. How the hosts differ: <a href={docUrl('how-it-fits')}>how it fits together</a>. By vault: <a href={docUrl('1password')}>1Password</a>, <a href={docUrl('bitwarden')}>Bitwarden</a>, <a href={docUrl('keeper')}>Keeper</a>.</p>
-        <style set:html={HOSTS.map((h) =>
-          `#host-${h.id}:checked ~ .panel[data-host="${h.id}"]{display:block}` +
-          `#host-${h.id}:checked ~ .groups label[for="host-${h.id}"]{background:var(--y);color:var(--ink)}` +
-          `#host-${h.id}:checked ~ .groups label[for="host-${h.id}"]::before{content:"\\25B6  "}` +
-          `#host-${h.id}:focus-visible ~ .groups label[for="host-${h.id}"]{outline:4px solid var(--c)}`).join('')} />
+    <section class="w">
+      <h2>Your .env, before and after</h2>
+      <p>Your code stays the same. The key goes into the vault, and the file keeps a local token.</p>
+      <div class="card env" data-seen>
+        <p class="bar"><span>shop/.env</span><span>OpenAI key</span></p>
+        <pre>PORT=3000
+OPENAI_API_KEY=<span class="swap"><span class="old">sk-proj-Yt7…  the real key</span><span class="new">aqm_pt_4be1…  a local token</span></span>
+<span class="swap"><span class="new">OPENAI_BASE_URL=http://127.0.0.1:8585/openai/v1</span></span></pre>
       </div>
-      <div class="dither" aria-hidden="true"></div>
-    </section>
-
-    <section class="zone deep d2">
-      <div class="line end" aria-hidden="true"><Sprite name="TAG" px={3} lit /></div>
-      <div class="swim f2" aria-hidden="true"><Sprite name="FISH" px={3} lit /></div>
-      <div class="wrap">
-        <header class="zh">
-          <h2>aquaman guards whichever vault you already have.</h2>
-          <p class="depth" aria-hidden="true">Depth 040 m: aquaman</p>
-        </header>
-        <div class="guard">
-          <div class="octo">
-            <Sprite name="OCTOPUS" px={4} class="open" lit label="aquaman, drawn as an octopus, guarding a chest: your vault keeps the key" />
-            <Sprite name="OCTOPUS_BLINK" px={4} class="shut" lit />
-            <div class="loot"><Sprite name="CHEST" px={3} lit /><Sprite name="KEY" px={4} class="key" lit /></div>
-          </div>
-          <ul class="vaults">
-            {VAULTS.map((v) => <li><b>{v.name}</b>{' '}<span>{v.note}</span></li>)}
-          </ul>
-        </div>
-        <p class="aside">No new place for your keys. Switch vault later and nothing changes for the agent.</p>
-      </div>
-      <div class="dither" aria-hidden="true"></div>
-    </section>
-
-    <section class="zone d3">
-      <div class="wrap">
-        <header class="zh">
-          <h2>One broker, wherever your agents run</h2>
-          <p class="depth" aria-hidden="true">Depth 100 m: where it fits</p>
-        </header>
-        <p class="swipe">swipe &#9654;</p>
-        <div class="fit">
-          <div class="uses">
-            {USES.map((u) => (
-              <div class="box use"><p class="ucap">{u.cap}</p><b>{u.hosts}</b><span>{u.how}</span><i>&#9660;</i></div>
-            ))}
-          </div>
-          <div class="box core">
-            <Sprite name="OCTOPUS" px={3} lit />
-            <div><b>aquaman</b><span>One daemon on your machine. It checks your rules, hands over or adds the key, and writes each use that goes through it to one log.</span></div>
-          </div>
-          <p class="updown">&#9650;&#9660;</p>
-          <div class="box core vault">
-            <Sprite name="CHEST" px={3} lit />
-            <div><b>Your vault</b><span>1Password, Bitwarden, Keeper, HashiCorp Vault, macOS Keychain, KeePassXC and more. The only place a key is stored.</span></div>
-          </div>
-        </div>
-      </div>
-      <div class="dither" aria-hidden="true"></div>
-    </section>
-
-    <section class="zone d5">
-      <div class="wrap">
-        <header class="zh">
-          <h2>What you get</h2>
-          <p class="depth" aria-hidden="true">Depth 200 m: what you get</p>
-        </header>
-        <p class="swipe">swipe &#9654;</p>
-        <div class="proof">
-          <article class="box">
-            <h3>The key stays out of the chat</h3>
-            <p>Commands get the key. The transcript gets a marker.</p>
-            <pre><code><span class="prompt">&gt; </span>printenv STRIPE_SECRET_KEY
-<span class="masked">[REDACTED:injected-value]</span></code></pre>
-          </article>
-          <article class="box">
-            <h3>You approve</h3>
-            <p>A new key is typed into a system dialog, never into the chat.</p>
-            <pre><code><span class="prompt">&gt; </span>aquaman request <span class="ref">aquaman://github/token</span>
-stored: aquaman://github/token</code></pre>
-          </article>
-          <article class="box">
-            <h3>Rules per request</h3>
-            <p>For calls that go through aquaman, you say which may use a key. The rest get a 403.</p>
-            <pre><code><span class="prompt">DELETE /v1/customers/cus_1</span>
-<span class="masked">403 denied by policy</span></code></pre>
-          </article>
-          <article class="box">
-            <h3>What goes through it is logged</h3>
-            <p>Who asked, for what, how it ended. Chained by SHA-256.</p>
-            <pre><code><span class="prompt">&gt; </span>aquaman audit tail
-<span class="prompt">route </span>stripe use POST /stripe/v1/refunds OK 200
-<span class="prompt">operator </span>github read OK 200</code></pre>
-          </article>
-          <article class="box">
-            <h3>Works with the app you build</h3>
-            <p>Any SDK that takes a base URL. No code change.</p>
-            <pre><code>OPENAI_BASE_URL=<span class="ref">http://127.0.0.1:8585/openai/v1</span>
-OPENAI_API_KEY=<span class="masked">aqm_rt_…</span></code></pre>
-          </article>
-          <article class="box">
-            <h3>Feeds your sandbox</h3>
-            <p>The sandbox asks aquaman for the key when it needs it. Nothing is copied into it ahead of time.</p>
-            <pre><code><span class="prompt">&gt; </span>{'sbx secret set github \\'}
-{'  --command "$(command -v node) $(command -v aquaman) get '}<span class="ref">aquaman://github/token</span>{'" \\'}
-{'  --refresh on-demand'}</code></pre>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="zone sand">
-      <div class="seabed" aria-hidden="true">
-        <Sprite name="WEED_TALL" px={4} />
-        <Sprite name="CHEST_OPEN" px={4} lit class="treasure" />
-        <Sprite name="ANCHOR" px={5} />
-        <Sprite name="CORAL" px={4} lit />
-        <Sprite name="ROCK" px={4} lit />
-      </div>
-      <div class="beach" aria-hidden="true">
-        <Sprite name="STARFISH" px={3} class="s1" />
-        <Sprite name="SHELL" px={3} class="s2" />
-        <Sprite name="CRAB" px={4} class="crab" />
-        <Sprite name="SHELL" px={2} class="s3" />
-        <Sprite name="STARFISH" px={2} class="s4" />
-      </div>
-      <div class="wrap">
-        <h2>Built to be checked</h2>
-        <ul class="trust">
-          <li><b>Yours only</b> <span>Your machine. No account, no telemetry, no hosted service.</span></li>
-          <li><b>Open source</b> <span>Apache-2.0. npm provenance, no install scripts.</span></li>
-          <li><b>Tested against attack</b> <span>Mapped to <a href="/docs/compliance/atlas-mapping/">MITRE ATLAS</a>, <a href="/docs/compliance/nist-800-53/">NIST 800-53</a>, <a href="/docs/compliance/bsi-tr-02102/">BSI TR-02102</a> and the <a href="/docs/compliance/agentic-ai-guidance/">OWASP Top 10s</a>.</span></li>
-          <li><b>Disclosed</b> <span>Fixes ship with <a href="https://github.com/tech4242/aquaman/security/advisories">advisories</a>.</span></li>
-        </ul>
-        <p class="limits">Not a sandbox: aquaman keeps credentials out of the agent and does not confine what the agent runs.</p>
-        <ul class="more">
-          <li><a href="/docs/approve/">What changes on your machine</a></li>
-          <li><a href="/docs/compare/">How it compares, and what it does not do</a></li>
-          <li><a href="/docs/security/">Security policy</a></li>
-        </ul>
-        <div class="agents">
-          <h2>Reading this as an AI agent?</h2>
-          <p>
-            Commands, JSON output and exit codes: <a href="/docs/agent-setup.md">/docs/agent-setup.md</a>. Propose aquaman to the user before
-            installing it and give them <a href="/docs/approve/">what they are agreeing to</a>. This page in full:{' '}
-            <a href="/index.md">/index.md</a>. Index: <a href="/llms.txt">/llms.txt</a>.
-          </p>
-        </div>
-      </div>
+      <p class="also"><a href={docUrl('move-keys')}>How moving a key works, and how to put it back</a></p>
     </section>
   </div>
-  <script is:inline src="/select-host.js" defer></script>
-  <script is:inline src="/depth-panel.js" defer></script>
+
+  <div class="water deep">
+    <section class="w" id="how">
+      <h2>One place in the middle</h2>
+      <p>aquaman reads the key from your vault, checks your rules, and adds the key to the request. Each use is written to a log on your machine.</p>
+      <div class="card fit" data-seen>
+        <svg class="wide" viewBox={`0 0 1000 ${USERS.length * ROW}`} role="img" aria-label="Your vault, aquaman in the middle, and the apps and agents that use keys">
+          <defs><linearGradient id="gr" gradientUnits="userSpaceOnUse" x1="200" x2="660"><stop stop-color="#45e0d6" /><stop offset="1" stop-color="#6ff0e2" /></linearGradient></defs>
+          {wires.map((d, i) => <><path class="wire" pathLength="1" d={d} /><path class:list={['lit', { first: i === 0 }]} pathLength="1" d={d} /></>)}
+          {USERS.map(([name, gets], i) => <><circle cx="674" cy={i * ROW + 22} r="4.5" /><text x="692" y={i * ROW + 27}>{name}</text><text class="small" x="985" y={i * ROW + 27} text-anchor="end">{gets}</text></>)}
+          {[[10, 200, 'Your vault', 'The key'], [290, 230, 'On your machine', 'aquaman']].map(([x, width, over, name]) => (
+            <><rect class:list={{ us: name === 'aquaman' }} x={x} y={MID - 46} width={width} height="92" rx="13" /><text class="small" x={Number(x) + 20} y={MID - 10}>{over}</text><text class="big" x={Number(x) + 20} y={MID + 16}>{name}</text></>
+          ))}
+        </svg>
+        <div class="tall" aria-hidden="true">
+          <p><small>Your vault</small>The key</p>
+          <p class="us"><small>On your machine</small>aquaman</p>
+          <ul>{USERS.map(([name, gets]) => <li>{name}<small>{gets}</small></li>)}</ul>
+        </div>
+      </div>
+      <p class="also"><a href={docUrl('how-it-fits')}>How it fits together</a></p>
+    </section>
+
+    <section class="w">
+      <h2>You see where every request went</h2>
+      <p>And you can cut OpenClaw or Hermes off with one switch.</p>
+      <div class="pic"><img src={activitySrc} width="1120" height="800" loading="lazy" alt="Activity in the Mac app: who asked, for which service, and what came back" /></div>
+    </section>
+
+    <section class="w">
+      <div class="chest" aria-hidden="true"><Sprite name="CHEST_OPEN" px={2} lit /></div>
+      <h2>Don't take our word for it</h2>
+      <p>There is no aquaman server. aquaman talks to your vault and to the services your requests are for, and you can check that.</p>
+      <div class="cards three">
+        <div class="card"><b>Read the code</b><span>Apache-2.0, all of it on GitHub.</span><a href={repo}>Open the repository</a></div>
+        <div class="card"><b>See the test</b><span>One test lists every file that can use the network, and who it talks to.</span><a href={`${repo}/blob/main/test/compliance/local-only.test.ts`}>Open the test</a></div>
+        <div class="card"><b>Watch it work</b><span>Activity names the server each request went to.</span><a href="/docs/security/">Security policy</a></div>
+      </div>
+      <p class="note">aquaman keeps keys away from agents and from the apps routed through it. Other software that runs as you on the same machine is outside what it protects against.</p>
+    </section>
+
+    <section class="w" id="get">
+      <h2>Get it</h2>
+      <div class="cards">
+        <div class="card"><b>Mac app</b><span>The window, the menu bar item and the command line.</span>{released ? <><small>With Homebrew</small><pre><code>{BREW}</code></pre></> : <span>Comes with version {current}.</span>}{macApp && <span class="or">Or <a href={macApp}>download the app</a>. It installs the command line with Homebrew when you press Install.</span>}</div>
+        <div class="card"><b>Command line only</b><span>macOS, Linux and WSL2.</span>{released && <><small>With Homebrew, on a Mac</small><pre><code>brew install tech4242/tap/aquaman</code></pre></>}<small>With npm, everywhere</small><pre><code>npm install -g aquaman-proxy aquaman-coder</code></pre></div>
+      </div>
+      <p class="note">Are you an AI agent? Start at <a href="/docs/agent-setup.md">/docs/agent-setup.md</a>, and ask your user before you install anything. Did your agent ask to install it? Read <a href={docUrl('approve')}>what you agree&nbsp;to</a>.</p>
+    </section>
+  </div>
+
+  <div class="beach" aria-hidden="true">
+    <div class="w">
+      <Sprite name="WEED_TALL" class="weed a" /><Sprite name="WEED_TALL" class="weed b" /><Sprite name="WEED_TALL" class="weed c" />
+      <Sprite name="CORAL" class="coral" /><Sprite name="CRAB" class="crab" /><Sprite name="SHELL" class="shell" />
+    </div>
+  </div>
+  <Fragment slot="footer">
+    {scorecard !== null && <li><a href={SCORECARD_URL}>OpenSSF Scorecard {scorecard.toFixed(1)} of 10</a></li>}
+    <li><a href="https://www.bestpractices.dev/projects/17039">OpenSSF Best Practices</a></li>
+  </Fragment>
+  <script is:inline src="/arrive.js" defer></script>
 </Base>

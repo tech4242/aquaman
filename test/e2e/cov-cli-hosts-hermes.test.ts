@@ -16,7 +16,8 @@ import { createSandbox, baseConfig, runCli, addCredential, type Sandbox } from '
 import { installFakeHermes, fakeHermesCalls, type FakeHermesOptions } from '../helpers/fake-hermes.js';
 
 const T = 120_000;
-const TOKEN = 'aqm_lb_0123456789abcdef0123456789abcdef';
+const TOKEN = 'aqm_lb_0123456789abcdef0123456789abcdef0123456789abcdef';
+const SHARED = 'aqm_lb_' + 'f0'.repeat(24);
 
 function fakeHermes(sb: Sandbox, version = '0.23.1', options: FakeHermesOptions = {}): void {
   installFakeHermes(sb.bin, { version, ...options });
@@ -56,7 +57,8 @@ const loopback = (port: number, token: string | null = TOKEN): string[] => [
   '  enabled: true',
   `  port: ${port}`,
   '  host: 127.0.0.1',
-  ...(token ? [`  token: ${token}`] : []),
+  // Hermes's own token, beside the one that hosts set up earlier share.
+  ...(token ? [`  token: ${SHARED}`, `  hermesToken: ${token}`] : []),
 ];
 
 describe('aquaman hermes (cli-hosts coverage)', () => {
@@ -107,14 +109,14 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.code).toBe(0);
       expect(r.stdout).toContain('✓ Loopback listener enabled on http://127.0.0.1:9912');
       expect(r.stdout).toContain(`✓ Stored 6 settings with \`hermes config set\` (${envFile()})`);
-      expect(r.stdout).toContain('✓ Hermes detected (v0.23.1)');
+      expect(r.stdout).toContain('✓ Hermes 0.23.1 detected');
       expect(r.stdout).toContain('aquaman hermes doctor');
       expect(r.stdout).not.toContain('can be read by other users');
 
       const cfg = sb.readConfig();
       expect(cfg).toMatch(/loopback:\n\s+enabled: true/);
       expect(cfg).toContain('port: 9912');
-      const token = /token: (aqm_lb_[A-Za-z0-9_-]+)/.exec(cfg)?.[1];
+      const token = /hermesToken: (aqm_lb_[0-9a-f]{48})/.exec(cfg)?.[1];
       expect(token).toBeTruthy();
 
       // Hermes wrote the file: its own line is kept and nothing of aquaman's but the settings is added.
@@ -271,8 +273,9 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('Stored nothing in Hermes (--no-write). Settings:');
       expect(r.stdout).toContain(`AQUAMAN_LOOPBACK_TOKEN=${TOKEN}`);
       expect(r.stdout).toContain('  hermes -p work config set ANTHROPIC_BASE_URL http://127.0.0.1:9913/anthropic');
-      expect(r.stdout).toContain('✓ Hermes detected (v0.23.1)');
-      expect(sb.readConfig()).toContain(`token: ${TOKEN}`);
+      expect(r.stdout).toContain('✓ Hermes 0.23.1 detected');
+      expect(sb.readConfig()).toContain(`hermesToken: ${TOKEN}`);
+      expect(r.all).not.toContain(SHARED);
       expect(setKeys(sb)).toEqual([]);
       expect(fs.existsSync(envFile())).toBe(false);
     }, T);
@@ -335,7 +338,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
         expect(r.stdout).toContain('Token:             aqm_lb_…cdef');
         expect(r.stdout).toContain(`Hermes .env:       wired  (${envFile()})`);
         expect(r.stdout).toContain(`Managed scope:     ⚠ ${path.join(sb.managedDir, '.env')} pins ANTHROPIC_API_KEY — proxy bypassed for these keys`);
-        expect(r.stdout).toContain('Hermes CLI:        v0.23.1');
+        expect(r.stdout).toContain('Hermes CLI:        Hermes 0.23.1');
         expect(r.stdout).toContain('Listener:          responding');
         expect(r.stdout).not.toContain(TOKEN);
       } finally {
@@ -374,7 +377,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
         const cfg = await runCli(sb, ['hermes', 'configure', '--method', 'dotenv']);
         expect(cfg.code).toBe(0);
         fs.writeFileSync(path.join(sb.hermesHome, 'config.yaml'), [
-          'secrets:', '  aquaman:', '    env:',
+          'secrets:', '  aquaman:', '    enabled: true', '    env:',
           '      GITHUB_TOKEN: aquaman://github/token',
           // Provider keys are refused by the source, so they are not bindings to check.
           '      ANTHROPIC_API_KEY: aquaman://anthropic/api_key',
@@ -390,7 +393,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
         expect(r.stdout).toContain('✓ Vault credential anthropic/api_key resolves');
         expect(r.stdout).toContain('✓ Vault credential openai/api_key resolves');
         expect(r.stdout).toContain('✓ All 1 secret-source binding(s) are declared to the broker');
-        expect(r.stdout).toContain('✓ Hermes CLI installed (v0.23.1)');
+        expect(r.stdout).toContain('✓ Hermes 0.23.1 is installed');
         expect(r.stdout).toContain('All checks passed.');
         expect(r.stdout).not.toContain('✗');
         expect(r.code).toBe(0);
@@ -400,6 +403,19 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       } finally {
         await srv.close();
       }
+    }, T);
+
+    it('--profile looks at the bindings of that profile', async () => {
+      sb.writeConfig(baseConfig(sb, loopback(await deadPort())));
+      fakeHermes(sb);
+      const work = path.join(sb.hermesHome, 'profiles', 'work');
+      fs.mkdirSync(work, { recursive: true });
+      const binding = (name: string) => `secrets:\n  aquaman:\n    enabled: true\n    env:\n      X: aquaman://${name}/token\n`;
+      fs.writeFileSync(path.join(sb.hermesHome, 'config.yaml'), binding('github'));
+      fs.writeFileSync(path.join(work, 'config.yaml'), binding('gitlab'));
+      const r = await runCli(sb, ['hermes', 'doctor', '--profile', 'work']);
+      expect(r.stdout).toContain('aquaman://gitlab/token');
+      expect(r.stdout).not.toContain('aquaman://github/token');
     }, T);
 
     it('fails on a missing token, a dead listener, a managed-scope override and undeclared bindings', async () => {
@@ -422,6 +438,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('the proxy is BYPASSED for these keys');
       expect(r.stdout).toContain('✗ Secret-source binding(s) not declared to the broker, so the daemon refuses them: aquaman://github/token, aquaman://stripe/api_key');
       expect(r.stdout).toContain('→ aquaman request aquaman://github/token');
+      expect(r.stdout).toContain('the secret source is off');
     }, T);
 
     it('fails when bindings exist but the broker is switched off', async () => {
@@ -442,7 +459,7 @@ describe('aquaman hermes (cli-hosts coverage)', () => {
       const r = await runCli(sb, ['hermes', 'doctor']);
       expect(r.code).toBe(1);
       expect(r.stdout).toContain("✗ Hermes did not answer `hermes config get AQUAMAN_LOOPBACK_URL --raw` (hermes config: error: argument config_command: invalid choice: 'get'), so its settings could not be checked");
-      expect(r.stdout).toMatch(/✗ Hermes config unreadable \(cannot parse .*config\.yaml: [\s\S]*\) — can't check secret-source bindings/);
+      expect(r.stdout).toMatch(/✗ Hermes config unreadable \(.*is not valid YAML/);
     }, T);
 
     it('says the settings were not checked on a Hermes without `config get --raw`, and does not fail for it', async () => {

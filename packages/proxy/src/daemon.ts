@@ -9,6 +9,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { handleKeys, placeSaid } from './move/keys-endpoint.js';
+import { isProjectToken, type ProjectTokens, LOCAL_TOKEN_ANYWHERE } from './core/credentials/project-tokens.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
 import { type CredentialStore, generateId } from './core/index.js';
@@ -51,10 +53,14 @@ import {
 } from './sigv4.js';
 import type { CredentialLinker } from './core/credentials/linked-store.js';
 import { linkRequestPlan, linkUnreadableReply } from './link-request.js';
+import { VaultsError } from './core/credentials/vaults.js';
 import { isVaultLocked as isLockedVault, VAULT_LOCKED_CODE, VAULT_UNLOCK_FIX } from './core/credentials/vault-lock.js';
 import { isVaultToolError } from './core/credentials/vault-cli.js';
 import { handleVaultUnlock, handleVaultLock, VAULT_UNLOCK_PATH, VAULT_LOCK_PATH } from './vault-session.js';
-import { type Caller, type Endpoint, CACHE_DROP_PATH, callerLabel, endpointFor, isOperator, mayCall } from './caller.js';
+import { AGENT_HOSTS, isAgentHost, type AgentAccess, type AgentHost } from './core/credentials/agent-access.js';
+import { saidOfItself } from './audit-record.js';
+import type { CredentialAccess } from './core/types.js';
+import { type Caller, type Endpoint, CACHE_DROP_PATH, KEYS_PATH, callerLabel, endpointFor, isOperator, mayCall, ON_BEHALF_HEADER } from './caller.js';
 
 /**
  * What a caller is told when the vault is locked: a state a person ends with
@@ -193,7 +199,7 @@ export interface CredentialProxyOptions {
    * that listener to present `token` — as `x-api-key`, `Authorization: Bearer`,
    * or `x-aquaman-token`. Requests on the UDS are unaffected (file-perm gated).
    */
-  loopback?: { port: number; token: string; host?: string; /** Requests one token holder may have under way at once (`IN_FLIGHT_MAX` when unset). */ maxRequestsInFlight?: number };
+  loopback?: { port: number; token: string; host?: string; /** Requests one token holder may have under way at once (`IN_FLIGHT_MAX` when unset). */ maxRequestsInFlight?: number; /** The tokens of agent hosts that have one of their own, as they are now. */ agentTokens?: () => Partial<Record<AgentHost, string>> };
   /**
    * Credential broker (`POST /broker/resolve`) scope. When omitted the broker
    * is OFF: the endpoint refuses every request without touching the vault.
@@ -210,6 +216,8 @@ export interface CredentialProxyOptions {
     prompter: CredentialPrompter;
     /** Persist the ref as declared, so the broker scope serves it from now on. */
     declare(service: string, key: string): void | Promise<void>;
+    /** Keeps a service agent hosts may reach from now on in the config; `allowedServices` follows at once. */
+    serve?: (service: string) => void;
     /**
      * Makes links to items that already exist in the vault (`from` in the
      * request). Without it a request that names an item is refused.
@@ -238,6 +246,20 @@ export interface CredentialProxyOptions {
     approve(def: ApprovableService): Promise<void>;
   };
   /**
+   * The tokens that stand in projects' files where their keys were. Every
+   * serving command passes it, so a project works whichever proxy is up; keys
+   * are only moved where dialogs are shown.
+   */
+  projectTokens?: ProjectTokens;
+  /**
+   * Which agent hosts a person cut off. With it, a request with the token of
+   * one that was is refused before anything else is looked at; every serving
+   * command passes it.
+   */
+  agentAccess?: AgentAccess;
+  /** What this proxy is, said over the socket: the daemon, or one an OpenClaw gateway started for itself. */
+  role?: 'daemon' | 'openclaw';
+  /**
    * What a login item for this proxy runs: its own Node binary, CLI entry and
    * config directory. Named in the login-item dialog and returned with an
    * approval; `aquaman daemon` passes it.
@@ -258,6 +280,13 @@ export interface CredentialProxyOptions {
    */
   onVaultUnlocked?: () => void;
 }
+
+/** Headers about one connection and not about the request, in either direction. */
+const OWN_CONNECTION = ['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'trailer'];
+
+const ACCESS_ENDED = { error: 'The person using this machine ended this agent\'s access to their keys. Only they can turn it on again', code: 'agent_access_ended' };
+/** What an app is told whose token was taken back while its request was under way. */
+const TOKEN_ENDED = { error: 'The person using this machine ended this project\'s access to the key', fix: 'Run: aquaman keys', code: 'project_access_ended' };
 
 const AUDIT_UNAVAILABLE_FIX = 'Check that the audit directory (~/.aquaman/audit by default) is writable and the disk is not full. Run: aquaman doctor';
 const AUDIT_UNAVAILABLE_NOT_SENT = {
@@ -284,7 +313,7 @@ function percentDecoded(text: string): string {
 }
 
 /** Endpoints whose handler refuses an agent host itself, with its own code. Every one is tried in `caller-endpoints.test.ts`. */
-export const OWN_LOOPBACK_REFUSAL: ReadonlySet<Endpoint> = new Set<Endpoint>(['broker.route', 'broker.request', 'service.consent', 'services.approve', 'vault.unlock', 'vault.lock', 'cache.drop']);
+export const OWN_LOOPBACK_REFUSAL: ReadonlySet<Endpoint> = new Set<Endpoint>(['broker.route', 'broker.request', 'service.consent', 'services.approve', 'vault.unlock', 'vault.lock', 'cache.drop', 'keys']);
 
 /** At most this many cache drops are carried out per window; the rest are refused without an audit entry. */
 export const CACHE_DROP_MAX = 3;
@@ -315,6 +344,9 @@ export interface RequestInfo {
   error?: string;
   /** Who asked: `operator`, `loopback`, `route` or `agent:<name>`. */
   caller?: string;
+  /** The name of the key that was asked for, and what the command said of itself; see `CredentialAccess`. */
+  key?: string;
+  by?: CredentialAccess['by'];
   /** What else the request may be to an upstream that honours an override header; see `CredentialAccess.also`. */
   also?: { methods?: string[]; paths?: string[]; unread?: true };
   /**
@@ -433,6 +465,13 @@ export class CredentialProxy {
     return undefined;
   }
 
+  /** `locked` or `unlocked` for the vault a session opens, the main one or an added one; nothing where there is none. */
+  private vaultHealth(): { vault?: string } {
+    const { store } = this.options;
+    const state = store.vaultState?.() ?? store.vaults?.sessionState();
+    return state === undefined ? {} : { vault: state };
+  }
+
   async start(): Promise<void> {
     if (this.running) {
       throw new Error('Credential proxy already running');
@@ -514,10 +553,46 @@ export class CredentialProxy {
    * (`x-api-key` for Anthropic, `Authorization: Bearer` for OpenAI), or as an
    * explicit `x-aquaman-token`. Comparison is constant-time.
    */
-  private isLoopbackTokenValid(req: IncomingMessage): boolean {
-    const expected = this.options.loopback?.token;
-    if (!expected) return false;
-    return this.presentedTokens(req).some(c => timingSafeStrEqual(c, expected));
+  private agentHostCaller(req: IncomingMessage): Caller | null {
+    if (!this.options.loopback) return null;
+    const presented = this.presentedTokens(req);
+    const holds = (expected: string | undefined): boolean => !!expected && presented.some(c => timingSafeStrEqual(c, expected));
+    const own = this.options.loopback.agentTokens?.() ?? {};
+    for (const host of AGENT_HOSTS) if (holds(own[host])) return { kind: 'loopback', host };
+    return holds(this.options.loopback.token) ? { kind: 'loopback' } : null;
+  }
+
+  /** The tokens agent hosts present, the shared one first. */
+  private agentHostTokens(): string[] {
+    const { token, agentTokens } = this.options.loopback ?? {};
+    return [token, ...Object.values(agentTokens?.() ?? {})].filter((t): t is string => !!t);
+  }
+
+  /**
+   * What an agent host is told when a person cut it off, or null. While any
+   * host is cut off the shared token opens nothing, because it does not say
+   * who holds it. A record that cannot be read refuses: nobody knows then.
+   */
+  private async cutOff(caller: Caller): Promise<{ status: number; body: Record<string, unknown> } | null> {
+    const access = this.options.agentAccess;
+    if (!access || caller.kind !== 'loopback') return null;
+    try { await access.load(); } catch (err) {
+      if (vaultUnavailable(err)) return { status: 503, body: vaultUnavailableBody(err) };
+      return { status: 503, body: { error: 'The record of agent access could not be read from the vault', fix: 'Run: aquaman doctor', code: 'agent_access_unreadable' } };
+    }
+    return this.isCutOff(caller) ? { status: 403, body: ACCESS_ENDED } : null;
+  }
+
+  /** The same from memory, for a caller that was let in before. */
+  private isCutOff(caller: Caller | undefined): boolean {
+    const access = this.options.agentAccess;
+    if (!access || caller?.kind !== 'loopback') return false;
+    return caller.host ? access.isOff(caller.host) : access.anyOff();
+  }
+
+  /** The broker's scope for a caller. OpenClaw is never handed a value, whichever proxy it reaches. */
+  private brokerFor(caller: Caller): BrokerScope | undefined {
+    return caller.kind === 'loopback' && caller.host === 'openclaw' ? undefined : this.options.broker;
   }
 
   /**
@@ -580,22 +655,24 @@ export class CredentialProxy {
   /** Bytes of request bodies read ahead and not yet sent, over all requests. */
   private bodyBytesHeld = 0;
 
-  /** What to look for in a body so that neither local token goes upstream in one; made once per token. */
-  private needlesFor: { key: string; needles: Buffer[] } | null = null;
+  /** What to look for in a body so that no local token its sender holds goes upstream in one; made once per token. */
+  private readonly needlesOf = new Map<string, Buffer[]>();
   private localTokenNeedles(): Buffer[] {
-    const lb = this.options.loopback?.token;
-    const key = `${this.routeToken}\n${lb ?? ''}`;
-    if (this.needlesFor?.key !== key) {
-      this.needlesFor = { key, needles: [...tokenNeedles(this.routeToken), ...(lb ? tokenNeedles(lb) : [])] };
-    }
-    return this.needlesFor.needles;
+    const caller = this.callers.getStore();
+    const own = caller?.kind === 'project' ? this.options.projectTokens?.byId(caller.id)?.token : undefined;
+    const tokens = [this.routeToken, ...this.agentHostTokens(), own].filter((t): t is string => typeof t === 'string' && t !== '');
+    return tokens.flatMap((token) => {
+      let needles = this.needlesOf.get(token);
+      if (!needles) this.needlesOf.set(token, needles = tokenNeedles(token));
+      return needles;
+    });
   }
 
   /** True for a header value that is, or wraps, one of this proxy's own tokens. Those never go upstream. */
   private carriesLocalToken(value: string): boolean {
-    const lb = this.options.loopback?.token;
-    const tokens = lb ? [this.routeToken, lb] : [this.routeToken];
-    return textCarries(value, tokens);
+    const tokens = [this.routeToken, ...this.agentHostTokens()];
+    // Also by their form: which project tokens there are may not be known yet, and an agent's may have just been replaced.
+    return textCarries(value, tokens, LOCAL_TOKEN_ANYWHERE);
   }
 
   /**
@@ -620,12 +697,54 @@ export class CredentialProxy {
   }
 
   private callerOf(req: IncomingMessage, listener: 'socket' | 'loopback', endpoint: Endpoint): Caller {
-    if (listener === 'socket') return { kind: 'operator' };
+    if (listener === 'socket') {
+      const host = req.headers[ON_BEHALF_HEADER];
+      if (host === undefined || endpoint === 'health') return { kind: 'operator' };
+      return isAgentHost(host) ? { kind: 'loopback', host } : { kind: 'anonymous' };
+    }
     // The health check is answered without looking at tokens.
     if (endpoint === 'health') return { kind: 'anonymous' };
-    if (this.isLoopbackTokenValid(req)) return { kind: 'loopback' };
+    const host = this.agentHostCaller(req);
+    if (host) return host;
     if (this.isRouteTokenValid(req)) return { kind: 'route' };
+    const project = this.options.projectTokens?.find(this.projectTokenCandidates(req));
+    if (project) return { kind: 'project', name: project.project, id: project.id };
     return { kind: 'anonymous' };
+  }
+
+  /**
+   * What the request presents that has the form of a project token: in the
+   * places every local token is read from, and in the header the addressed
+   * service takes its key in.
+   */
+  private projectTokenCandidates(req: IncomingMessage): string[] {
+    const candidates = this.presentedTokens(req);
+    const target = parseRequestTarget(req.url || '/');
+    const def = target.ok && target.segments[0] && SAFE_SERVICE_NAME.test(target.segments[0]) ? this.serviceRegistry.get(target.segments[0]) : undefined;
+    const own = def?.authHeader ? req.headers[def.authHeader.toLowerCase()] : undefined;
+    if (typeof own === 'string') candidates.push(def!.authPrefix && own.startsWith(def!.authPrefix) ? own.slice(def!.authPrefix.length) : own);
+    return candidates.filter(isProjectToken);
+  }
+
+  /**
+   * Has the record of project tokens in memory before a caller is decided.
+   * Read from the vault only for a request that presents something of a
+   * project token's form, and read again when that is a token it does not
+   * know. Answers what to refuse with when the vault cannot be read.
+   */
+  private async knowProjectTokens(req: IncomingMessage): Promise<{ status: number; body: Record<string, unknown> } | null> {
+    const tokens = this.options.projectTokens;
+    if (!tokens) return null;
+    const presented = this.projectTokenCandidates(req);
+    if (presented.length === 0) return null;
+    try {
+      await tokens.load();
+      if (!tokens.find(presented)) await tokens.load(true);
+      return null;
+    } catch (err) {
+      if (vaultUnavailable(err)) return { status: 503, body: vaultUnavailableBody(err) };
+      return { status: 503, body: { error: 'The record of project tokens could not be read from the vault', fix: 'Run: aquaman doctor', code: 'project_tokens_unreadable' } };
+    }
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse, listener: 'socket' | 'loopback'): Promise<void> {
@@ -650,6 +769,14 @@ export class CredentialProxy {
     // process, so there a token decides: the loopback token is an agent host,
     // the route token a routed program (good for forwarding to routed services
     // and for nothing else), and no token is nobody.
+    const unread = listener === 'loopback' && endpoint !== 'health' ? await this.knowProjectTokens(req) : null;
+    if (unread) {
+      this.noteRefused('no_valid_token');
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = unread.status;
+      res.end(JSON.stringify(unread.body));
+      return;
+    }
     const caller = this.callerOf(req, listener, endpoint);
     if (caller.kind === 'anonymous' && endpoint !== 'health') {
       this.noteRefused('no_valid_token');
@@ -657,13 +784,15 @@ export class CredentialProxy {
       res.statusCode = 401;
       res.end(JSON.stringify({
         error: 'Loopback request rejected: missing or invalid aquaman loopback token',
-        fix: 'The host must present the loopback token as its placeholder credential. Hermes: aquaman hermes status. OpenClaw: aquaman openclaw status'
+        fix: this.projectTokenCandidates(req).length > 0
+          ? 'This project\'s local token was ended. Put a key into its .env file and move it again: aquaman scan'
+          : 'The host must present the loopback token as its placeholder credential. Hermes: aquaman hermes status. OpenClaw: aquaman openclaw status'
       }));
       return;
     }
     // A caller that only forwards gets one answer for everything else, whether
     // or not the path names an endpoint, so it learns nothing about them.
-    const forwardOnly = caller.kind === 'route' || caller.kind === 'agent';
+    const forwardOnly = caller.kind === 'route' || caller.kind === 'project' || caller.kind === 'agent';
     if (forwardOnly && endpoint !== 'health' && (!mayCall(caller, endpoint) || url.startsWith('/broker/') || url.startsWith('/_'))) {
       res.setHeader('Content-Type', 'application/json');
       res.statusCode = 404;
@@ -684,11 +813,13 @@ export class CredentialProxy {
     // one of them cannot keep the proxy's connections, held bodies and vault
     // queue to itself. The operator's socket is not counted: it is the person,
     // and the commands that set things right arrive there.
+    // A client that left while the tokens were read has closed already, and would never give its place back.
+    if (res.destroyed || req.socket.destroyed) return;
     if (caller.kind !== 'operator' && caller.kind !== 'anonymous') {
       const name = callerLabel(caller);
       const max = this.options.loopback?.maxRequestsInFlight ?? IN_FLIGHT_MAX;
-      const under = this.inFlight.get(name) ?? 0;
-      if (under >= max) {
+      const under = this.inFlight.get(name) ?? new Set<ServerResponse>();
+      if (under.size >= max) {
         this.emitRequest({
           id: requestId, service: 'aquaman-proxy', method: 'CALLER_BUSY', path: '/', caller: name,
           timestamp: new Date(), authenticated: true, statusCode: 429,
@@ -704,28 +835,44 @@ export class CredentialProxy {
         }));
         return;
       }
-      this.inFlight.set(name, under + 1);
+      this.inFlight.set(name, under.add(res));
+      if (caller.kind === 'project') this.tokenOf.set(res, caller.id);
       // Under way until the answer is finished or the connection is gone, not until the handler returns: a response may still be streaming.
-      let counted = true;
       const done = (): void => {
-        if (!counted) return;
-        counted = false;
-        const left = (this.inFlight.get(name) ?? 1) - 1;
-        if (left > 0) this.inFlight.set(name, left);
-        else this.inFlight.delete(name);
+        under.delete(res);
+        if (under.size === 0 && this.inFlight.get(name) === under) this.inFlight.delete(name);
       };
       res.once('close', done);
       res.once('finish', done);
+    }
+    // An endpoint no agent host may use refuses one itself, cut off or not.
+    const ended = mayCall(caller, endpoint) ? await this.cutOff(caller) : null;
+    if (ended) {
+      // Named by its service only: the path of some services holds the token.
+      const target = parseRequestTarget(url);
+      const named = target.ok && endpoint === 'forward' && this.serviceRegistry.get(target.segments[0] ?? '') ? target.segments[0]! : 'aquaman-proxy';
+      this.emitRequest({
+        id: requestId, service: named, method: req.method || 'GET', path: '/', caller: callerLabel(caller),
+        timestamp: new Date(), authenticated: false, statusCode: ended.status, error: `${ended.body['code']}: ${ended.body['error']}`,
+      });
+      req.resume();
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = ended.status;
+      res.end(JSON.stringify(ended.body));
+      return;
     }
     await this.callers.run(caller, () => this.handleFor(req, res, caller, endpoint, requestId, url));
   }
 
   /** Requests under way, by caller. */
-  private readonly inFlight = new Map<string, number>();
+  private readonly inFlight = new Map<string, Set<ServerResponse>>();
+  /** The project token each of them came with. */
+  private readonly tokenOf = new WeakMap<ServerResponse, string>();
 
   private async handleFor(req: IncomingMessage, res: ServerResponse, caller: Caller, endpoint: Endpoint, requestId: string, url: string): Promise<void> {
     const operator = isOperator(caller);
     const viaRouteToken = caller.kind === 'route';
+    const project = caller.kind === 'project' ? this.options.projectTokens?.byId(caller.id) : undefined;
 
     // Health check endpoint
     if (url === '/_health' || url === '/_health/') {
@@ -737,11 +884,11 @@ export class CredentialProxy {
         uptime: process.uptime(),
         services: this.options.allowedServices,
         // Only over the socket: lets `aquaman init` confirm the pid file names this process before signalling it.
-        ...(operator ? { pid: process.pid } : {}),
+        ...(operator ? { pid: process.pid, ...(this.options.role ? { role: this.options.role } : {}) } : {}),
         // Only over the socket, and only for a backend a person unlocks:
         // whether reads are refused until `aquaman unlock`. Answered from
         // memory, so a health check never starts the vault's CLI.
-        ...(!operator || !this.options.store.vaultState ? {} : { vault: this.options.store.vaultState() }),
+        ...(operator ? this.vaultHealth() : {}),
       }));
       return;
     }
@@ -821,13 +968,46 @@ export class CredentialProxy {
       const unlock = endpoint === 'vault.unlock';
       await (unlock ? handleVaultUnlock : handleVaultLock)(req, res, {
         operator,
-        store: this.options.store,
+        // The main vault when it takes a session, else the added one that does.
+        store: this.options.store.adoptSession ? this.options.store : (await this.options.store.vaults?.sessionVault()) ?? this.options.store,
         refusals: this.unlockRefusals,
-        onUnlocked: () => this.options.onVaultUnlocked?.(),
+        onUnlocked: () => {
+          this.options.onVaultUnlocked?.();
+          // A vault that was locked when it was added is looked through now.
+          if (!this.options.store.adoptSession) void this.options.store.vaults?.lookAgain('bitwarden').catch(() => { /* `aquaman vault add bitwarden` does it again */ });
+        },
         audit: (error) => this.emitRequest({
           id: requestId, service: 'aquaman-vault', method: unlock ? 'VAULT_UNLOCK' : 'VAULT_LOCK', path: vaultPath,
           timestamp: new Date(), authenticated: false, statusCode: error ? 403 : 200, error,
         }),
+      });
+      return;
+    }
+
+    if (endpoint === 'keys') {
+      await handleKeys(req, res, {
+        operator,
+        prompter: this.options.broker ? this.options.credentialRequests?.prompter : undefined,
+        limiter: this.promptLimiter,
+        store: this.options.store,
+        tokens: this.options.projectTokens,
+        access: this.options.agentAccess,
+        // What it asked for before is not delivered either.
+        hangUp: (host) => { for (const name of [`agent:${host}`, 'loopback']) for (const open of [...(this.inFlight.get(name) ?? [])]) open.destroy(); },
+        hangUpToken: (id) => { for (const under of [...this.inFlight.values()]) for (const open of [...under]) if (this.tokenOf.get(open) === id) open.destroy(); },
+        origin: () => { const at = this.getLoopbackAddress(); return at === null ? null : `http://${at}`; },
+        credentialKey: (service) => this.serviceRegistry.get(service)!.credentialKey,
+        isShared: (service, key) => this.serviceRegistry.get(service)?.credentialKey === key,
+        serve: (service) => {
+          if (this.options.allowedServices.includes(service)) return;
+          this.options.credentialRequests?.serve?.(service);
+          this.options.allowedServices = [...this.options.allowedServices, service];
+        },
+        audit: (service, what, error) => this.recordRequest({
+          id: requestId, service, method: 'PROJECT_KEY', path: `${KEYS_PATH}/${what.replace(/ /g, '/')}`,
+          timestamp: new Date(), authenticated: false, statusCode: 200, error,
+        }),
+        lockedBody: vaultUnavailableBody,
       });
       return;
     }
@@ -855,8 +1035,12 @@ export class CredentialProxy {
       }
       this.cacheDrops.push(now);
       const store = this.options.store as { flush?: () => void };
-      const cached = typeof store.flush === 'function';
-      if (cached) store.flush!();
+      const several = this.options.store.vaults !== undefined && (await this.options.store.vaults.names().catch(() => null))?.added.length !== 0;
+      const cached = typeof store.flush === 'function' || several;
+      store.flush?.();
+      this.options.store.vaults?.forget();
+      this.options.projectTokens?.forget();
+      this.options.agentAccess?.forget();
       this.emitRequest({
         id: requestId, service: 'aquaman-vault', method: 'CACHE_DROP', path: CACHE_DROP_PATH,
         timestamp: new Date(), authenticated: false, statusCode: 200,
@@ -883,7 +1067,11 @@ export class CredentialProxy {
     }
 
     // Parse service from path: /anthropic/v1/messages -> anthropic
-    const pathParts = target.segments;
+    // A project's token names its service, so a client that takes only a host
+    // for its address, and leaves the service's name out of the path, is
+    // understood too. A path that names some other service is not.
+    const byToken = project !== undefined && target.segments[0] !== undefined && target.segments[0] !== project.service && !isReservedService(target.segments[0]) && this.serviceRegistry.get(target.segments[0]) === undefined;
+    const pathParts = byToken ? [project.service, ...target.segments] : target.segments;
     const service = pathParts[0];
 
     // Validate service name to prevent path traversal / injection
@@ -894,7 +1082,24 @@ export class CredentialProxy {
       return;
     }
 
-    if (!service || !(viaRouteToken ? this.isServiceRouted(service) : this.isServiceProxied(service))) {
+    // A project's token is for the one service its key was for.
+    if (caller.kind === 'project' && project?.service !== service) {
+      this.emitRequest({
+        id: requestId, service: 'aquaman-proxy', method: req.method || 'GET', path: '/', caller: callerLabel(caller),
+        timestamp: new Date(), authenticated: true, statusCode: 404, error: 'project_token_other_service',
+      });
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'This token only forwards requests to the service its key was for', code: 'project_token_other_service' }));
+      return;
+    }
+
+    if (!service || !(caller.kind === 'project' ? true : viaRouteToken ? this.isServiceRouted(service) : this.isServiceProxied(service))) {
+      // Named only when it is a service aquaman knows: the rest is whatever the caller wrote.
+      this.emitRequest({
+        id: requestId, service: service && this.serviceRegistry.get(service) ? service : 'aquaman-proxy', method: req.method || 'GET', path: '/', caller: callerLabel(caller),
+        timestamp: new Date(), authenticated: caller.kind !== 'operator', statusCode: 404, error: 'service_not_proxied',
+      });
       res.statusCode = 404;
       res.end('Not found');
       return;
@@ -919,14 +1124,18 @@ export class CredentialProxy {
       upstream: serviceDef.upstream,
       authHeader: serviceDef.authHeader,
       authPrefix: serviceDef.authPrefix,
-      credentialKey: serviceDef.credentialKey
+      // Two projects can have a key of their own for one service.
+      credentialKey: project?.key ?? serviceDef.credentialKey
     };
 
     // Split the credential segment out of a url-path request before anything
     // else reads the path, so policy rules match the method (`/sendMessage`,
     // not `/bot<TOKEN>/sendMessage`) and nothing observable records the token
     // the client presented.
-    const serviceSegments = pathParts.slice(1);
+    const sentSegments = pathParts.slice(1);
+    const root = ServiceRegistry.isBuiltinService(service) ? serviceDef.apiRoot : undefined;
+    const rooted = root !== undefined && sentSegments[0] !== undefined && root.before.includes(sentSegments[0]);
+    const serviceSegments = rooted ? [root.segment, ...sentSegments] : sentSegments;
     const credentialSlot = authMode === 'url-path' && serviceDef.authPathTemplate
       ? findUrlPathCredentialSlot(serviceSegments, serviceDef.authPathTemplate)
       : null;
@@ -943,7 +1152,7 @@ export class CredentialProxy {
       id: requestId,
       service,
       method: req.method || 'GET',
-      path: credentialSlot ? `/${service}${remainingPath}` : url,
+      path: credentialSlot || rooted || byToken ? `/${service}${remainingPath}` : url,
       timestamp: new Date(),
       authenticated: false,
       caller: callerLabel(caller),
@@ -1274,12 +1483,13 @@ export class CredentialProxy {
 
     if (clientReq.headers) {
       for (const [key, value] of Object.entries(clientReq.headers)) {
-        if (key.toLowerCase() === 'host') continue;
+        // The connection to the upstream is the proxy's own, and it speaks nothing but HTTP on it.
+        if (key.toLowerCase() === 'host' || OWN_CONNECTION.includes(key.toLowerCase())) continue;
         // Strip existing auth header if we're injecting one
         if (serviceDef.authHeader && key.toLowerCase() === serviceDef.authHeader.toLowerCase()) continue;
         if (key.toLowerCase() === 'authorization') continue;
         // Never forward the loopback access token to the upstream provider
-        if (key.toLowerCase() === 'x-aquaman-token') continue;
+        if (['x-aquaman-token', ON_BEHALF_HEADER].includes(key.toLowerCase())) continue;
         // Nor in any other header a client may have put it in.
         if ((Array.isArray(value) ? value : [value ?? '']).some((v) => this.carriesLocalToken(v))) continue;
         if (value) {
@@ -1310,6 +1520,7 @@ export class CredentialProxy {
       // The exchange sends the client secret to the token endpoint, so the
       // entry is written before it and not only before the request itself.
       if (!(await this.recordIntent(requestInfo, clientReq, clientRes))) return;
+      if (this.endedMeanwhile(requestInfo, clientReq, clientRes)) return;
       const accessToken = await this.oauthCache.getToken(
         requestInfo.service, serviceDef.oauthConfig, this.options.store
       );
@@ -1365,6 +1576,22 @@ export class CredentialProxy {
     return false;
   }
 
+  /** A person may have ended this agent's or project's access while the vault was read. Asked right before anything secret leaves; true when the request was refused. */
+  private endedMeanwhile(requestInfo: RequestInfo, clientReq: IncomingMessage, clientRes: ServerResponse): boolean {
+    const caller = this.callers.getStore();
+    const project = caller?.kind === 'project' && this.options.projectTokens?.isEnded(caller.id) === true;
+    if (!project && !this.isCutOff(caller)) return false;
+    const said = project ? TOKEN_ENDED : ACCESS_ENDED;
+    clientReq.resume();
+    this.emitRequest({ ...requestInfo, statusCode: 403, error: `not_sent: ${said.code}` });
+    if (!clientRes.headersSent) {
+      clientRes.setHeader('Content-Type', 'application/json');
+      clientRes.statusCode = 403;
+      clientRes.end(JSON.stringify(said));
+    }
+    return true;
+  }
+
   /**
    * Send one request upstream and hand the answer back once its audit entry
    * is written. The body is the client's stream, or `body` when the proxy has
@@ -1383,6 +1610,12 @@ export class CredentialProxy {
     // written only afterwards would be missing for exactly the requests a
     // crash or a full disk interrupted.
     if (requestInfo.phase !== 'outcome' && !(await this.recordIntent(requestInfo, clientReq, clientRes))) return;
+    if (this.endedMeanwhile(requestInfo, clientReq, clientRes)) return;
+    // Whoever asked has gone, and with them their place among the requests under way.
+    if (clientRes.closed) {
+      this.emitRequest({ ...requestInfo, statusCode: 499, error: 'not_sent: the app ended the request' });
+      return;
+    }
     return new Promise((resolve) => {
       // One request has one outcome: a timeout also ends the request with an
       // error, and an error can follow an answer.
@@ -1397,6 +1630,15 @@ export class CredentialProxy {
       };
       const proxyReq = transport.request(options, (proxyRes) => {
         if (ended) { proxyRes.resume(); return; }
+        // Not a status an answer can have, so there is none to hand on.
+        if (!((proxyRes.statusCode ?? 0) >= 200 && proxyRes.statusCode! <= 999)) {
+          failed(502, `The upstream answered with status ${proxyRes.statusCode}`);
+          proxyReq.destroy();
+          clientRes.statusCode = 502;
+          clientRes.end('Upstream error');
+          resolve();
+          return;
+        }
         ended = true;
         requestInfo.statusCode = proxyRes.statusCode;
         // The upstream has answered, so the credential was used. The client
@@ -1416,18 +1658,40 @@ export class CredentialProxy {
           // Copy response headers (except those that shouldn't be forwarded)
           const responseHeaders = proxyRes.headers;
           for (const [key, value] of Object.entries(responseHeaders)) {
-            if (key.toLowerCase() === 'transfer-encoding') continue;
+            // These are about the connection to the upstream; the client's is another one.
+            if (['transfer-encoding', ...OWN_CONNECTION].includes(key.toLowerCase())) continue;
             if (value) {
               clientRes.setHeader(key, value);
             }
           }
 
           clientRes.statusCode = proxyRes.statusCode || 200;
+          // An answer that breaks off is broken off for the client too, or it would wait for the rest.
+          const over = (): void => { if (!proxyRes.complete) clientRes.destroy(); resolve(); };
+          if (proxyRes.destroyed) { over(); return; }
+          proxyRes.on('error', over);
+          proxyRes.on('close', over);
           proxyRes.pipe(clientRes);
-          proxyRes.on('end', resolve);
+        }).catch(() => {
+          // An answer that cannot be handed on ends this request, not the daemon.
+          proxyReq.destroy();
+          clientRes.destroy();
+          resolve();
         });
       });
+      // An app that leaves gives its place back, so what it asked for ends with it.
+      clientRes.once('close', () => {
+        if (clientRes.writableFinished) return;
+        failed(499, 'The app ended the request before the answer');
+        proxyReq.destroy();
+        resolve();
+      });
 
+      proxyReq.on('upgrade', (_res, socket) => {
+        socket.destroy();
+        if (failed(502, 'The upstream wanted to change the protocol') && !clientRes.headersSent) { clientRes.statusCode = 502; clientRes.end('Upstream error'); }
+        resolve();
+      });
       proxyReq.on('error', (error) => {
         if (!failed(502, error.message)) { resolve(); return; }
 
@@ -2228,7 +2492,7 @@ export class CredentialProxy {
         return;
       }
     }
-    let body: { service?: unknown; key?: unknown } | null;
+    let body: { service?: unknown; key?: unknown; by?: unknown } | null;
     try {
       body = JSON.parse(bodyBuf);
     } catch {
@@ -2294,7 +2558,7 @@ export class CredentialProxy {
     }
     const address = this.getLoopbackAddress();
     if (!address) {
-      refuse('route_listener_off', 'The loopback listener is not running, so there is nowhere to send requests', 'Run: aquaman init --agent <agent> --loopback');
+      refuse('route_listener_off', 'The loopback listener is not running, so there is nowhere to send requests', 'Run: aquaman init --agent <agent> --no-hooks --loopback');
       return;
     }
     const serviceDef = this.serviceRegistry.get(service);
@@ -2375,6 +2639,8 @@ export class CredentialProxy {
       timestamp: new Date(),
       authenticated: true,
       statusCode: 200,
+      key,
+      ...saidOfItself(body?.by),
     });
     if (!recorded) {
       reply(500, { error: `The audit log could not be written, so no route was given for ${service}`, fix: AUDIT_UNAVAILABLE_FIX, code: 'audit_unavailable' });
@@ -2407,7 +2673,7 @@ export class CredentialProxy {
       reply(400, { error: 'Expected { refs: [{ service, key }] } with at most 64 entries', fix: 'POST a JSON body with a refs array' });
       return;
     }
-    const scope = this.options.broker;
+    const scope = this.brokerFor(caller);
     if (!scope) {
       reply(404, {
         error: 'The credential broker is disabled on this proxy',
@@ -2422,7 +2688,7 @@ export class CredentialProxy {
     // Set only by a reference that passed the scope and then met a locked
     // vault, so the answer still says nothing about references out of scope.
     let locked: unknown;
-    for (const ref of refs as Array<{ service?: unknown; key?: unknown } | null>) {
+    for (const ref of refs as Array<{ service?: unknown; key?: unknown; routed?: unknown } | null>) {
       const service = ref?.service;
       const key = ref?.key;
       let ok = false;
@@ -2437,8 +2703,11 @@ export class CredentialProxy {
         try {
           const handedOut = scope.check(service, key, isOperator(caller) ? 'uds' : 'loopback').allowed;
           const routedHere = isOperator(caller) && scope.routedRefs?.().has(`aquaman://${service}/${key}`) === true;
+          // One project can route a reference that another gets the value of, and each needs its own approval. The caller says which it means.
+          const asRoute = typeof ref?.routed === 'boolean' ? ref.routed : routedHere;
+          if (asRoute ? !routedHere : ref?.routed === false && !handedOut) { available.push(false); continue; }
           const approvals = this.options.refApprovals;
-          if (approvals && !(routedHere ? await approvals.hasRoute(service, key) : !handedOut || await approvals.has(service, key))) {
+          if (approvals && !(asRoute ? await approvals.hasRoute(service, key) : !handedOut || await approvals.has(service, key))) {
             unapproved.push(`aquaman://${service}/${key}`);
             available.push(false);
             continue;
@@ -2664,6 +2933,27 @@ export class CredentialProxy {
       return;
     }
 
+    // What keeps a new value from being stored is said before a person types it.
+    if (!exists && linkFrom === undefined && this.options.store.vaults && !this.requestRefusedNow(ref)) {
+      this.requestChecking++;
+      try {
+        await this.options.store.vaults.checkRoom(service, key, project);
+      } catch (err) {
+        audit(`not stored: ${service}/${key}`);
+        if (vaultUnavailable(err)) reply(503, vaultUnavailableBody(err));
+        else if (err instanceof VaultsError) reply(409, { error: err.message, fix: err.fix, code: err.code });
+        else reply(500, { error: `The vault for new keys cannot be used: ${err instanceof Error ? err.message : String(err)}`, fix: 'Run: aquaman doctor' });
+        return;
+      } finally {
+        this.requestChecking--;
+      }
+    }
+
+    // The place is decided here, so that the window names the one the value goes to.
+    const { vaults } = this.options.store;
+    const goes = exists || linkFrom !== undefined ? undefined : await vaults?.placeForNew(project);
+    const into = goes !== undefined && goes !== await vaults!.placeForNew() ? await placeSaid(vaults!, goes) : undefined;
+
     const now = Date.now();
     // Asked again here, with no wait between this look and the dialog opening.
     const refusedNow = this.requestRefusedNow(ref);
@@ -2694,7 +2984,7 @@ export class CredentialProxy {
         ? await requests.prompter.askApproval({ service, key, project, timeoutSeconds, routed: keptFromCallers, from: linkFrom, linkOnly: linkOnly && !handedOut })
         : exists
           ? await requests.prompter.askApproval({ service, key, project, timeoutSeconds, routed: keptFromCallers })
-          : await requests.prompter.askValue({ service, key, project, timeoutSeconds, routed: keptFromCallers });
+          : await requests.prompter.askValue({ service, key, project, timeoutSeconds, routed: keptFromCallers, ...(into ? { into: { vault: into.vault, ...(into.into ? { at: into.into } : {}) } } : {}) });
     } catch (err) {
       result = { outcome: 'unavailable', reason: err instanceof Error ? err.message : String(err) };
     } finally {
@@ -2738,7 +3028,7 @@ export class CredentialProxy {
       }
       // Checked again: the dialog was open for a while, and a stored value is never replaced.
       if (result.outcome === 'entered' && !(await this.options.store.exists(service, key))) {
-        await this.options.store.set(service, key, result.value);
+        await this.options.store.set(service, key, result.value, undefined, goes);
       }
       // The approval first: a declared reference without one is refused, the other way round it would be handed out.
       if (approvals && !approved) await (routed ? approvals.approveRoute(service, key) : approvals.approve(service, key));
@@ -2748,6 +3038,7 @@ export class CredentialProxy {
       audit(vaultUnavailable(err) ? `${vaultCode(err)}: ${service}/${key}` : message);
       // The vault locked while the dialog was open: nothing was stored.
       if (vaultUnavailable(err)) reply(503, vaultUnavailableBody(err));
+      else if (err instanceof VaultsError) reply(409, { error: err.message, fix: err.fix, code: err.code });
       else reply(500, { error: `Could not store ${service}/${key}: ${message}`, fix: 'Run: aquaman doctor' });
       return;
     }
@@ -2774,7 +3065,7 @@ export class CredentialProxy {
       }
     }
 
-    let body: { service?: unknown; key?: unknown; ttl_seconds?: unknown };
+    let body: { service?: unknown; key?: unknown; ttl_seconds?: unknown; by?: unknown };
     try {
       body = JSON.parse(bodyBuf);
     } catch {
@@ -2816,6 +3107,9 @@ export class CredentialProxy {
       return;
     }
 
+    // For the log. An agent's own token says who it is, so only the person's commands are asked.
+    const asked = { key, ...(isOperator(caller) ? saidOfItself(body.by) : {}) };
+
     // TTL defaults to 60 seconds; clamp to [1, 3600].
     let ttlSeconds = 60;
     if (ttlInput !== undefined) {
@@ -2831,7 +3125,7 @@ export class CredentialProxy {
     // reveal) what the vault holds. 404 rather than 403 so that clients which
     // treat 401/403 as "bad token" (the Hermes source aborts all refs on
     // those) handle a refusal per ref, like a missing credential.
-    const scope = this.options.broker;
+    const scope = this.brokerFor(caller);
     const decision = reservedServiceRefusal(service, key) ?? (scope
       ? scope.check(service, key, isOperator(caller) ? 'uds' : 'loopback')
       : {
@@ -2844,7 +3138,7 @@ export class CredentialProxy {
       res.statusCode = 404;
       res.end(JSON.stringify({ error: decision.reason, fix: decision.fix, code: decision.code }));
       this.emitRequest({
-        id: requestId,
+        id: requestId, ...asked,
         service,
         method: 'BROKER',
         path: '/broker/resolve',
@@ -2868,7 +3162,7 @@ export class CredentialProxy {
         res.statusCode = locked ? 503 : 500;
         res.end(JSON.stringify(locked ? vaultUnavailableBody(err) : { error: 'The record of approved references could not be read from the vault', fix: 'Run: aquaman doctor' }));
         this.emitRequest({
-          id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
+          id: requestId, ...asked, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
           authenticated: false, statusCode: res.statusCode, error: `${locked ? vaultCode(err) : 'approvals_unreadable'}: ${service}/${key}`,
         });
         return;
@@ -2881,7 +3175,7 @@ export class CredentialProxy {
           code: 'broker_ref_unapproved',
         }));
         this.emitRequest({
-          id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
+          id: requestId, ...asked, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
           authenticated: false, statusCode: 404, error: `broker_ref_unapproved: ${service}/${key}`,
         });
         return;
@@ -2899,7 +3193,7 @@ export class CredentialProxy {
         res.statusCode = 503;
         res.end(JSON.stringify(vaultUnavailableBody(err)));
         this.emitRequest({
-          id: requestId, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
+          id: requestId, ...asked, service, method: 'BROKER', path: '/broker/resolve', timestamp: new Date(),
           authenticated: false, statusCode: 503, error: `${vaultCode(err)}: ${service}/${key}`,
         });
         return;
@@ -2911,7 +3205,7 @@ export class CredentialProxy {
         fix: 'Check that the configured backend (keychain, 1password, vault, etc.) is accessible. Run: aquaman doctor'
       }));
       this.emitRequest({
-        id: requestId,
+        id: requestId, ...asked,
         service,
         method: 'BROKER',
         path: `/broker/resolve`,
@@ -2931,7 +3225,7 @@ export class CredentialProxy {
         code: 'credential_not_found'
       }));
       this.emitRequest({
-        id: requestId,
+        id: requestId, ...asked,
         service,
         method: 'BROKER',
         path: `/broker/resolve`,
@@ -2947,7 +3241,7 @@ export class CredentialProxy {
     // The audit entry comes first (service and outcome, never the value): a
     // value leaves this process only once its read is on record.
     const recorded = await this.recordRequest({
-      id: requestId,
+      id: requestId, ...asked,
       service,
       method: 'BROKER',
       path: `/broker/resolve`,
@@ -3037,7 +3331,7 @@ export class CredentialProxy {
 /**
  * The longest path a Unix socket can be bound at: the kernel's address
  * structure holds 104 bytes on macOS and 108 on Linux, and a path that fills
- * it binds and accepts connections (run with Node 24 on both).
+ * it binds and accepts connections.
  */
 export const MAX_UNIX_SOCKET_PATH = process.platform === 'darwin' ? 104 : 108;
 

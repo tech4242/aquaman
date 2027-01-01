@@ -8,33 +8,29 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 
 /**
- * Curated env passed to the spawned aquaman proxy process.
- *
- * Replaces wholesale `...process.env` forwarding (ClawScan ASI05/ASI03
- * v0.11.4 finding: the spawn snippet exposed every parent-process env var
- * to the proxy). v0.11.5 narrows to an explicit allowlist plus the
- * `AQUAMAN_*` / `VAULT_*` / `BW_*` prefix families that the proxy and its
- * vault backends actually need.
- *
- * Notably NOT forwarded: ANTHROPIC_API_KEY, OPENAI_API_KEY, AWS_ACCESS_KEY_ID,
- * GH_TOKEN, etc. — anything outside this allowlist stays in the parent process.
+ * What the proxy gets of the gateway's environment: a list, because the
+ * gateway may hold keys that are none of the proxy's business. On it are the
+ * process basics, what the vault tools need to reach their vault (the session
+ * bus of a Linux keyring, a proxy, a company's certificates) and the settings
+ * under aquaman's and the vault tools' own prefixes. A variable that makes a
+ * process load code is not on it.
  */
-const PROXY_ENV_ALLOWLIST = new Set<string>([
-  // Process basics
-  'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR',
-  // Locale
-  'LANG', 'LC_ALL', 'LC_CTYPE', 'LC_MESSAGES',
-  // Node
-  'NODE_ENV', 'NODE_PATH',
+const PROXY_ENV_NAMES = new Set<string>([
+  'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TZ', 'LANG', 'LANGUAGE', 'NODE_ENV',
+  'DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', '__CF_USER_TEXT_ENCODING',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  // Which OpenClaw this is, and whether its config may be changed: `openclaw aquaman setup` works on that one.
+  'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH', 'OPENCLAW_CONFIG_READONLY', 'OPENCLAW_NIX_MODE',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE',
 ]);
 
-const PROXY_ENV_PREFIXES = ['AQUAMAN_', 'VAULT_', 'BW_'];
+const PROXY_ENV_PREFIXES = ['AQUAMAN_', 'VAULT_', 'BW_', 'BITWARDENCLI_', 'OP_', 'KEEPER_', 'KSM_', 'LC_', 'XDG_'];
 
 export function pickProxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
     if (
-      PROXY_ENV_ALLOWLIST.has(key) ||
+      PROXY_ENV_NAMES.has(key) ||
       PROXY_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))
     ) {
       out[key] = value;
@@ -45,7 +41,6 @@ export function pickProxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proce
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { PluginConfig } from './config-schema.js';
 
 /**
  * Find the aquaman proxy binary.
@@ -153,7 +148,6 @@ export interface ProxyConnectionInfo {
 }
 
 export interface ProxyManagerOptions {
-  config: PluginConfig;
   onReady?: (info: ProxyConnectionInfo) => void;
   onError?: (error: Error) => void;
   onExit?: (code: number | null) => void;
@@ -196,8 +190,6 @@ export class ProxyManager {
 
   private async doStart(): Promise<ProxyConnectionInfo> {
     return new Promise((resolve, reject) => {
-      const config = this.options.config;
-
       // Find aquaman binary
       const binaryPath = this.findBinary();
 
@@ -214,36 +206,19 @@ export class ProxyManager {
       // v0.12.0+ moved this command under the `openclaw` namespace.
       const args = ['openclaw', 'plugin-mode'];
 
-      // Spawn proxy process. Env starts from a curated allowlist (see
-      // pickProxyEnv) rather than `...process.env`, then layers the
-      // explicit AQUAMAN_* config keys on top.
-      this.process = spawn(binaryPath, args, {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: {
-          ...pickProxyEnv(),
-          // Pass config through environment
-          AQUAMAN_BACKEND: config.backend,
-          AQUAMAN_VAULT_ADDRESS: config.vaultAddress,
-          AQUAMAN_VAULT_TOKEN: config.vaultToken,
-          AQUAMAN_VAULT_NAMESPACE: config.vaultNamespace,
-          AQUAMAN_VAULT_MOUNT_PATH: config.vaultMountPath,
-          AQUAMAN_1PASSWORD_VAULT: config.onePasswordVault,
-          AQUAMAN_1PASSWORD_ACCOUNT: config.onePasswordAccount
-        }
-      });
+      this.process = spawn(binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env: pickProxyEnv() });
 
       let stdout = '';
       let stderr = '';
 
       this.process.stdout?.on('data', (data) => {
+        // Read only up to the ready line. What the proxy prints afterwards is
+        // not kept: the gateway may run for months.
+        if (this.connectionInfo) return;
         stdout += data.toString();
 
-        // Find the connection-info JSON line. It is NOT the first stdout
-        // line: `plugin-mode` logs "Credential proxy listening on …" before
-        // it. Parsing only line 0 meant the ready line was never seen, the
-        // 10 s startup timeout fired, and the manager killed a healthy proxy
-        // (found in a real-gateway smoke test on 2026-09-18). Scan every
-        // complete line.
+        // The ready line is not the first line: the proxy logs where it listens
+        // before it. Every complete line is looked at.
         if (!this.connectionInfo) {
           const lines = stdout.split('\n');
           lines.pop(); // trailing partial line (or '') — wait for its newline
@@ -253,6 +228,7 @@ export class ProxyManager {
             try {
               const info = JSON.parse(trimmed) as ProxyConnectionInfo;
               if (info.ready) {
+                clearTimeout(tooLong);
                 this.connectionInfo = info;
                 this.options.onReady?.(info);
                 resolve(info);
@@ -266,16 +242,18 @@ export class ProxyManager {
       });
 
       this.process.stderr?.on('data', (data) => {
-        stderr += data.toString();
+        if (!this.connectionInfo) stderr += data.toString();
         console.error('[aquaman-proxy]', data.toString().trim());
       });
 
       this.process.on('error', (error) => {
+        clearTimeout(tooLong);
         this.options.onError?.(error);
         reject(error);
       });
 
       this.process.on('exit', (code) => {
+        clearTimeout(tooLong);
         this.process = null;
         this.connectionInfo = null;
         this.options.onExit?.(code);
@@ -287,8 +265,9 @@ export class ProxyManager {
         }
       });
 
-      // Timeout after 10 seconds
-      setTimeout(() => {
+      // Cleared once this start has ended: a proxy that is started again within
+      // these 10 seconds is not to be stopped by the timer of the one before.
+      const tooLong = setTimeout(() => {
         if (!this.connectionInfo) {
           const error = new Error('Proxy startup timeout');
           this.stop();

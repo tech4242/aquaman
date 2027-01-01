@@ -3,53 +3,43 @@
  * using aquaman without being told: a short block in the project's
  * instructions file, and a skill in the agent's personal skills directory.
  *
- * Locations (verified against the hosts' own docs and source):
+ * Locations:
  *   - Claude Code: `CLAUDE.md` in the project; skills in
- *     `~/.claude/skills/<name>/SKILL.md`.
- *   - Codex 0.169: `AGENTS.md` in the project; skills in
+ *     `~/.claude/skills/<name>/SKILL.md` (`$CLAUDE_CONFIG_DIR/skills/`).
+ *   - Codex: `AGENTS.md` in the project; skills in
  *     `~/.agents/skills/<name>/SKILL.md`, frontmatter `name` (64 characters at
  *     most) and `description` both required.
+ *   - Grok Build and Antigravity read the same two places as Codex.
  */
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-
-export type CodingAgent = 'claude-code' | 'codex';
+import { HOSTS, type CodingAgent } from './hosts.js';
 
 export const SKILL_NAME = 'aquaman-credentials';
 const BLOCK_START = '<!-- aquaman:start -->';
 const BLOCK_END = '<!-- aquaman:end -->';
 
 /**
- * How a command in the project gets its credentials: `hook` when the host's
- * hook wraps every shell command, `exec` when nothing is installed in the host
- * and the agent prefixes the commands that need them.
+ * Several agents read one file, one with a hook and one without, and a hook
+ * can be taken out later: so the text holds for a project with one and
+ * without.
  */
-export type RunMode = 'hook' | 'exec';
-
-const RUN_LINE: Record<RunMode, string> = {
-  hook: 'Shell commands run in this project already have its variables injected.',
-  exec: 'Run a command that needs these credentials as \`aquaman-coder exec -- <command>\`; it sets the project\'s variables for that command only. Other commands run as usual, without them.',
-};
-
-export const agentsBlock = (mode: RunMode): string => `${BLOCK_START}
+export const AGENTS_BLOCK = `${BLOCK_START}
 ## Credentials (aquaman)
 
 This project gets API keys, tokens and other secrets from aquaman. Do not put secret values in \`.env\` files, source files, commands or chat.
 
 - When a task needs a credential, run \`aquaman request aquaman://<service>/<key> --env <ENV_NAME> --json\`. A person supplies it in a dialog. You get a status and the reference, never the value.
-- ${RUN_LINE[mode]} In command output a value shows as \`[REDACTED:...]\`; that is expected and means it is set.
+- The project's variables are set in the shell commands you run where aquaman's hook is installed. If one is missing, run the command as \`aquaman-coder exec -- <command>\`, which sets them for that command only. In command output a value shows as \`[REDACTED:...]\`; that is expected and means it is set.
 - What is configured: \`aquaman coder status --json\`. Something not working: \`aquaman coder doctor --json\`.
 ${BLOCK_END}
 `;
 
-/** The block for a project whose commands the hook wraps. */
-export const AGENTS_BLOCK = agentsBlock('hook');
-
 export const SKILL_MD = `---
 name: ${SKILL_NAME}
-description: Use when a task needs an API key, access token, password or other secret, when you are about to create or edit a .env file, or when a command fails because a credential is missing. Gets the credential from the user's own vault through aquaman so the value never appears in the conversation, in files or in command output.
+description: Use when a task needs an API key, access token, password or other secret, when you are about to create or edit a .env file, when a command fails because a credential is missing, or when the user asks to set a project up with aquaman. Gets the credential from the user's own vault through aquaman so the value never appears in the conversation, in files or in command output.
 ---
 
 # Credentials through aquaman
@@ -79,7 +69,7 @@ aquaman keeps secrets in the user's vault (Keychain, 1Password, Bitwarden, Hashi
 
 ## Running commands
 
-How a command gets the project's variables depends on how the project was set up. \`aquaman init\` reports it as \`mode\`, and the project's instructions file says the same.
+How a command gets the project's variables depends on how the project was set up. \`aquaman init\` reports it as \`mode\`, and \`aquaman coder doctor\` says it later.
 
 - \`exec\`: nothing is installed in the agent host. Run a command that needs a credential as \`aquaman-coder exec -- <command>\`, for example \`aquaman-coder exec -- npm test\`. Commands you run without it do not have the variables. The prefix is not a way around the user's permission rules: if a command would be refused or need approval without it, ask instead of adding it.
 - \`hook\`: a hook wraps every shell command in the project, so you run commands as usual. The hook only loads when a session starts: in the session that installed it, use \`aquaman-coder exec -- <command>\` until the user has restarted.
@@ -89,12 +79,14 @@ If you do not know which applies, \`aquaman-coder exec -- <command>\` works in b
 ## Setup, once per project
 
 \`\`\`bash
-aquaman init --agent claude-code --no-hooks --json    # or: --agent codex
+aquaman init --agent claude-code --no-hooks --json    # or: codex, grok-build, antigravity, copilot
 \`\`\`
 
-If the project is not set up yet, ask the user before you run this, and say what it does. With \`--no-hooks\` this registers the project, starts the aquaman daemon, installs this skill and adds a short block to the project's instructions file. It changes no setting of the agent host and no permission prompt, so it is the form to use unless the user has asked for more.
+If the user asked you to set the project up, run it. Otherwise ask them first, and say what it does. With \`--no-hooks\` this registers the project, starts the aquaman daemon, installs this skill and adds a short block to the project's instructions file. It changes no setting of the agent host and no permission prompt, so it is the form to use unless the user has asked for more.
 
-Without \`--no-hooks\` it also installs a user-level hook that wraps every shell command in registered projects, so commands need no prefix. That hook answers the permission prompt for the commands it wraps. Ask the user before choosing it.
+Without \`--no-hooks\` it also installs a user-level hook that wraps every shell command in registered projects, so commands need no prefix. The user is still asked about each of those commands as their own permission settings have it (in Codex the hook answers that prompt). Ask the user before choosing it.
+
+After it, see which keys the project uses. For keys that already lie in its \`.env\` files offer \`aquaman move\` (see Rules); for others the code reads, ask for each with \`aquaman request\` as above.
 
 Either form never prompts and can be run again safely. If \`aquaman\` is not installed: \`npm install -g aquaman-proxy aquaman-coder\`. The output lists \`human_steps\` when the user has to do something; pass those on.
 
@@ -106,12 +98,13 @@ By default the command you run holds the real value while it runs. If the app's 
 aquaman request aquaman://stripe/secret_key --env STRIPE_SECRET_KEY --via-proxy STRIPE_API_BASE --json
 \`\`\`
 
-The app then gets a local token in \`STRIPE_SECRET_KEY\` and aquaman's proxy URL in \`STRIPE_API_BASE\`; write it to use that variable as its API base URL when set. The proxy adds the real key and applies the user's request policies; the token only forwards requests and cannot be used to read a value. It needs \`aquaman init --agent <agent> --loopback\` once, which opens a token-gated listener on 127.0.0.1: tell the user. If the command answers with an error and a \`fix\`, follow the fix or drop \`--via-proxy\`.
+The app then gets a local token in \`STRIPE_SECRET_KEY\` and aquaman's proxy URL in \`STRIPE_API_BASE\`; write it to use that variable as its API base URL when set. The proxy adds the real key and applies the user's request policies; the token only forwards requests and cannot be used to read a value. It needs \`aquaman init --agent <agent> --no-hooks --loopback\` once, which opens a token-gated listener on 127.0.0.1: tell the user. If the command answers with an error and a \`fix\`, follow the fix or drop \`--via-proxy\`.
 
 ## Rules
 
 - Never ask the user to paste a secret into the chat, and never write one into a file, a command line or a commit. Use \`aquaman request\`.
-- Do not create \`.env\` files holding secrets. If one exists, leave it alone and tell the user they can move a value into the vault themselves with \`aquaman credentials add <service> <key>\`.
+- Do not create \`.env\` files holding secrets. If one exists, do not open or print it. \`aquaman scan . --json\` says which keys it holds without showing them, and \`aquaman move .env --json\` moves the ones that can be moved: the user confirms in a dialog, a local token takes each key's place, and the app runs as before with no wrapper. Offer that before anything else for a key that is already in a project; run it once, when the user agrees.
+- A variable whose value begins with \`aqm_pt_\` is such a token. It only works through aquaman on this machine. Leave it and the \`*_BASE_URL\` beside it as they are; if requests fail to connect, run \`aquaman start\`.
 - A value printed as \`[REDACTED:...]\` is set and working. Do not try to print, decode or work around the redaction.
 - To check what is available: \`aquaman coder status --json\`. To diagnose: \`aquaman coder doctor --json\`.
 `;
@@ -119,7 +112,9 @@ The app then gets a local token in \`STRIPE_SECRET_KEY\` and aquaman's proxy URL
 export interface AgentsFileResult {
   path: string;
   /** `created` a new file, `added` the block to an existing one, `updated` an older block, or `unchanged`. */
-  action: 'created' | 'added' | 'updated' | 'unchanged';
+  action: 'created' | 'added' | 'updated' | 'unchanged' | 'skipped';
+  /** Why it was `skipped`. */
+  reason?: string;
 }
 
 /**
@@ -127,7 +122,7 @@ export interface AgentsFileResult {
  * ordinary file where it says it is. A link would send the write somewhere
  * else, possibly outside the project.
  */
-function assertPlainFileOrAbsent(file: string): void {
+export function assertPlainFileOrAbsent(file: string): void {
   let st: fs.Stats;
   try {
     st = fs.lstatSync(file);
@@ -138,19 +133,38 @@ function assertPlainFileOrAbsent(file: string): void {
 }
 
 export function agentsFileName(agent: CodingAgent): string {
-  return agent === 'claude-code' ? 'CLAUDE.md' : 'AGENTS.md';
+  return HOSTS[agent].instructions;
+}
+
+/**
+ * The file to write to, or null. A link to another Markdown file of the same
+ * project is followed, as in a project where `CLAUDE.md` is a link to
+ * `AGENTS.md`. Any other link could lead to anything.
+ */
+function ownFile(file: string, projectDir: string): string | null {
+  let st: fs.Stats;
+  try { st = fs.lstatSync(file); } catch { return file; }
+  if (st.isFile()) return file;
+  if (!st.isSymbolicLink()) return null;
+  try {
+    const real = fs.realpathSync(file);
+    return real.startsWith(fs.realpathSync(projectDir) + path.sep) && real.endsWith('.md') && fs.statSync(real).isFile() ? real : null;
+  } catch { return null; }
 }
 
 /**
  * Put the aquaman block into the project's instructions file. Text outside
  * the markers is never touched, and a second run changes nothing.
  */
-export function writeAgentsBlock(agent: CodingAgent, projectDir: string, mode: RunMode = 'hook'): AgentsFileResult {
-  const block = agentsBlock(mode);
-  const file = path.join(projectDir, agentsFileName(agent));
-  assertPlainFileOrAbsent(file);
+export function writeAgentsBlock(agent: CodingAgent, projectDir: string): AgentsFileResult {
+  const block = AGENTS_BLOCK;
+  const file = ownFile(path.join(projectDir, agentsFileName(agent)), projectDir);
+  if (file === null) return { path: path.join(projectDir, agentsFileName(agent)), action: 'skipped', reason: `${agentsFileName(agent)} is a link that leads out of the project, or not a plain text file` };
   if (!fs.existsSync(file)) {
-    fs.writeFileSync(file, block, { flag: 'wx' });
+    // Claude Code reads AGENTS.md only while there is no CLAUDE.md, so a new one brings it along.
+    const has = (name: string): boolean => fs.existsSync(path.join(projectDir, name));
+    const alone = HOSTS[agent].instructions === 'CLAUDE.md' && has('AGENTS.md') && !has('CLAUDE.local.md') && !has(path.join('.claude', 'CLAUDE.md'));
+    fs.writeFileSync(file, (alone ? '@AGENTS.md\n\n' : '') + block, { flag: 'wx' });
     return { path: file, action: 'created' };
   }
   const current = fs.readFileSync(file, 'utf-8');
@@ -172,8 +186,7 @@ export function writeAgentsBlock(agent: CodingAgent, projectDir: string, mode: R
 }
 
 export function skillPath(agent: CodingAgent, home: string = os.homedir()): string {
-  const root = agent === 'claude-code' ? path.join(home, '.claude', 'skills') : path.join(home, '.agents', 'skills');
-  return path.join(root, SKILL_NAME, 'SKILL.md');
+  return path.join(HOSTS[agent].skills(home), SKILL_NAME, 'SKILL.md');
 }
 
 export function installSkill(agent: CodingAgent, home: string = os.homedir()): { path: string; changed: boolean } {
@@ -182,5 +195,16 @@ export function installSkill(agent: CodingAgent, home: string = os.homedir()): {
   if (fs.existsSync(file) && fs.readFileSync(file, 'utf-8') === SKILL_MD) return { path: file, changed: false };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, SKILL_MD);
+  return { path: file, changed: true };
+}
+
+/** Takes the skill out again. One that is not aquaman's, or that was changed into something else, stays. */
+export function removeSkill(agent: CodingAgent, home: string = os.homedir()): { path: string; changed: boolean } {
+  const file = skillPath(agent, home);
+  let ours = false;
+  try { ours = fs.lstatSync(file).isFile() && fs.readFileSync(file, 'utf-8').startsWith(`---\nname: ${SKILL_NAME}\n`); } catch { /* not there */ }
+  if (!ours) return { path: file, changed: false };
+  fs.rmSync(file);
+  try { fs.rmdirSync(path.dirname(file)); } catch { /* something else is in it */ }
   return { path: file, changed: true };
 }

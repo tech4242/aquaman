@@ -24,7 +24,7 @@ describe('aquaman-coder project add/remove', () => {
   });
 
   function run(...args: string[]) {
-    const r = spawnSync('npx', ['tsx', CLI_PATH, 'project', ...args], {
+    const r = spawnSync(process.execPath, [path.resolve('node_modules/tsx/dist/cli.mjs'), CLI_PATH, 'project', ...args], {
       encoding: 'utf-8',
       env: { ...process.env, AQUAMAN_CONFIG_DIR: dir },
     });

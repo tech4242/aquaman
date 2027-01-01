@@ -280,6 +280,15 @@ describe('validatePasswordStrength', () => {
 });
 
 describe('createCredentialStore', () => {
+  // The links in the config.yaml of whoever runs the tests are not part of them.
+  const own = process.env['AQUAMAN_CONFIG_DIR'];
+  let dir: string;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aqm-store-')); process.env['AQUAMAN_CONFIG_DIR'] = dir; });
+  afterEach(() => {
+    if (own === undefined) delete process.env['AQUAMAN_CONFIG_DIR']; else process.env['AQUAMAN_CONFIG_DIR'] = own;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it('should create encrypted-file store with strong password', async () => {
     const store = await createCredentialStore({
       backend: 'encrypted-file',

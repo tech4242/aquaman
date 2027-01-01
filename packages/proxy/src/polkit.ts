@@ -83,6 +83,56 @@ export const POLKIT_ACTIONS = {
     message: 'aquaman: start at every login and keep running in the background, as the command $(run) with the config directory $(config). To remove it later: aquaman service uninstall. Cancel if you did not expect this.',
     details: ['run', 'config'],
   },
+  'key-move': {
+    description: 'Move a key from a project file into a vault',
+    message: 'aquaman: move the key $(name) out of $(file) into $(vault). A local token takes its place and aquaman adds the key to requests to $(service). Cancel if you did not expect this.',
+    details: ['name', 'file', 'service', 'vault'],
+  },
+  'key-restore': {
+    description: 'Write a key from the vault back into a project file',
+    message: 'aquaman: write the key $(name) back into $(file) as plain text, where every program running as you can read it. Cancel if you did not expect this.',
+    details: ['name', 'file'],
+  },
+  'key-replace': {
+    description: 'Replace a stored key with a new one',
+    message: 'aquaman: replace the stored key for $(service), used by $(project), with the one just typed. Cancel if you did not expect this.',
+    details: ['service', 'project'],
+  },
+  'agent-on': {
+    description: 'Give an agent access to the stored keys again',
+    message: 'aquaman: let $(agent) use your stored keys again. You ended its access before. Cancel if you did not expect this.',
+    details: ['agent'],
+  },
+  'vault-add': {
+    description: 'Let aquaman use another vault as well',
+    message: 'aquaman: use $(vault) as well. Keys that aquaman stored there before are used again, and new keys can be stored there. Cancel if you did not expect this.',
+    details: ['vault'],
+  },
+  'vault-use': {
+    description: 'Store new keys in another vault',
+    message: 'aquaman: store new keys in $(vault) from now on. Keys that are stored already stay where they are. Cancel if you did not expect this.',
+    details: ['vault'],
+  },
+  'vault-choose': {
+    description: 'Store new keys in another place of a vault',
+    message: 'aquaman: store new keys in $(vault) from now on. Anyone who can open that place can read the keys in it. Keys that are stored already stay where they are. Cancel if you did not expect this.',
+    details: ['vault'],
+  },
+  'vault-place': {
+    description: 'Store new keys in another place of a vault, and move the stored ones there',
+    message: 'aquaman: store new keys in $(vault) from now on, and move these stored keys there from $(from): $(keys). Anyone who can open that place can read the keys in it. Cancel if you did not expect this.',
+    details: ['vault', 'keys', 'from'],
+  },
+  'vault-project': {
+    description: 'Store the new keys of one project in another place of a vault',
+    message: 'aquaman: store new keys of the project $(project) in $(vault) from now on. Anyone who can open that place can read the keys in it. Cancel if you did not expect this.',
+    details: ['project', 'vault'],
+  },
+  'vault-move': {
+    description: 'Move a stored key to another place of a vault',
+    message: 'aquaman: move the stored key $(key) to $(vault). Anyone who can open that place can read the keys in it. Cancel if you did not expect this.',
+    details: ['key', 'vault'],
+  },
   'audit-accept': {
     description: 'Accept the audit log as it is',
     message: 'aquaman: accept the audit log as it is now, $(log) entries. Entries that are missing are then no longer reported by aquaman audit verify. Cancel if you did not expect this.',
@@ -219,6 +269,10 @@ function policyFileInstalled(): boolean {
   try { return fs.lstatSync(POLKIT_POLICY_FILE).isFile(); } catch { return false; }
 }
 
+function installedPolicy(): string | null {
+  try { return fs.readFileSync(POLKIT_POLICY_FILE, 'utf-8'); } catch { return null; }
+}
+
 /** What a failed check means. Told apart by the exit code and by the words polkit prints, which are the same on 0.105, 122 and 127. */
 function unavailable(r: PolkitRun, policyInstalled: () => boolean = policyFileInstalled): PolkitOutcome {
   const text = oneLine(r.stderr);
@@ -295,12 +349,17 @@ export async function polkitApprove(options: PolkitCheckOptions): Promise<Polkit
 }
 
 /** Whether approval by password is usable for this user right now, asked without raising a prompt. */
-export async function polkitStatus(run: PolkitRunner = runPolkitTool, toolProblem: () => string | null = () => untrustedToolReason(PKCHECK), subject: PolkitSubject | null = ownSubject(), policyInstalled?: () => boolean): Promise<{ ready: boolean; reason?: string; fix?: string }> {
+export async function polkitStatus(run: PolkitRunner = runPolkitTool, toolProblem: () => string | null = () => untrustedToolReason(PKCHECK), subject: PolkitSubject | null = ownSubject(), policyInstalled?: () => boolean, policyText: () => string | null = installedPolicy): Promise<{ ready: boolean; reason?: string; fix?: string }> {
   const problem = toolProblem();
   if (problem) return { ready: false, reason: problem, fix: 'Install polkit with your package manager, then: sudo aquaman polkit install' };
   if (!subject) return { ready: false, reason: 'this process could not be named to polkit (no /proc)' };
   const r = await run(PKCHECK, ['--action-id', polkitActionId('hand-out'), '--process', `${subject.pid},${subject.startTime},${subject.uid}`, '--detail', 'ref', 'aquaman://check/check'], 10);
-  if (r.code === 2 && !r.timedOut && !/no agent is available/.test(r.stderr)) return { ready: true };
+  if (r.code === 2 && !r.timedOut && !/no agent is available/.test(r.stderr)) {
+    // A file an earlier aquaman installed has this action and not every other one.
+    const text = policyText();
+    const complete = text === null || (Object.keys(POLKIT_ACTIONS) as PolkitAction[]).every((a) => text.includes(`<action id="${polkitActionId(a)}">`));
+    return complete ? { ready: true } : { ready: false, reason: 'the installed policy file is from an earlier aquaman, so some approvals cannot be asked for', fix: POLKIT_INSTALL_FIX };
+  }
   if (r.code === 0) return { ready: false, reason: 'a polkit rule on this machine grants aquaman approvals without your password', fix: 'Remove the rule for sh.aquaman.* under /etc/polkit-1/rules.d' };
   if (r.code === 1) return { ready: false, reason: 'a polkit rule on this machine refuses aquaman approvals for your user', fix: 'Check the rules for sh.aquaman.* under /etc/polkit-1/rules.d' };
   const u = unavailable(r, policyInstalled);

@@ -1,7 +1,7 @@
 {
   "id": "aquaman-plugin",
   "name": "Aquaman: API Key Protection",
-  "version": "1.1.3",
+  "version": "2.0.0",
   "description": "Protect your API keys, tokens, and secrets. They stay in your vault (Keychain, 1Password, HashiCorp Vault, Bitwarden, and more), never in the agent's memory. Block dangerous API endpoints before credentials are injected. Works with 25+ services across 6 auth modes.",
   "activation": { "onStartup": true },
   "contracts": { "tools": ["aquaman_status"] },
@@ -26,7 +26,7 @@
         "type": "string",
         "enum": ["keychain", "1password", "vault", "encrypted-file", "keepassxc", "systemd-creds", "bitwarden", "keeper"],
         "default": "keychain",
-        "description": "Credential storage backend"
+        "description": "Credential storage backend, as aquaman openclaw setup recorded it. The proxy reads it from ~/.aquaman/config.yaml."
       },
       "services": {
         "type": "array",
@@ -37,7 +37,7 @@
       "autoGenerateAuthProfiles": {
         "type": "boolean",
         "default": true,
-        "description": "Auto-generate ~/.openclaw/agents/<id>/agent/auth-profiles.json with placeholder API-key profiles for anthropic and openai when the file does not exist. Set to false if you manage your own auth profiles."
+        "description": "No longer used. Accepted so that an existing config stays valid."
       }
     }
   }

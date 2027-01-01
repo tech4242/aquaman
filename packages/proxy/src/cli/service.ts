@@ -4,6 +4,7 @@
  * service-unit.ts; this file connects it to the real machine and prints.
  */
 
+import { printJson } from './json.js';
 import type { Command } from 'commander';
 import { configFileProblem } from '../core/utils/config.js';
 import * as fs from 'node:fs';
@@ -11,8 +12,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { getConfigDir, loadConfig, loadStoredConfig } from '../core/index.js';
 import { clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
+import { shownVaults } from '../core/credentials/vaults.js';
+import { stablePath } from '../stable-path.js';
 import { SERVICE_CONSENT_PATH } from '../service-consent.js';
-import {
+import { NO_LOGIN_ITEM,
   askAtTerminal, installService, uninstallService, serviceStatus, runTool, unitFilePath, loginItemStep,
   type Consent, type ServiceDeps, type ServiceOutcome,
 } from '../service-unit.js';
@@ -28,6 +31,12 @@ export interface ServiceCliHelpers {
   readPidFile(): number | null;
   removePidFile(): void;
   isProcessRunning(pid: number): boolean;
+}
+
+/** The vaults a daemon would open: the main one, as the file and as this shell has it, and the added ones. */
+export function backendsInUse(): string[] {
+  const main = loadConfig().credentials.backend;
+  return [loadStoredConfig().credentials.backend, main, ...(shownVaults(getConfigDir(), main)?.added ?? [])];
 }
 
 const INSTALL_IN_TERMINAL = 'Run in a terminal: aquaman service install';
@@ -75,9 +84,9 @@ export function buildDeps(helpers: ServiceCliHelpers, consent: 'terminal-or-dial
     configDir,
     // The unit gets the directory as an absolute path, whatever the caller's working directory is.
     env: { ...process.env, ...(process.env['AQUAMAN_CONFIG_DIR'] ? { AQUAMAN_CONFIG_DIR: configDir } : {}) },
-    nodePath: process.execPath,
+    nodePath: stablePath(process.execPath),
     cliPath: helpers.cliPath,
-    backends: [loadStoredConfig().credentials.backend, loadConfig().credentials.backend],
+    backends: backendsInUse(),
     run: runTool,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     daemon: {
@@ -136,13 +145,13 @@ export function renderStatus(r: any): string[] {
   // A daemon the service keeps starting and that keeps stopping: the usual cause is a config file it refuses.
   if (r.config_problem) lines.push(`  The daemon does not start: ${r.config_problem}. Correct the file, or move it away to start from the defaults.`);
   for (const step of r.human_steps ?? []) lines.push(`  A person needs to: ${step}`);
-  if (!r.unit.present) lines.push(`  \u2192 ${INSTALL_IN_TERMINAL}`);
+  if (!r.unit.present && !backendsInUse().some((b) => NO_LOGIN_ITEM.has(b))) lines.push(`  \u2192 ${INSTALL_IN_TERMINAL}`);
   return lines;
 }
 
 function print(outcome: ServiceOutcome, json: boolean, render: (result: any) => string[] = renderResult): never {
   if (json) {
-    console.log(JSON.stringify(outcome.result, null, 2));
+    printJson(outcome.result);
   } else {
     const stream = outcome.exitCode === 0 ? console.log : console.error;
     for (const line of render(outcome.result)) stream(line);
@@ -216,6 +225,6 @@ export function loginItemPresent(): boolean {
  */
 export async function loginItemForInit(helpers: ServiceCliHelpers, wanted: boolean): Promise<{ service?: Record<string, unknown>; humanStep?: string }> {
   if (wanted) return { service: (await installService(buildDeps(helpers, 'dialog', PROMPT_TIMEOUT_SECONDS))).result };
-  const step = loginItemStep(process.platform, [loadStoredConfig().credentials.backend, loadConfig().credentials.backend], loginItemPresent());
+  const step = loginItemStep(process.platform, backendsInUse(), loginItemPresent());
   return step ? { humanStep: step } : {};
 }

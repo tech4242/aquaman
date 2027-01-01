@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# A new push to a pull request ends the run of the one before. Nothing else is ended.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -16,7 +21,7 @@ env:
   # so CI tests the last PyPI build and a pinned git tag. Tags are `v0.x.y`
   # since v0.21.6; the calendar scheme ended at v2026.9.24.
   HERMES_PYPI_VERSION: "0.19.0"
-  HERMES_REF: "v1.0.2"
+  HERMES_REF: "v1.1.2"
 
 jobs:
   lint:
@@ -90,6 +95,26 @@ jobs:
           echo "$RUNNER_TEMP/app-clients/bin" >> "$GITHUB_PATH"
       - run: npm test
 
+  mac-app:
+    name: Mac app and Homebrew
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Format, warnings, tests and coverage of the app
+        run: apps/macos/check.sh
+      - name: Install npm dependencies and build
+        if: ${{ !cancelled() }}
+        run: |
+          npm ci --legacy-peer-deps --ignore-scripts
+          npm run build
+      - name: Disk image, formula and cask
+        # As a release makes them, but unsigned and from this checkout.
+        if: ${{ !cancelled() }}
+        run: packaging/homebrew/test-local.sh
+
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
@@ -125,7 +150,7 @@ jobs:
         # Dependabot-triggered runs get no repo secrets, so the upload can only
         # fail there — skip it (tests above still run and gate the PR).
         if: github.actor != 'dependabot[bot]'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           # Line data merged from the test process and the processes the tests start.
@@ -144,7 +169,7 @@ jobs:
         # (npm dist-tag `extended-stable`) and `latest`. 2026.7.33 was retired
         # upstream. Bumps are manual compat events, see .github/dependabot.yml.
         # Both lines declare Node >= 24.16; `node-version: 24` floats past it.
-        openclaw: ['2026.10.35', '2026.12.10']
+        openclaw: ['2026.11.35', '2026.12.24']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

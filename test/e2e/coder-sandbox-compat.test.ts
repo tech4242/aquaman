@@ -7,12 +7,10 @@
  * the first block below pins that so a refactor to loopback TCP (the Hermes
  * transport) can't quietly turn the broker into a domain-allowlist subject.
  *
- * But a UDS is NOT exempt from the sandbox. Corrected in v0.15.0 (v0.14.1 said
- * otherwise): Claude Code's sandbox denies every Unix-socket connect unless
+ * But a UDS is NOT exempt from the sandbox. Claude Code's sandbox denies every Unix-socket connect unless
  * the path is in `sandbox.network.allowUnixSockets` (macOS) or
  * `allowAllUnixSockets` is set (the only option on Linux/WSL2, where seccomp
- * can't filter by path). Verified 2026-09-18 with @anthropic-ai/sandbox-runtime
- * 0.0.76, the runtime Claude Code embeds: default settings → `connect EPERM`;
+ * can't filter by path). Default settings → `connect EPERM`;
  * the exact socket path or its parent directory → allowed; glob entries →
  * still EPERM. Filesystem read rules never gate the connect. So
  * `aquaman coder setup claude-code` allowlists the socket on macOS (unit
@@ -89,32 +87,6 @@ describe('Claude Code sandbox compatibility', () => {
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         fs.rmSync(dir, { recursive: true, force: true });
-      }
-    });
-  });
-
-  describe('hook output carries no network configuration', () => {
-    it('does not inject proxy env vars that a sandbox would need allowlisted', async () => {
-      const { handlePreToolUse } = await import('aquaman-coder');
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaman-sandbox-'));
-      try {
-        const out = await handlePreToolUse({
-          session_id: 'sandbox-compat',
-          transcript_path: path.join(tmpDir, 'transcript.jsonl'),
-          cwd: tmpDir,
-          hook_event_name: 'PreToolUse',
-          tool_name: 'Bash',
-          tool_input: { command: 'echo hi' },
-        });
-        const serialized = JSON.stringify(out ?? {});
-        // The wrapper rewrites the command; it must not hand Claude Code a
-        // base URL or proxy host that sandbox networking would then gate.
-        expect(serialized).not.toContain('HTTP_PROXY');
-        expect(serialized).not.toContain('HTTPS_PROXY');
-        expect(serialized).not.toContain('127.0.0.1');
-        expect(serialized).not.toContain('aquaman.local');
-      } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });
   });

@@ -10,6 +10,7 @@
  * Hermes home all live under one short temp directory.
  */
 
+import { runTs } from './run-ts.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -148,7 +149,7 @@ export function startCli(sb: Sandbox, args: string[], opts: RunOptions = {}): Ch
     if (v === undefined) delete env[k];
     else env[k] = v;
   }
-  return spawn(process.execPath, [TSX_CLI, CLI_PATH, ...args], {
+  return spawn(process.execPath, [...runTs(CLI_PATH), ...args], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env,
     cwd: opts.cwd ?? process.cwd(),

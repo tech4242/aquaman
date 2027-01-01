@@ -51,7 +51,7 @@ fi
 # --- default profile -----------------------------------------------------
 out="$(aquaman hermes setup --port "$PORT")" || fail "setup exited non-zero: $out"
 echo "$out" | grep -q 'Stored 6 settings with `hermes config set`' || fail "setup did not report six settings: $out"
-TOKEN="$(sed -n 's/^ *token: *//p' "$WORK/cfg/config.yaml")"
+TOKEN="$(sed -n 's/^ *hermesToken: *//p' "$WORK/cfg/config.yaml")"
 [ -n "$TOKEN" ] || fail "no loopback token in aquaman's config"
 ENV_FILE="$(hermes config env-path | tail -1)"
 [ "$ENV_FILE" = "$HERMES_HOME_DIR/.env" ] || fail "unexpected env path $ENV_FILE"

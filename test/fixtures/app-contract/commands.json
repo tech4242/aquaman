@@ -1,0 +1,101 @@
+{
+  "keys": [
+    "--json"
+  ],
+  "keys restore": [
+    "--json",
+    "--timeout"
+  ],
+  "keys replace": [
+    "--json",
+    "--timeout"
+  ],
+  "keys revoke": [
+    "--json"
+  ],
+  "start": [
+    "--json"
+  ],
+  "stop": [
+    "--json"
+  ],
+  "scan": [
+    "--chats",
+    "--json"
+  ],
+  "move": [
+    "--for-project",
+    "--json",
+    "--profile",
+    "--timeout",
+    "--to"
+  ],
+  "agents": [
+    "--json"
+  ],
+  "agents off": [
+    "--json"
+  ],
+  "agents on": [
+    "--json",
+    "--timeout"
+  ],
+  "agents connect": [
+    "--accept-capabilities",
+    "--json",
+    "--preview"
+  ],
+  "agents disconnect": [
+    "--json"
+  ],
+  "vault": [
+    "--json"
+  ],
+  "vault add": [
+    "--json",
+    "--timeout"
+  ],
+  "vault use": [
+    "--json",
+    "--timeout"
+  ],
+  "vault place": [
+    "--create",
+    "--json",
+    "--keep-stored",
+    "--timeout",
+    "--vault"
+  ],
+  "vault move": [
+    "--create",
+    "--json",
+    "--timeout"
+  ],
+  "vault remove": [
+    "--json"
+  ],
+  "audit tail": [
+    "--json",
+    "-n"
+  ],
+  "audit verify": [
+    "--chain-only",
+    "--json"
+  ],
+  "openclaw doctor": [
+    "--json"
+  ],
+  "hermes doctor": [
+    "--json"
+  ],
+  "coder doctor": [
+    "--agent",
+    "--json"
+  ],
+  "service install": [
+    "--json"
+  ],
+  "service uninstall": [
+    "--json"
+  ]
+}

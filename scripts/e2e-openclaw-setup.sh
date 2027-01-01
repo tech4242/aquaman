@@ -9,7 +9,7 @@
 # baseUrl is the user's own gets no key reference; that the resolver gives the
 # loopback token only for a reference whose endpoint is the proxy; that a
 # second run changes nothing; that a named profile and a read-only config are
-# respected; and that the migration's cleanup goes the same way.
+# respected; and that the migration leaves a channel's token to setup.
 #
 # Needs node and the repo built (npm run build). Everything runs in a throwaway
 # home: nothing touches ~/.openclaw or ~/.aquaman, and no gateway is started.
@@ -57,7 +57,7 @@ echo '{"models":{"providers":{"openai":{"baseUrl":"https://llm-gateway.example.c
 out="$(aquaman "${KEYS[@]}" "${SETUP[@]}" 2>&1)" || fail "setup exited non-zero: $out"
 echo "$out" | grep -qF 'OpenClaw config changed through `openclaw config patch`' || fail "setup did not go through openclaw config patch: $out"
 
-TOKEN="$(sed -n 's/^ *token: *//p' "$WORK/cfg/config.yaml")"
+TOKEN="$(sed -n 's/^ *openclawToken: *//p' "$WORK/cfg/config.yaml")"
 [ -n "$TOKEN" ] || fail "no loopback token in aquaman's config"
 [ "$(json "$OC_JSON" 'c.models.providers.anthropic.baseUrl')" = "http://127.0.0.1:8585/anthropic" ] || fail "anthropic is not routed"
 [ "$(json "$OC_JSON" 'c.models.providers.anthropic.apiKey')" = "$ANTHROPIC_REF" ] || fail "anthropic has no key reference"
@@ -123,18 +123,18 @@ PROFILE_JSON="$WORK/home/.openclaw-work/openclaw.json"
 [ "$(openclaw --profile work config get models.providers.anthropic.baseUrl 2>/dev/null | tail -1)" = "http://127.0.0.1:8585/anthropic" ] || fail "openclaw --profile work does not see the setting"
 pass "--profile work is set up under ~/.openclaw-work, and OpenClaw reads it there"
 
-# --- migration cleanup, then the channel it frees up ------------------------
+# --- migration, then the channel routed with the token it copied ------------------------
 echo '{"channels":{"telegram":{"enabled":false,"botToken":"123456:e2e-plain-telegram-token"}}}' \
   | openclaw config patch --stdin > /dev/null || fail "could not prepare a plaintext channel token"
 out="$(aquaman openclaw migrate --auto --cleanup 2>&1)" || fail "migrate --cleanup exited non-zero: $out"
-[ "$(json "$OC_JSON" 'c.channels.telegram.botToken')" = "aquaman-proxy-managed" ] || fail "the plaintext token is still in openclaw.json: $out"
-grep -q "e2e-plain-telegram-token" "$OC_JSON" && fail "the plaintext token is still in openclaw.json"
-pass "migrate --cleanup replaces a plaintext token through openclaw config patch"
+[ "$(json "$OC_JSON" 'c.channels.telegram.botToken')" = "123456:e2e-plain-telegram-token" ] || fail "migrate --cleanup took a channel's working token out of openclaw.json: $out"
+pass "migrate --cleanup copies a channel's token and leaves it where OpenClaw uses it"
 
 out="$(aquaman "${KEYS[@]}" "${SETUP[@]}" 2>&1)" || fail "setup after migration exited non-zero: $out"
 [ "$(json "$OC_JSON" 'c.channels.telegram.apiRoot')" = "http://127.0.0.1:8585/telegram" ] || fail "telegram is not routed: $out"
 [ "$(json "$OC_JSON" 'c.channels.telegram.botToken')" = '{"source":"exec","provider":"aquaman","id":"telegram/bot_token"}' ] || fail "telegram's token is not a reference"
 grep -q "aqm_lb_" "$OC_JSON" && fail "the loopback token is in openclaw.json"
+grep -q "e2e-plain-telegram-token" "$OC_JSON" && fail "the plaintext token is still in openclaw.json"
 openclaw config validate > /dev/null 2>&1 || fail "OpenClaw does not accept the config with the channel reference"
 pass "telegram is routed with its token as a reference, and the config validates"
 

@@ -2,8 +2,7 @@
  * Channel egress routing for the OpenClaw Gateway (v0.15.0+).
  *
  * The plugin's `globalThis.fetch` interceptor covered channel traffic until
- * OpenClaw moved each channel onto its own undici dispatcher. Verified on
- * 2026.7.33 and 2026.9.1: Telegram, Discord and Matrix build a dispatcher per
+ * OpenClaw moved each channel onto its own undici dispatcher. Telegram, Discord and Matrix build a dispatcher per
  * request and never consult the global fetch, so the interceptor sees nothing
  * and the channel token is used straight from openclaw.json.
  *
@@ -23,10 +22,7 @@
  *
  * The token is not written into openclaw.json. `botToken` is set to a
  * reference to aquaman's secrets provider (`telegram/bot_token`), which the
- * resolver answers with the loopback token while `apiRoot` is the proxy. Run
- * on gateways 2026.6.10 and 2026.11.10 against a stand-in Bot API: `getMe`,
- * `getUpdates`, `setMyCommands` and `deleteWebhook` arrived at the configured
- * root with the loopback token in the path. An OpenClaw without the secrets
+ * resolver answers with the loopback token while `apiRoot` is the proxy.  An OpenClaw without the secrets
  * provider gets the token itself, as before.
  */
 
@@ -64,6 +60,27 @@ export function loopbackChannelBaseUrl(service: string, origin: string): string 
 function isAquamanChannelBaseUrl(value: unknown): boolean {
   if (typeof value !== 'string') return false;
   return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/[a-z0-9-]+\/?$/.test(value);
+}
+
+/** Whether a channel's token can come from the vault: its requests can be sent to the proxy, and nothing of the person's own is in the way. */
+export function channelCanBeRouted(config: Record<string, any>, channel: string): boolean {
+  const entry = config?.channels?.[channel];
+  if (!(CHANNEL_ROUTING_SUPPORTED as readonly string[]).includes(channel) || !entry || typeof entry !== 'object') return false;
+  const accounts = entry.accounts;
+  return !(accounts && typeof accounts === 'object' && Object.keys(accounts).length > 0)
+    && !(typeof entry.tokenFile === 'string' && entry.tokenFile)
+    && (entry.apiRoot === undefined || isAquamanChannelBaseUrl(entry.apiRoot));
+}
+
+/** Settings of channels aquaman cannot route that hold its placeholder, which only the proxy would swap for the token. */
+export function channelsWithPlaceholder(config: Record<string, any>): string[] {
+  const found: string[] = [];
+  const look = (value: unknown, at: string): void => {
+    if (value === 'aquaman-proxy-managed') found.push(at);
+    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) look(v, `${at}.${k}`);
+  };
+  for (const [name, entry] of Object.entries(config?.channels ?? {})) if (!channelCanBeRouted(config, name)) look(entry, `channels.${name}`);
+  return found;
 }
 
 /** Why a configured channel was left alone. */

@@ -52,8 +52,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       expect(r.stdout).toContain(`Socket: ${sock()}`);
       expect(r.stdout).toContain('Backend: encrypted-file');
       expect(r.stdout).toContain('Services: anthropic, openai');
-      expect(r.stdout).toContain('ANTHROPIC_BASE_URL=http://aquaman.local/anthropic');
-      expect(r.stdout).toContain('OPENAI_BASE_URL=http://aquaman.local/openai');
+      expect(r.stdout).not.toContain('aquaman.local');
       expect(fs.existsSync(sock())).toBe(false);
     }, T);
 
@@ -64,10 +63,10 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       sb.fakeBin('openclaw', `echo started > "${launched}"`);
 
       child = startCli(sb, ['openclaw', 'start', '--no-launch']);
-      const out = await waitForOutput(child, 'ANTHROPIC_BASE_URL=');
+      const out = await waitForOutput(child, '`aquaman openclaw setup` makes');
       expect(out).toContain(`Credential proxy started on ${sock()}`);
       expect(out).toContain('Daemon mode - credential proxy running.');
-      expect(out).toContain('To use with OpenClaw, set these environment variables:');
+      expect(out).toContain('OpenClaw reaches it through the settings that `aquaman openclaw setup` makes.');
       expect(fs.statSync(sock()).mode & 0o777).toBe(0o600);
 
       const health = await udsGet(sock(), '/_health');
@@ -104,23 +103,22 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       expect(JSON.stringify(access)).toContain('"success":false');
     }, T);
 
-    it('keeps the proxy up and prints the env vars when OpenClaw is not installed', async () => {
+    it('keeps the proxy up and names the next step when OpenClaw is not installed', async () => {
       sb.writeConfig(baseConfig(sb));
       child = startCli(sb, ['openclaw', 'start']);
-      const out = await waitForOutput(child, 'OPENAI_BASE_URL=');
+      const out = await waitForOutput(child, 'then run: aquaman openclaw setup');
       expect(out).toContain('OpenClaw not found. Credential proxy is running.');
-      expect(out).toContain('To use with OpenClaw, set these environment variables:');
       expect((await udsGet(sock(), '/_health')).status).toBe(200);
       child.kill('SIGTERM');
       expect(await waitForExit(child)).toBe(0);
     }, T);
 
-    it('launches OpenClaw with the workspace and the sentinel base URLs, and exits with its code', async () => {
+    it('launches OpenClaw with the workspace and its environment unchanged, and exits with its code', async () => {
       sb.writeConfig(baseConfig(sb));
       const record = path.join(sb.root, 'launch-record');
       sb.fakeBin('openclaw', [
         'if [ "$1" = "--version" ]; then echo "openclaw 2026.9.37"; exit 0; fi',
-        `printf '%s\\n' "args=$*" "anthropic=$ANTHROPIC_BASE_URL" "openai=$OPENAI_BASE_URL" > "${record}"`,
+        `printf '%s\\n' "args=$*" "\${ANTHROPIC_BASE_URL-unset}" > "${record}"`,
         'exit 7',
       ].join('\n'));
       const workspace = path.join(sb.root, 'ws');
@@ -132,8 +130,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       expect(r.code).toBe(7);
       expect(fs.readFileSync(record, 'utf-8').trim().split('\n')).toEqual([
         `args=--cwd ${workspace}`,
-        'anthropic=http://aquaman.local/anthropic',
-        'openai=http://aquaman.local/openai',
+        'unset',
       ]);
     }, T);
 
@@ -142,7 +139,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       const launched = path.join(sb.root, 'launched');
       sb.fakeBin('openclaw', `echo started > "${launched}"`);
       child = startCli(sb, ['openclaw', 'start']);
-      const out = await waitForOutput(child, 'ANTHROPIC_BASE_URL=');
+      const out = await waitForOutput(child, '`aquaman openclaw setup` makes');
       expect(out).toContain('Daemon mode - credential proxy running.');
       child.kill('SIGTERM');
       expect(await waitForExit(child)).toBe(0);
@@ -161,52 +158,15 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
   });
 
   describe('configure', () => {
-    it('prints export lines by default and for any --dry-run, writing nothing', async () => {
+    it('writes nothing any more and names the command that routes OpenClaw', async () => {
       sb.writeConfig(baseConfig(sb));
-      for (const args of [[], ['--method', 'dotenv', '--dry-run'], ['--method', 'shell-rc', '--dry-run']]) {
-        const r = await runCli(sb, ['openclaw', 'configure', ...args], { cwd: sb.root });
-        expect(r.code).toBe(0);
-        expect(r.stdout).toContain('Environment variables for OpenClaw:');
-        expect(r.stdout).toContain('export ANTHROPIC_BASE_URL="http://aquaman.local/anthropic"');
-        expect(r.stdout).toContain('export OPENAI_BASE_URL="http://aquaman.local/openai"');
+      for (const args of [[], ['--method', 'dotenv'], ['--method', 'shell-rc']]) {
+        const r = await runCli(sb, ['openclaw', 'configure', ...args], { cwd: sb.root, env: { SHELL: '/bin/zsh' } });
+        expect(r.code).toBe(1);
+        expect(r.stderr).toContain('Run: aquaman openclaw setup');
       }
       expect(fs.existsSync(path.join(sb.root, '.env.aquaman'))).toBe(false);
       expect(fs.readdirSync(sb.home)).toEqual([]);
-    }, T);
-
-    it('--method dotenv writes .env.aquaman in the current directory, owner-only', async () => {
-      sb.writeConfig(baseConfig(sb));
-      const r = await runCli(sb, ['openclaw', 'configure', '--method', 'dotenv'], { cwd: sb.root });
-      expect(r.code).toBe(0);
-      const file = path.join(fs.realpathSync(sb.root), '.env.aquaman');
-      expect(r.stdout).toContain(`Configuration written to: ${file}`);
-      expect(fs.readFileSync(file, 'utf-8')).toBe(
-        'ANTHROPIC_BASE_URL="http://aquaman.local/anthropic"\nOPENAI_BASE_URL="http://aquaman.local/openai"\n'
-      );
-      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    }, T);
-
-    it('--method shell-rc adds one marked section to the shell rc file and replaces it on a re-run', async () => {
-      sb.writeConfig(baseConfig(sb));
-      const zshrc = path.join(sb.home, '.zshrc');
-      fs.writeFileSync(zshrc, 'alias ll="ls -l"\n');
-
-      const first = await runCli(sb, ['openclaw', 'configure', '--method', 'shell-rc'], { env: { SHELL: '/bin/zsh' } });
-      expect(first.code).toBe(0);
-      expect(first.stdout).toContain(`Configuration written to: ${zshrc}`);
-      const second = await runCli(sb, ['openclaw', 'configure', '--method', 'shell-rc'], { env: { SHELL: '/bin/zsh' } });
-      expect(second.code).toBe(0);
-
-      const rc = fs.readFileSync(zshrc, 'utf-8');
-      expect(rc).toContain('alias ll="ls -l"');
-      expect(rc.match(/^# aquaman environment$/gm)).toHaveLength(1);
-      expect(rc.match(/^# end aquaman environment$/gm)).toHaveLength(1);
-      expect(rc).toContain('export ANTHROPIC_BASE_URL="http://aquaman.local/anthropic"');
-
-      // Any other shell gets .bashrc.
-      const bash = await runCli(sb, ['openclaw', 'configure', '--method', 'shell-rc'], { env: { SHELL: '/bin/bash' } });
-      expect(bash.stdout).toContain(`Configuration written to: ${path.join(sb.home, '.bashrc')}`);
-      expect(fs.readFileSync(path.join(sb.home, '.bashrc'), 'utf-8')).toContain('export OPENAI_BASE_URL=');
     }, T);
   });
 
@@ -285,7 +245,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       expect(r.stdout).toContain('Would migrate 2 credential(s):');
       expect(r.stdout).toContain('telegram:bot_token ← channels.telegram.accounts.mybot.botToken');
       expect(r.stdout).toContain('slack:bot_token ← channels.slack.accounts.ws1.botToken');
-      expect(r.stdout).not.toContain('Credentials stored securely');
+      expect(r.stdout).not.toContain('Copied into your vault');
       expect(r.all).not.toContain('PLAIN-TELEGRAM-TOKEN');
       expect(await storedCount()).toBe(0);
     }, T);
@@ -297,7 +257,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       const first = await runCli(sb, ['openclaw', 'migrate', '-c', cfg]);
       expect(first.code).toBe(0);
       expect(first.stdout).toContain('Migrated 2 credential(s):');
-      expect(first.stdout).toContain('Credentials stored securely. You can now remove plaintext tokens from openclaw.json.');
+      expect(first.stdout).toContain('Leave the tokens of channels in openclaw.json');
       expect(first.all).not.toContain('xoxb-plain-slack-token');
       expect(await storedCount()).toBe(2);
       // The plain form never edits openclaw.json.
@@ -356,14 +316,14 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
 
     it('--cleanup reports a plaintext source it could not rewrite, and the credential is still in the vault', async () => {
       sb.writeConfig(baseConfig(sb));
-      const cfg = sb.writeOpenClawJson({ channels: { telegram: { accounts: { a: { botToken: '123456:PLAIN-TELEGRAM-TOKEN' } } } } });
+      const cfg = sb.writeOpenClawJson({ plugins: { entries: { 'notion-skill': { config: { apiToken: 'ntn-PLAIN-TOKEN' } } } } });
       const before = fs.readFileSync(cfg, 'utf-8');
-      installFakeOpenClaw(sb.bin, { refusePatch: 'Config validation failed: channels.telegram: nope' });
+      installFakeOpenClaw(sb.bin, { refusePatch: 'Config validation failed: plugins: nope' });
       const r = await runCli(sb, ['openclaw', 'migrate', '--auto', '--cleanup']);
       // The plaintext is still on disk, so the run does not claim otherwise and does not exit 0.
       expect(r.code).toBe(1);
       expect(r.stdout).toContain('Migrated 1 credential');
-      expect(r.stdout).toContain('✗ openclaw.json: OpenClaw refused the change: Config change declined. No settings were saved. Config validation failed: channels.telegram: nope.');
+      expect(r.stdout).toContain('✗ openclaw.json: OpenClaw refused the change: Config change declined. No settings were saved. Config validation failed: plugins: nope.');
       expect(r.stdout).not.toContain('Replaced');
       expect(r.stdout).toContain('Plaintext originals remain where removal failed.');
       expect(fs.readFileSync(cfg, 'utf-8')).toBe(before);
@@ -373,24 +333,24 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
 
     it('--cleanup hands the replacement to OpenClaw as a patch for the file it read', async () => {
       sb.writeConfig(baseConfig(sb));
-      const cfg = sb.writeOpenClawJson({ gateway: { port: 18789 }, channels: { telegram: { accounts: { a: { botToken: '123456:PLAIN-TELEGRAM-TOKEN' } } } } });
+      const cfg = sb.writeOpenClawJson({ gateway: { port: 18789 }, plugins: { entries: { 'notion-skill': { config: { apiToken: 'ntn-PLAIN-TOKEN' } } } } });
       installFakeOpenClaw(sb.bin);
       const r = await runCli(sb, ['openclaw', 'migrate', '--auto', '--cleanup']);
       expect(r.code).toBe(0);
-      expect(r.stdout).toContain('✓ Replaced telegram/bot_token with placeholder');
+      expect(r.stdout).toContain('✓ Replaced notion-skill/api_token with placeholder');
       const call = fakeOpenClawCalls(sb.bin).find((c) => c.stdin !== undefined)!;
       expect(call.argv).toEqual(['config', 'patch', '--stdin']);
-      expect(JSON.parse(call.stdin!)).toEqual({ channels: { telegram: { accounts: { a: { botToken: 'aquaman-proxy-managed' } } } } });
+      expect(JSON.parse(call.stdin!)).toEqual({ plugins: { entries: { 'notion-skill': { config: { apiToken: 'aquaman-proxy-managed' } } } } });
       expect(call.env!.OPENCLAW_CONFIG_PATH).toBe(cfg);
       expect(JSON.parse(fs.readFileSync(cfg, 'utf-8'))).toEqual({
         gateway: { port: 18789 },
-        channels: { telegram: { accounts: { a: { botToken: 'aquaman-proxy-managed' } } } },
+        plugins: { entries: { 'notion-skill': { config: { apiToken: 'aquaman-proxy-managed' } } } },
       });
     }, T);
 
     it('--cleanup without an openclaw program leaves the plaintext, says so, and exits 1', async () => {
       sb.writeConfig(baseConfig(sb));
-      const cfg = sb.writeOpenClawJson({ channels: { telegram: { accounts: { a: { botToken: '123456:PLAIN-TELEGRAM-TOKEN' } } } } });
+      const cfg = sb.writeOpenClawJson({ plugins: { entries: { 'notion-skill': { config: { apiToken: 'ntn-PLAIN-TOKEN' } } } } });
       const before = fs.readFileSync(cfg, 'utf-8');
       const r = await runCli(sb, ['openclaw', 'migrate', '--auto', '--cleanup']);
       expect(r.code).toBe(1);
@@ -400,7 +360,7 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       // The patch names the path and the placeholder, never the token.
       const patch = fs.readFileSync(path.join(sb.configDir, 'openclaw-setup.patch.json'), 'utf-8');
       expect(patch).toContain('aquaman-proxy-managed');
-      expect(patch).not.toContain('PLAIN-TELEGRAM-TOKEN');
+      expect(patch).not.toContain('PLAIN-TOKEN');
     }, T);
 
     it('adds a migrated plugin service to an existing services.yaml without dropping what is there', async () => {
@@ -443,12 +403,12 @@ describe('aquaman openclaw start / configure / status / migrate (cli-hosts cover
       const out = r.stdout;
       for (const heading of [
         'Vault & core (agent-agnostic)', 'Vault management', 'OpenClaw Gateway integration',
-        'AI coding-agent integration (Claude Code, Codex)', 'Hermes integration', 'OpenShell integration', 'Other',
+        'AI coding-agent integration (Claude Code, Codex, Grok Build, Antigravity, Copilot CLI)', 'Hermes integration', 'OpenShell integration', 'Other',
       ]) expect(out).toContain(heading);
       expect(out).toContain('Usage: aquaman [options] [command]');
       expect(out).toMatch(/-V, --version\s+output the version number/);
       // Namespaced rows, in reading order: setup, doctor, status first.
-      const order = ['openclaw setup', 'openclaw doctor', 'openclaw status', 'openclaw start', 'openclaw configure', 'openclaw migrate']
+      const order = ['openclaw setup', 'openclaw doctor', 'openclaw status', 'openclaw start', 'openclaw migrate']
         .map((row) => out.indexOf(`  ${row} `));
       expect(order.every((i) => i > 0)).toBe(true);
       expect([...order].sort((a, b) => a - b)).toEqual(order);

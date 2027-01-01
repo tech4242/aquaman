@@ -35,15 +35,17 @@ export function routableKeys(def: Pick<ServiceDefinition, 'authMode' | 'credenti
 
 /**
  * The vault keys that must be stored before a route is handed out: every key
- * the proxy needs to authenticate a request. For sigv4 that adds the secret
- * access key, which is not routable itself. A session token is optional.
+ * the proxy adds to a request. For sigv4 that is the secret access key too,
+ * which is not routable itself; a session token is optional. A header the
+ * definition names (Twitch's `Client-Id`) counts, because the API refuses a
+ * request without it.
  */
-export function routeRequiredKeys(def: Pick<ServiceDefinition, 'authMode' | 'credentialKey' | 'additionalCredentialKeys'>): string[] {
+export function routeRequiredKeys(def: Pick<ServiceDefinition, 'authMode' | 'credentialKey' | 'additionalCredentialKeys' | 'additionalHeaders'>): string[] {
   if (def.authMode === 'sigv4') {
     const secret = def.additionalCredentialKeys?.[0];
     return secret ? [def.credentialKey, secret] : [def.credentialKey];
   }
-  return routableKeys(def);
+  return [...new Set([...routableKeys(def), ...Object.values(def.additionalHeaders ?? {}).map((h) => h.credentialKey)])];
 }
 
 /** What to tell someone who routed a key the proxy does not inject for the service. */
@@ -123,16 +125,17 @@ const DECODE_ROUNDS = 6;
  * the search is for a token that got somewhere it should not, and what it
  * finds is not forwarded.
  */
-export function textCarries(text: string, tokens: readonly string[]): boolean {
+export function textCarries(text: string, tokens: readonly string[], shape?: RegExp): boolean {
+  const holds = (t: string): boolean => tokens.some((token) => t.includes(token)) || (shape?.test(t) ?? false);
   let form = text;
   for (let round = 0; round <= DECODE_ROUNDS; round++) {
-    if (tokens.some((t) => form.includes(t))) return true;
+    if (holds(form)) return true;
     // A run of base64 characters long enough to hold a token. Where the token starts inside the encoded bytes is not known, so each of the four offsets is decoded.
     for (const match of form.matchAll(/[A-Za-z0-9+/_-]{16,}/g)) {
       const run = match[0].replace(/-/g, '+').replace(/_/g, '/');
       for (let skip = 0; skip < 4; skip++) {
         const decoded = Buffer.from(run.slice(skip), 'base64').toString('latin1');
-        if (tokens.some((t) => decoded.includes(t))) return true;
+        if (holds(decoded)) return true;
       }
     }
     const next = percentDecodedOnce(form);

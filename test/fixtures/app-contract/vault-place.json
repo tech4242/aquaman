@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "status": "placed",
+  "vault": "bitwarden",
+  "folder": "Work",
+  "word": "folder",
+  "results": [
+    {
+      "name": "github/token",
+      "status": "moved"
+    }
+  ]
+}

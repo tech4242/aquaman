@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "status": "moved",
+  "results": [
+    {
+      "file": "/Users/ada/shop/.env",
+      "name": "OPENAI_API_KEY",
+      "status": "moved",
+      "id": "49c92f3e",
+      "project": "shop",
+      "service": "openai"
+    }
+  ]
+}

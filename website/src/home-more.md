@@ -1,3 +1,7 @@
+## The Mac app and the keys you already have in files
+
+`aquaman scan` lists the API keys that lie in `.env` files, and `aquaman move <file>` puts them into your vault after you agreed in a dialog. The file keeps a local token and aquaman's address, so the project works as before, and `aquaman keys restore` puts a key back. The Mac app does the same in a window, and shows your vaults, the connected agents and what each request was. Guide: [Move the keys out of your .env files](/docs/move-keys/).
+
 ## Works with the vault you already have
 
 aquaman runs no vault service of its own. It reads keys from, and writes them to, one of these. Pick one with `aquaman setup`; with no setup it uses the first that applies to your system.
@@ -8,7 +12,7 @@ aquaman runs no vault service of its own. It reads keys from, and writes them to
 | 1Password | Keys you already keep in 1Password | The `op` CLI, signed in. A service account for unattended use |
 | Bitwarden | Keys you already keep in Bitwarden | The `bw` CLI, unlocked |
 | HashiCorp Vault | A company Vault | `VAULT_ADDR` and `VAULT_TOKEN` |
-| KeePassXC | A KeePass database file | The database password or a key file |
+| KeePassXC | A KeePass database file | `npm i -g kdbxweb argon2`, and the database password or a key file |
 | Keeper | Keeper password manager | Keeper Commander, logged in |
 | systemd-creds | Linux servers with systemd 256 or later | TPM2-backed, no root |
 | Encrypted file | Linux and WSL2 without a keyring | A password you choose; AES-256-GCM |
@@ -19,9 +23,9 @@ Switching vault later does not change anything for the agent: references such as
 
 By default a command gets the key in its environment. Any app that reads its API base URL from the environment can instead be routed through aquaman: it is started with a local token and aquaman's address, aquaman adds the real key on the way out, and your request policies apply.
 
-The commands are under "Your app/agent" in the Start section above.
+The commands are under "Your own app" in the Start section above.
 
-The app then sees `OPENAI_BASE_URL=http://127.0.0.1:8585/openai/v1` and `OPENAI_API_KEY=aqm_rt_...`, a token that only forwards requests on this machine. Definitions for 27 APIs are built in (OpenAI, Anthropic, GitHub, Stripe, AWS and others) and any other HTTP API is a few lines in `services.yaml`. Guide: [Keep an API key out of the app a coding agent builds](/docs/app-through-proxy/).
+The app then sees `OPENAI_BASE_URL=http://127.0.0.1:8585/openai/v1` and `OPENAI_API_KEY=aqm_rt_...`, a token that only forwards requests on this machine. Definitions for 28 APIs are built in (OpenAI, Anthropic, GitHub, Stripe, AWS and others) and any other HTTP API is a few lines in `services.yaml`. Guide: [Keep an API key out of the app a coding agent builds](/docs/app-through-proxy/).
 
 ## For AI agents
 
@@ -48,7 +52,7 @@ aquaman is for your own machine. In CI and production the same variable names ar
 ## Security
 
 - **Runs entirely on your machine.** No account, no telemetry, no hosted service. Config and logs are plain files under `~/.aquaman`.
-- **Open source, verifiable releases.** Apache-2.0 licensed. npm packages are published from GitHub Actions with provenance, and have no install scripts.
+- **Open source, verifiable releases.** Apache-2.0 licensed. npm packages are published from GitHub Actions with provenance, and have no install scripts of their own.
 - **Every credential use is recorded** in a hash-chained log that `aquaman audit verify` checks.
 - **Tested against attack, not just for function.** The request path has a conformance suite that sends raw bytes at a real proxy, and the controls are mapped to [MITRE ATLAS](/docs/compliance/atlas-mapping/), [NIST SP 800-53](/docs/compliance/nist-800-53/), [BSI TR-02102-1](/docs/compliance/bsi-tr-02102/) and the [OWASP Top 10 for agentic and LLM applications](/docs/compliance/agentic-ai-guidance/).
 - **Vulnerabilities are fixed and disclosed.** Reports are handled privately and published as [advisories](https://github.com/tech4242/aquaman/security/advisories) with the fix. Stay on the latest release.

@@ -1,7 +1,6 @@
 /**
  * Unit: the small plugin modules. proxy-health against an HTTP server on a
- * Unix socket in a temp directory, the config schema's defaults and merge, and
- * the interceptor's handling of the fetch argument shapes the existing tests
+ * Unix socket in a temp directory, and the interceptor's handling of the fetch argument shapes the existing tests
  * do not pass (Request objects, Headers, header tuples, non-URL input).
  */
 
@@ -11,9 +10,7 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { Value } from '@sinclair/typebox/value';
 import { loadHostMap, isProxyRunning, getProxyVersion } from '../../packages/plugin/src/proxy-health.js';
-import { ConfigSchema, CredentialBackend, ProxiedServices, defaultConfig, mergeConfig } from '../../packages/plugin/src/config-schema.js';
 import { createHttpInterceptor, type HttpInterceptor } from '../../packages/plugin/src/http-interceptor.js';
 
 describe('proxy-health over a Unix socket', () => {
@@ -102,40 +99,6 @@ describe('proxy-health over a Unix socket', () => {
   }, 20_000);
 });
 
-describe('plugin config schema', () => {
-  it('defaults to the keychain and the two LLM providers', () => {
-    expect(defaultConfig).toEqual({ backend: 'keychain', services: ['anthropic', 'openai'], vaultMountPath: 'secret' });
-    expect(CredentialBackend.default).toBe('keychain');
-    expect(ProxiedServices.default).toEqual(['anthropic', 'openai']);
-    expect(Value.Check(ConfigSchema, defaultConfig)).toBe(true);
-    expect(Value.Check(ConfigSchema, {})).toBe(true);
-  });
-
-  it('accepts the listed backends and refuses anything else', () => {
-    for (const backend of ['keychain', '1password', 'vault', 'encrypted-file', 'keepassxc']) {
-      expect(Value.Check(ConfigSchema, { backend })).toBe(true);
-    }
-    expect(Value.Check(ConfigSchema, { backend: 'plaintext-env' })).toBe(false);
-    expect(Value.Check(ConfigSchema, { services: 'anthropic' })).toBe(false);
-    expect(Value.Check(ConfigSchema, { services: ['anthropic', 7] })).toBe(false);
-  });
-
-  it('mergeConfig: user values win, and missing or empty services fall back to the default', () => {
-    expect(mergeConfig({})).toEqual(defaultConfig);
-    expect(mergeConfig({ backend: 'vault', vaultAddress: 'https://vault.test:8200', services: ['github'] })).toEqual({
-      backend: 'vault',
-      services: ['github'],
-      vaultMountPath: 'secret',
-      vaultAddress: 'https://vault.test:8200',
-    });
-    expect(mergeConfig({ services: undefined, vaultMountPath: 'kv' })).toEqual({ backend: 'keychain', services: ['anthropic', 'openai'], vaultMountPath: 'kv' });
-    // The default object is not handed out for mutation.
-    const merged = mergeConfig({});
-    merged.backend = 'vault';
-    expect(defaultConfig.backend).toBe('keychain');
-  });
-});
-
 describe('HttpInterceptor: fetch argument shapes', () => {
   let interceptor: HttpInterceptor;
   let originalFetch: typeof globalThis.fetch;
@@ -178,6 +141,23 @@ describe('HttpInterceptor: fetch argument shapes', () => {
     expect(calls[0].init.dispatcher).toBeDefined();
   });
 
+  it('keeps the method, headers and body of a Request object, without its key', async () => {
+    await globalThis.fetch(new Request('https://api.telegram.org/bot123/sendMessage', {
+      method: 'POST', body: '{"text":"hi"}',
+      headers: { Authorization: 'Bearer caller-token', 'X-Api-Key': 'caller-key', 'Content-Type': 'application/json' },
+    }));
+    const { method, headers, body } = calls[0].init;
+    expect(method).toBe('POST');
+    expect([...(headers as Headers).keys()]).toEqual(['content-type', 'x-aquaman-agent']);
+    expect(await new Response(body).text()).toBe('{"text":"hi"}');
+  });
+
+  it('lets the init given beside a Request object win over it', async () => {
+    await globalThis.fetch(new Request('https://api.telegram.org/bot123/x'), { method: 'DELETE', headers: { 'x-api-key': 'caller-key', accept: 'text/plain' } });
+    expect(calls[0].init.method).toBe('DELETE');
+    expect([...(calls[0].init.headers as Headers).entries()]).toEqual([['accept', 'text/plain'], ['x-aquaman-agent', 'openclaw']]);
+  });
+
   it('leaves a Request object for an unmapped host alone', async () => {
     const request = new Request('https://example.com/data');
     await globalThis.fetch(request);
@@ -203,6 +183,38 @@ describe('HttpInterceptor: fetch argument shapes', () => {
     await globalThis.fetch('https://api.telegram.org/bot123/sendMessage', {
       headers: [['AUTHORIZATION', 'Bearer caller-token'], ['x-API-key', 'caller-key'], ['Accept', 'application/json']],
     });
-    expect(calls[0].init.headers).toEqual([['Accept', 'application/json']]);
+    expect([...(calls[0].init.headers as Headers).entries()]).toEqual([['accept', 'application/json'], ['x-aquaman-agent', 'openclaw']]);
+  });
+});
+
+describe('HttpInterceptor: a request over a real Unix socket', () => {
+  it('arrives with its method, body and own headers, on the fetch of the Node that runs', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aqm-ic-'));
+    const socketPath = path.join(dir, 'p.sock');
+    const seen: Array<{ line: string; key: unknown; type: unknown; body: string }> = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        seen.push({ line: `${req.method} ${req.url}`, key: req.headers['authorization'], type: req.headers['content-type'], body });
+        res.end('{"ok":true}');
+      });
+    });
+    await new Promise<void>((r) => server.listen(socketPath, () => r()));
+    const interceptor = createHttpInterceptor({ socketPath, hostMap: new Map([['api.openai.com', 'openai']]) });
+    interceptor.activate();
+    try {
+      const url = 'https://api.openai.com/v1/responses';
+      const init = { method: 'POST', body: '{"n":1}', headers: { authorization: 'Bearer caller-token', 'content-type': 'application/json' } };
+      expect(await (await globalThis.fetch(url, init)).json()).toEqual({ ok: true });
+      expect(await (await globalThis.fetch(new Request(url, init))).json()).toEqual({ ok: true });
+      const one = { line: 'POST /openai/v1/responses', key: undefined, type: 'application/json', body: '{"n":1}' };
+      expect(seen).toEqual([one, one]);
+    } finally {
+      interceptor.deactivate();
+      server.closeAllConnections();
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

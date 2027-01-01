@@ -65,10 +65,10 @@ export function decideResolverCommand(
   const script = deps.stat(command);
   const why = `OpenClaw does not start a secrets provider whose command is not owned by you, and ${deps.nodePath} is not`;
   if (!script || !script.isFile) {
-    return { form: 'integration', problem: `${why}; the plugin's resolver was not found at ${command}`, fix: 'Run: aquaman openclaw setup   (after the plugin is installed)' };
+    return { form: 'integration', problem: `${why}; the plugin's resolver was not found at ${command}; install the plugin first`, fix: 'Run: aquaman openclaw setup' };
   }
   if (script.uid !== deps.uid) {
-    return { form: 'integration', problem: `${why}; neither is ${command}`, fix: 'Reinstall the plugin as the user that runs the gateway: openclaw plugins install clawhub:aquaman-plugin' };
+    return { form: 'integration', problem: `${why}; neither is ${command}`, fix: 'Reinstall the plugin as the user that runs the gateway: openclaw plugins install clawhub:@tech4242/aquaman-plugin' };
   }
   let madeExecutable = false;
   if ((script.mode & 0o100) === 0 || (script.mode & 0o022) !== 0) {

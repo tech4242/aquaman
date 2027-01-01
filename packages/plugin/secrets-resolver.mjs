@@ -2,10 +2,7 @@
 /**
  * SecretRef exec resolver for the aquaman OpenClaw plugin (v0.14.0+).
  *
- * Speaks the OpenClaw secret-provider exec protocol (protocolVersion 1,
- * verified against openclaw 2026.6.10 `resolveExecRefs`/`runExecResolver`;
- * re-verified 2026-08-03 against gateway/secrets docs — protocol unchanged
- * through 2026.7.2-beta):
+ * Speaks the OpenClaw secret-provider exec protocol (protocolVersion 1):
  *   stdin:  {"protocolVersion":1,"provider":"aquaman","ids":["anthropic/api_key",...]}
  *   stdout: {"protocolVersion":1,"values":{"<id>":"<value>",...},"errors":{...}}
  *
@@ -58,6 +55,7 @@ function readLoopback() {
     let inBlock = false;
     let enabled = false;
     let token = null;
+    let own = null;
     let port = DEFAULT_LOOPBACK_PORT;
     for (const rawLine of text.split('\n')) {
       const line = rawLine.replace(/\r$/, '');
@@ -70,10 +68,14 @@ function readLoopback() {
       if (enabledMatch) enabled = enabledMatch[1] === 'true';
       const tokenMatch = line.match(/^\s+token\s*:\s*["']?([A-Za-z0-9._-]+)["']?\s*$/);
       if (tokenMatch) token = tokenMatch[1];
+      const ownMatch = line.match(/^\s+openclawToken\s*:\s*["']?([A-Za-z0-9._-]+)["']?\s*$/);
+      if (ownMatch) own = ownMatch[1];
       const portMatch = line.match(/^\s+port\s*:\s*["']?(\d{1,5})["']?\s*$/);
       if (portMatch) port = Number(portMatch[1]);
     }
-    return enabled && token ? { token, port } : null;
+    // OpenClaw's own token, or the one agent hosts share when it was set up without.
+    const answer = own ?? token;
+    return enabled && answer ? { token: answer, port } : null;
   } catch {
     return null; // absent/unreadable/malformed — fall back to the placeholder
   }

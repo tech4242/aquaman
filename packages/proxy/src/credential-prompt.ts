@@ -23,7 +23,7 @@
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 
-import { polkitApprove, type PolkitAction, type PolkitCheckOptions, type PolkitOutcome } from './polkit.js';
+import { polkitDetail, POLKIT_DETAIL_MAX, polkitApprove, type PolkitAction, type PolkitCheckOptions, type PolkitOutcome } from './polkit.js';
 
 export interface PromptRequest {
   service: string;
@@ -38,6 +38,8 @@ export interface PromptRequest {
    * something different in that case, because something different happens.
    */
   routed?: boolean;
+  /** For a new value: where it is stored, when the project has a place of its own. Which project it is, is the caller's word. */
+  into?: { vault: string; at?: InVault };
   /**
    * The locator of an item that already exists in the vault, which the caller
    * asks to have read as this credential (a link). Chosen by the caller, so
@@ -80,6 +82,145 @@ export interface CredentialPrompter {
    * fixed are two sequence numbers aquaman read itself.
    */
   askAuditAccept(request: AuditAcceptRequest): Promise<PromptResult>;
+  /**
+   * Ask the human about a key of one of their projects: to move it from the
+   * project's file into the vault, to write it back there, or to type the
+   * one that replaces it. Only `replace` has anything typed.
+   */
+  askProjectKey(request: ProjectKeyRequest): Promise<PromptResult>;
+  /** Ask the human whether an agent host they cut off may use their keys again. An approval with fixed wording. */
+  askAgent(request: AgentRequest): Promise<PromptResult>;
+  /** Ask the human whether aquaman uses another vault, or stores new keys in it. An approval with fixed wording. */
+  askVault(request: VaultRequest): Promise<PromptResult>;
+}
+
+/** `vault` is aquaman's own name for a vault, with the address, file or account the settings give it. */
+export type VaultRequest = { vault: string; timeoutSeconds?: number } & (
+  | { action: 'add' } | { action: 'use' }
+  | { action: 'place'; to: InVault; from: string; /** Only the keys of this project. */ project?: string; /** Stored keys that go there as well. */ keys?: string[]; /** The settings name another server or account than when the person chose this place. */ changed?: boolean }
+  | { action: 'move'; to: InVault; from: string; key: string }
+);
+/** A place inside a vault. Its name was given by whoever made it, so it is shown as one bounded line with quotes around it. */
+export interface InVault {
+  /** What this vault calls such a place. */
+  word: string;
+  folder: string;
+  /** Empty for one that is not there yet. */
+  id: string;
+  /** The name alone does not say which one it is, so the id is shown as well. */
+  unclear?: boolean;
+  /** It is made after the yes. */
+  make?: boolean;
+}
+/** Quotes inside a name would end the ones around it. */
+const shownName = (name: string): string => displayText(name.replace(/["\u201c-\u201f\u00ab\u00bb\u2033\u2036\u301d-\u301f\uff02]/g, ' '), 64);
+const quoted = (name: string): string => `\u201c${shownName(name)}\u201d`;
+/** The id stands outside the quotes, where no name can write one. */
+const placeText = (at: InVault): string => `${at.make ? `a new ${at.word}, ` : ''}${quoted(at.folder)}${at.unclear && at.id ? `, ID ${displayText(at.id, 200)}` : ''}`;
+
+/** Whether the window could show this name as it shows one of `others`, or not as it is. */
+export function unclearName(name: string, others: string[]): boolean {
+  const seen = (text: string): string => shownName(text).normalize('NFKC').toLowerCase();
+  return shownName(name) !== name || others.some((other) => seen(other) === seen(name));
+}
+
+/** The same for a polkit prompt, which takes few characters: another one becomes a question mark. */
+const polkitText = (text: string): string => displayText(text, POLKIT_DETAIL_MAX).replace(/ \((.*)\)$/, ', $1').replace(/[^A-Za-z0-9._/:#@%+=,~ -]/g, '?');
+/** A place whose name cannot be shown as it is, is named by its id. */
+function polkitPlace(vault: string, at?: InVault): string {
+  const where = polkitText(displayPath(vault));
+  if (!at) return where;
+  const name = polkitDetail(at.folder) && at.folder.length <= 64 ? at.folder : at.make ? polkitText(at.folder) : undefined;
+  return `${at.make ? `a new ${at.word} of ` : ''}${where}: ${name === undefined ? `the ${at.word} with the ID ${at.id || 'in your settings'}` : `${name}${at.unclear && at.id ? `, ID ${at.id}` : ''}`}`.slice(0, POLKIT_DETAIL_MAX);
+}
+
+export function vaultMessage(request: VaultRequest): string {
+  const name = displayPath(request.vault);
+  if (request.action === 'place' || request.action === 'move') {
+    const { from, to: { word } } = request;
+    const keys = request.action === 'place' ? request.keys ?? [] : [];
+    const to = placeText(request.to);
+    const many = keys.length !== 1;
+    return [
+      request.action === 'move' ? `Move ${displayText(request.key, 130)} to ${to}?`
+        : request.project !== undefined ? `Store new keys of the project ${quoted(request.project)} in ${to}?` : `Store new keys in ${to}?`, '',
+      request.action === 'move' ? `In ${name}. The key is in ${quoted(from)} now.`
+        : keys.length ? `In ${name}. ${keys.length} key${many ? 's move' : ' moves'} there from ${quoted(from)}.` : `In ${name}. Keys that are stored already stay where they are.`,
+      `Anyone who can open that ${word} can read the keys in it.`,
+      ...(request.action === 'place' && request.changed ? [`Your settings name another server or account than when you chose this ${word}. The keys you have there are read from the new one from now on.`] : []),
+      ...(request.action === 'move' || keys.length ? ['', `${many && request.action === 'place' ? 'Each' : 'The'} key is checked at its new place before it is removed from the old one. Your projects and agents need no change.`] : []),
+      'Cancel if you did not expect this.', '',
+      'aquaman never asks for your login, Apple ID or password-manager password.',
+      ...(keys.length ? ['', ...keys.slice(0, SHOWN_MAX).map((k) => displayText(k, 130)), ...(keys.length > SHOWN_MAX ? [`and ${keys.length - SHOWN_MAX} more`] : [])] : []),
+    ].join('\n');
+  }
+  return [
+    ...(request.action === 'add'
+      ? [`Let aquaman use ${name} as well?`, '', `Keys that aquaman stored there before are used again, and you can have new keys stored there. Keys in your other vaults stay where they are.`]
+      : [`Store new keys in ${name}?`, '', `Keys that you move or add from now on are stored there. Keys that are stored already stay where they are.`]),
+    'Cancel if you did not expect this.', '',
+    'aquaman never asks for your login, Apple ID or password-manager password.',
+  ].join('\n');
+}
+
+/** `agent` is one of aquaman's own names for a host, never a caller's text. */
+export interface AgentRequest { agent: string; timeoutSeconds?: number }
+
+export function agentMessage(request: AgentRequest): string {
+  return [
+    `Let ${request.agent} use your keys again?`, '',
+    `You ended its access. From now on aquaman adds your stored keys to ${request.agent}'s requests again. Cancel if you did not expect this.`, '',
+    'aquaman never asks for your login, Apple ID or password-manager password.',
+  ].join('\n');
+}
+
+/** A key of a project, as the daemon itself found it in the file. */
+export interface ProjectKeyItem { name: string; file: string; project: string; service: string }
+
+export interface ProjectKeyRequest {
+  action: 'move' | 'restore' | 'replace';
+  items: ProjectKeyItem[];
+  /** For `move`: the vault the keys go to, as aquaman calls it, and the place inside it where that is not the one in the settings. */
+  vault?: string;
+  into?: InVault;
+  /** For `move`: new keys of these projects go there from now on. */
+  remember?: string[];
+  timeoutSeconds?: number;
+}
+
+/** As many lines as a dialog shows; a replaced key can be used in more places than that, and their number is said. */
+const SHOWN_MAX = 10;
+
+/** A path on one line. A long one loses its middle, so that its real end is what stands at the end. */
+function displayPath(file: string): string {
+  const clean = displayText(file, 4096);
+  return clean.length > 160 ? `${clean.slice(0, 60)}…${clean.slice(-99)}` : clean;
+}
+
+/** The text of the dialog about project keys. Names and paths come from the file system, so each is one bounded line below aquaman's own wording. */
+export function projectKeyMessage(request: ProjectKeyRequest, passwordFollows = false): string {
+  const many = request.items.length > 1;
+  const said = {
+    move: [
+      many ? `Move ${request.items.length} keys into your vault?` : 'Move this key into your vault?',
+      `${many ? 'Each key is' : 'The key is'} stored in your vault${request.vault ? ` (${displayPath(request.vault)}${request.into ? `, ${placeText(request.into)}` : ''})` : ''}, and a local token takes its place in the file. The app works as before: while aquaman runs, it adds the key to the app's requests.${request.remember?.length ? ` New keys of ${request.remember.map(quoted).join(', ')} are stored there from now on.` : ''}`,
+    ],
+    restore: [
+      many ? `Write ${request.items.length} keys back as plain text?` : 'Write this key back as plain text?',
+      `${many ? 'The keys are' : 'The key is'} written into the file again, where every program and coding agent running as you can read ${many ? 'them' : 'it'}.`,
+    ],
+    replace: [
+      'Type the new key.',
+      'It replaces the stored one, and everything that uses it goes on with the new one. The projects need no change.',
+    ],
+  }[request.action];
+  return [
+    said[0]!, '', `${said[1]!} Cancel if you did not expect this.`, '',
+    passwordFollows ? PASSWORD_FOLLOWS : 'aquaman never asks for your login, Apple ID or password-manager password.',
+    '',
+    ...request.items.slice(0, SHOWN_MAX).map((i) => `${displayText(i.name, 64)} for ${displayText(i.service, 64)}, in ${displayPath(i.file)}`),
+    ...(request.items.length > SHOWN_MAX ? [`and ${request.items.length - SHOWN_MAX} more`] : []),
+  ].join('\n');
 }
 
 export interface AuditAcceptRequest {
@@ -278,6 +419,7 @@ export function promptMessage(request: PromptRequest, kind: 'value' | 'approval'
   // Last, and one line each: everything above is aquaman's own wording.
   const reported: string[] = [];
   if (what === 'link') reported.push(`Vault item (as the caller wrote it): ${displayText(request.from!, LOCATOR_DISPLAY_MAX)}`);
+  if (what === 'value' && request.into) reported.push(`Stored in, as chosen for this project: ${displayPath(request.into.vault)}${request.into.at ? `, ${placeText(request.into.at)}` : ''}`);
   if (request.project) reported.push(`Requested from (as the caller reports it): ${displayText(request.project)}`);
   if (reported.length > 0) lines.push('', ...reported);
   return lines.join('\n');
@@ -315,16 +457,16 @@ function entered(stdout: string): PromptResult {
 }
 
 // The message reaches AppleScript as an argument, never as script text.
-const osaValue = (seconds: number) => [
+const osaValue = (seconds: number, store = 'Store in vault') => [
   'on run argv',
-  `set r to display dialog (item 1 of argv) default answer "" with hidden answer buttons {"Cancel", "Store in vault"} default button "Store in vault" with title "aquaman" giving up after ${seconds}`,
+  `set r to display dialog (item 1 of argv) default answer "" with hidden answer buttons {"Cancel", "${store}"} default button "${store}" with title "aquaman" giving up after ${seconds}`,
   'if gave up of r then error "aquaman-timeout" number 9001',
   'return text returned of r',
   'end run',
 ];
-const osaApproval = (seconds: number) => [
+const osaApproval = (seconds: number, no = 'Deny', yes = 'Allow') => [
   'on run argv',
-  `set r to display dialog (item 1 of argv) buttons {"Deny", "Allow"} default button "Deny" with title "aquaman" giving up after ${seconds}`,
+  `set r to display dialog (item 1 of argv) buttons {"${no}", "${yes}"} default button "${no}" with title "aquaman" giving up after ${seconds}`,
   'if gave up of r then error "aquaman-timeout" number 9001',
   'return button returned of r',
   'end run',
@@ -370,11 +512,34 @@ function macPrompter(defaultSeconds: number): CredentialPrompter {
       if (r.code !== 0) return failed(r);
       return r.stdout.trim() === 'Allow' ? { outcome: 'approved' } : { outcome: 'declined' };
     },
+    async askProjectKey(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      if (request.action === 'replace') {
+        const r = await run(OSASCRIPT, osaArgs(osaValue(seconds, 'Replace key'), projectKeyMessage(request)), seconds);
+        return r.code === 0 ? entered(r.stdout) : failed(r);
+      }
+      const yes = request.action === 'move' ? 'Move' : 'Write back';
+      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds, 'Cancel', yes), projectKeyMessage(request)), seconds);
+      if (r.code !== 0) return failed(r);
+      return r.stdout.trim() === yes ? { outcome: 'approved' } : { outcome: 'declined' };
+    },
+    async askVault(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds, 'Cancel', 'Allow'), vaultMessage(request)), seconds);
+      if (r.code !== 0) return failed(r);
+      return r.stdout.trim() === 'Allow' ? { outcome: 'approved' } : { outcome: 'declined' };
+    },
+    async askAgent(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      const r = await run(OSASCRIPT, osaArgs(osaApproval(seconds, 'Cancel', 'Allow'), agentMessage(request)), seconds);
+      if (r.code !== 0) return failed(r);
+      return r.stdout.trim() === 'Allow' ? { outcome: 'approved' } : { outcome: 'declined' };
+    },
   };
 }
 
 /** The box a new value is typed into. An approval is never taken from zenity: it is on whatever display this process was started with. */
-function zenityValueBox(zenity: string, defaultSeconds: number): Pick<CredentialPrompter, 'askValue'> {
+function zenityValueBox(zenity: string, defaultSeconds: number): Pick<CredentialPrompter, 'askValue' | 'askProjectKey'> {
   const display: Record<string, string> = {};
   for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) {
     const v = process.env[name];
@@ -394,6 +559,11 @@ function zenityValueBox(zenity: string, defaultSeconds: number): Pick<Credential
       const r = await run(zenity, ['--entry', '--hide-text', ...common(seconds), `--text=${entryText(promptMessage(request, 'value', true))}`], seconds, display);
       return r.code === 0 ? entered(r.stdout) : failed(r);
     },
+    async askProjectKey(request) {
+      const seconds = request.timeoutSeconds ?? defaultSeconds;
+      const r = await run(zenity, ['--entry', '--hide-text', ...common(seconds), `--text=${entryText(projectKeyMessage(request, true))}`], seconds, display);
+      return r.code === 0 ? entered(r.stdout) : failed(r);
+    },
   };
 }
 
@@ -408,7 +578,7 @@ function zenityValueBox(zenity: string, defaultSeconds: number): Pick<Credential
  */
 export function polkitPrompter(
   defaultSeconds: number,
-  valueBox: Pick<CredentialPrompter, 'askValue'> | undefined,
+  valueBox: Pick<CredentialPrompter, 'askValue' | 'askProjectKey'> | undefined,
   approve: (options: PolkitCheckOptions) => Promise<PolkitOutcome> = polkitApprove,
 ): CredentialPrompter {
   const ask = async (action: PolkitAction, details: Record<string, string>, seconds: number | undefined, internalAgent = false): Promise<PromptResult> =>
@@ -444,12 +614,44 @@ export function polkitPrompter(
       : ask('service-oauth', { service: request.service, to: request.upstream, token: request.tokenUrl }, request.timeoutSeconds),
     // Asked by the command itself, which has the terminal when there is one.
     askAuditAccept: (request) => ask('audit-accept', { log: Number.isSafeInteger(request.entries) ? String(request.entries) : 'unknown' }, request.timeoutSeconds, process.stdin.isTTY === true),
+    askVault(request) {
+      if (request.action === 'add' || request.action === 'use') return ask(request.action === 'add' ? 'vault-add' : 'vault-use', { vault: polkitPlace(request.vault) }, request.timeoutSeconds);
+      const vault = polkitPlace(request.action === 'place' && request.changed ? `${displayPath(request.vault)}, changed since you agreed to it` : request.vault, request.to);
+      if (request.action === 'move') return ask('vault-move', { key: request.key, vault }, request.timeoutSeconds);
+      if (request.project !== undefined) return ask('vault-project', { project: request.project, vault }, request.timeoutSeconds);
+      const { keys = [] } = request;
+      if (!keys.length) return ask('vault-choose', { vault }, request.timeoutSeconds);
+      const names = keys.slice(0, 3).map((k) => polkitText(k).slice(0, 50)).join(', ') + (keys.length > 3 ? ` and ${keys.length - 3} more` : '');
+      return ask('vault-place', { vault, keys: names, from: polkitText(request.from) }, request.timeoutSeconds);
+    },
+    askAgent: (request) => ask('agent-on', { agent: request.agent }, request.timeoutSeconds),
+    async askProjectKey(request) {
+      if (request.action === 'replace') {
+        if (!valueBox) return { outcome: 'unavailable', reason: 'a new value cannot be typed into a dialog here (no desktop session with zenity)' };
+        const typed = await valueBox.askProjectKey(request);
+        if (typed.outcome !== 'entered') return typed;
+        const item = request.items[0]!;
+        const others = new Set(request.items.map((i) => i.project)).size - 1;
+        const approved = await ask('key-replace', { service: item.service, project: item.project + (others > 0 ? ` and ${others} more` : '') }, request.timeoutSeconds);
+        return approved.outcome === 'approved' ? typed : approved;
+      }
+      for (const project of request.remember ?? []) {
+        const one = await ask('vault-project', { project, vault: polkitPlace(request.vault!, request.into) }, request.timeoutSeconds);
+        if (one.outcome !== 'approved') return one;
+      }
+      // One password per key: the prompt names one file, and an approval is for what it named.
+      for (const { name, file, service } of request.items) {
+        const one = await ask(request.action === 'restore' ? 'key-restore' : 'key-move', request.action === 'restore' ? { name, file } : { name, file, service, vault: polkitPlace(request.vault ?? 'your vault', request.into) }, request.timeoutSeconds);
+        if (one.outcome !== 'approved') return one;
+      }
+      return { outcome: 'approved' };
+    },
   };
 }
 
 function unavailablePrompter(reason: string): CredentialPrompter {
   const result: PromptResult = { outcome: 'unavailable', reason };
-  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result, askService: async () => result, askAuditAccept: async () => result };
+  return { askValue: async () => result, askApproval: async () => result, askLoginItem: async () => result, askService: async () => result, askAuditAccept: async () => result, askProjectKey: async () => result, askAgent: async () => result, askVault: async () => result };
 }
 
 /** The dialog mechanism for this machine, or one that always answers `unavailable`. */

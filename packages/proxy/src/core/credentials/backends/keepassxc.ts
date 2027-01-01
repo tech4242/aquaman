@@ -47,7 +47,7 @@ export class KeePassXCStore implements CredentialStore {
         const mod: any = await import('kdbxweb');
         this.kdbxweb = mod.default || mod;
       } catch {
-        throw new Error('kdbxweb not available - install with: npm install kdbxweb argon2');
+        throw new Error('KeePassXC needs two more packages, beside an aquaman installed with npm: npm install -g aquaman-proxy kdbxweb argon2');
       }
 
       // Wire up argon2 for KDBX 4 support

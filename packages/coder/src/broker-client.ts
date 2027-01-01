@@ -19,10 +19,14 @@ export function aquamanConfigDir(): string {
   return process.env['AQUAMAN_CONFIG_DIR'] || path.join(os.homedir(), '.aquaman');
 }
 
+/** Who asks, in the command's own words: for the log, and no proof of anything. `run` is the same for all keys of one command. */
+export interface AskedBy { agent?: string; project?: string; run?: string }
+
 export interface BrokerResolveOptions {
   service: string;
   key: string;
   ttlSeconds?: number;
+  by?: AskedBy;
 }
 
 export interface BrokerResolveResult {
@@ -62,7 +66,7 @@ export class BrokerError extends Error {
 /**
  * An agent host's sandbox denies Unix-socket connects it has not been told to
  * allow, and the kernel reports that as EPERM (macOS Seatbelt) or
- * EACCES/EPERM (Linux seccomp). Say so, for both hosts, instead of surfacing a
+ * EACCES/EPERM (Linux seccomp). Say so, for each host, instead of surfacing a
  * bare errno: the command cannot tell which host it runs under.
  */
 export function sandboxSocketHint(socketPath: string): string {
@@ -73,9 +77,14 @@ export function sandboxSocketHint(socketPath: string): string {
     `in sandbox.network.allowUnixSockets); on Linux/WSL2 its sandbox can only allow it with ` +
     `sandbox.network.allowAllUnixSockets: true, which opens every Unix socket to sandboxed commands. ` +
     `Under Codex, the sandbox blocks the socket unless a permissions profile allows it ` +
-    `(network.enabled = true plus unix_sockets); run \`aquaman coder setup codex\` for the snippet.`
+    `(network.enabled = true); run \`aquaman coder setup codex\` for the snippet. ` +
+    `Under Antigravity, Grok Build and Copilot CLI no setting opens a single socket: run the command again outside ` +
+    `the sandbox (in Antigravity, BypassSandbox: true), which the user is asked about.`
   );
 }
+
+/** `routed`: the project sends requests through the proxy with it and never gets the value, which is another approval. */
+export interface AskedRef { service: string; key: string; routed?: boolean }
 
 export class BrokerClient {
   private socketPath: string;
@@ -95,6 +104,7 @@ export class BrokerClient {
       service: opts.service,
       key: opts.key,
       ttl_seconds: opts.ttlSeconds,
+      by: opts.by,
     });
 
     const { statusCode, payload } = await this.request('POST', '/broker/resolve', body);
@@ -125,7 +135,7 @@ export class BrokerClient {
    * For each reference, whether a resolve would return a value right now.
    * No values travel. Throws when the proxy cannot answer the question.
    */
-  async available(refs: Array<{ service: string; key: string }>): Promise<boolean[]> {
+  async available(refs: AskedRef[]): Promise<boolean[]> {
     return (await this.availability(refs)).available;
   }
 
@@ -134,7 +144,7 @@ export class BrokerClient {
    * because a person has to unlock it (`aquaman unlock`), not because
    * nothing is stored, and the two have different fixes.
    */
-  async availability(refs: Array<{ service: string; key: string }>): Promise<{ available: boolean[]; locked: boolean; fix?: string; unapproved?: string[] }> {
+  async availability(refs: AskedRef[]): Promise<{ available: boolean[]; locked: boolean; fix?: string; unapproved?: string[] }> {
     const { statusCode, payload } = await this.request('POST', '/broker/available', JSON.stringify({ refs }));
     let json: any;
     try {
@@ -161,7 +171,7 @@ export class BrokerClient {
    * holds other variables the program needs to start (for an AWS client, a
    * placeholder secret access key), none of them a stored value.
    */
-  async route(ref: { service: string; key: string }): Promise<{ url: string; token: string; env: Record<string, string> }> {
+  async route(ref: { service: string; key: string; by?: AskedBy }): Promise<{ url: string; token: string; env: Record<string, string> }> {
     const { statusCode, payload } = await this.request('POST', '/broker/route', JSON.stringify(ref));
     let json: any;
     try {

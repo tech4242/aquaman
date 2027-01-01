@@ -18,7 +18,7 @@
  * and should not extend credential residency.
  */
 
-import type { CredentialStore, ParsedLocator, SessionAdoption, VaultState } from './store.js';
+import type { CredentialStore, ParsedLocator, SessionAdoption, VaultFolders, VaultState } from './store.js';
 
 interface CacheEntry {
   value: string;
@@ -117,7 +117,18 @@ export class CachingStore implements CredentialStore {
   /** Reads of the backend that have not finished, by reference, link and cache generation. */
   private readonly flights = new Map<string, Promise<string | null>>();
 
+  get vaults(): CredentialStore['vaults'] { return this.inner.vaults; }
+
+  /** A place in the same vault has a cache of its own, under the same rules. */
+  get folders(): VaultFolders | undefined {
+    const { folders } = this.inner;
+    return folders && { word: folders.word, list: () => folders.list(), home: (all) => folders.home(all), ...(folders.make ? { make: (name: string) => folders.make!(name) } : {}),
+      open: (id) => new CachingStore(folders.open(id), this.ttlMs / 1000) };
+  }
+
   async get(service: string, key: string): Promise<string | null> {
+    // An added vault keeps its own values, for as long as its own rules say.
+    if (this.inner.vaults && this.linkStamp(service, key) === '' && await this.inner.vaults.keptBelow(service, key)) return this.inner.get(service, key);
     const k = this.cacheKey(service, key);
     if (this.cache.has(k) || this.misses.has(k)) await this.confirmSession();
     const entry = this.cache.get(k);
@@ -177,6 +188,7 @@ export class CachingStore implements CredentialStore {
    * read it: the audit anchor.
    */
   async getFresh(service: string, key: string): Promise<string | null> {
+    if (this.inner.vaults && this.linkStamp(service, key) === '' && await this.inner.vaults.keptBelow(service, key)) return this.inner.getFresh ? this.inner.getFresh(service, key) : this.inner.get(service, key);
     this.generation++;
     this.cache.delete(this.cacheKey(service, key));
     this.misses.delete(this.cacheKey(service, key));
@@ -196,8 +208,8 @@ export class CachingStore implements CredentialStore {
     return this.get(service, key);
   }
 
-  async set(service: string, key: string, value: string, metadata?: Record<string, string>): Promise<void> {
-    await this.inner.set(service, key, value, metadata);
+  async set(service: string, key: string, value: string, metadata?: Record<string, string>, place?: string): Promise<void> {
+    await this.inner.set(service, key, value, metadata, place);
     this.generation++;
     this.cache.delete(this.cacheKey(service, key));
     this.misses.delete(this.cacheKey(service, key));
@@ -210,7 +222,7 @@ export class CachingStore implements CredentialStore {
     return deleted;
   }
 
-  async list(service?: string): Promise<Array<{ service: string; key: string; linked?: string }>> {
+  async list(service?: string): ReturnType<CredentialStore['list']> {
     return this.inner.list(service);
   }
 

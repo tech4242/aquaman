@@ -8,8 +8,7 @@
  * provider env vars it already understands (`ANTHROPIC_BASE_URL`,
  * `OPENAI_BASE_URL`) plus a placeholder api_key that equals the loopback token.
  *
- * Hermes path conventions (verified against hermes_cli/runtime_provider.py and
- * agent/anthropic_adapter.py):
+ * Hermes path conventions:
  *   - Anthropic: base_url must end with `/anthropic`. Hermes special-cases that
  *     suffix into `anthropic_messages` api_mode; the Anthropic SDK then appends
  *     `/v1/messages`, yielding `/anthropic/v1/messages` at the proxy.
@@ -111,8 +110,8 @@ export function getHermesEnvPath(homeDir: string, profile?: string): string {
  * declared to the daemon's broker and approved by a person (`aquaman request`),
  * and `aquaman hermes doctor` uses this to say which ones aren't.
  */
-export function hermesSecretSourceRefs(homeDir: string = os.homedir()): { path: string; refs: string[]; error?: string } {
-  const configPath = path.join(process.env['HERMES_HOME'] || path.join(homeDir, '.hermes'), 'config.yaml');
+export function hermesSecretSourceRefs(homeDir: string = os.homedir(), stateDir: string = process.env['HERMES_HOME'] || path.join(homeDir, '.hermes')): { path: string; refs: string[]; off?: true; error?: string } {
+  const configPath = path.join(stateDir, 'config.yaml');
   let raw: string;
   try {
     raw = fs.readFileSync(configPath, 'utf-8');
@@ -124,7 +123,7 @@ export function hermesSecretSourceRefs(homeDir: string = os.homedir()): { path: 
   try {
     parsed = parseYaml(raw);
   } catch (err: any) {
-    return { path: configPath, refs: [], error: `cannot parse ${configPath}: ${err?.message ?? err}` };
+    return { path: configPath, refs: [], error: `${configPath} is not valid YAML${err?.linePos?.[0]?.line ? `, line ${err.linePos[0].line}` : ''}` };
   }
   const env = parsed?.secrets?.aquaman?.env;
   const refs = new Set<string>();
@@ -134,14 +133,15 @@ export function hermesSecretSourceRefs(homeDir: string = os.homedir()): { path: 
       if (typeof ref === 'string' && parseAquamanRef(ref)) refs.add(ref);
     }
   }
-  return { path: configPath, refs: [...refs].sort() };
+  // Hermes starts a secret source only where it is switched on.
+  return { path: configPath, refs: [...refs].sort(), ...(refs.size > 0 && !parsed.secrets.aquaman.enabled ? { off: true as const } : {}) };
 }
 
 /**
  * The first Hermes whose `hermes config set` stores every UPPER_SNAKE name in
  * the profile's `.env`. An earlier one stores only names it lists or that end
  * in `_API_KEY`, `_TOKEN` or `_SECRET` there and puts the rest at the top of
- * `config.yaml` (run on 0.19.0: `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and
+ * `config.yaml` (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and
  * `AQUAMAN_LOOPBACK_URL` land in `config.yaml`), so for those versions the
  * settings are shown for a person to add and no command is run.
  */

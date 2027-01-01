@@ -3,14 +3,19 @@
  *
  * Focus on pickProxyEnv (v0.11.5 ClawScan ASI03 + ASI05 mitigation):
  * the spawned aquaman proxy must NOT inherit arbitrary parent-process
- * env vars; only an explicit allowlist + AQUAMAN_/VAULT_/BW_ prefix
- * families reach it.
+ * env vars; only a list of names, and aquaman's and the vault tools' own
+ * prefixes, reach it.
  */
 
 import { describe, it, expect } from 'vitest';
 import { pickProxyEnv } from '../../packages/plugin/src/proxy-manager.js';
 
 describe('pickProxyEnv', () => {
+  it('says which OpenClaw it is and whether its config may be changed, and no secret of the gateway', () => {
+    const which = { OPENCLAW_STATE_DIR: '/s', OPENCLAW_CONFIG_PATH: '/s/openclaw.json', OPENCLAW_CONFIG_READONLY: '1', OPENCLAW_NIX_MODE: '1' };
+    expect(pickProxyEnv({ ...which, OPENCLAW_GATEWAY_TOKEN: 'made-up', OPENCLAW_GATEWAY_PASSWORD: 'made-up' })).toEqual(which);
+  });
+
   it('forwards process basics (HOME, PATH, USER, SHELL, TMPDIR, LOGNAME)', () => {
     const out = pickProxyEnv({
       HOME: '/home/test',
@@ -41,13 +46,18 @@ describe('pickProxyEnv', () => {
     expect(out.LC_MESSAGES).toBe('C');
   });
 
-  it('forwards Node basics (NODE_ENV, NODE_PATH)', () => {
-    const out = pickProxyEnv({
+  it('forwards what each vault tool needs to reach its vault', () => {
+    const env = {
       NODE_ENV: 'production',
-      NODE_PATH: '/usr/lib/node_modules',
-    });
-    expect(out.NODE_ENV).toBe('production');
-    expect(out.NODE_PATH).toBe('/usr/lib/node_modules');
+      OP_SERVICE_ACCOUNT_TOKEN: 'ops_x', OP_CONNECT_HOST: 'http://c', KEEPER_CONFIG: '/k', KSM_TOKEN: 'k', BITWARDENCLI_APPDATA_DIR: '/b',
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', DISPLAY: ':0', XDG_RUNTIME_DIR: '/run/user/1000',
+      HTTPS_PROXY: 'http://proxy:3128', no_proxy: 'localhost', NODE_EXTRA_CA_CERTS: '/ca.pem', SSL_CERT_FILE: '/ca.pem',
+    };
+    expect(pickProxyEnv(env)).toEqual(env);
+  });
+
+  it.each(['NODE_PATH', 'NODE_OPTIONS', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES'])('does not forward %s, which makes a process load code', (name) => {
+    expect(pickProxyEnv({ [name]: '/x' })).toEqual({});
   });
 
   it('forwards AQUAMAN_*, VAULT_*, BW_* prefix families', () => {

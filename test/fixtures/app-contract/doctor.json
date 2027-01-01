@@ -1,0 +1,49 @@
+{
+  "v": 1,
+  "version": "2.0.0",
+  "ok": false,
+  "checks": [
+    {
+      "result": "ok",
+      "text": "Loopback listener enabled (http://127.0.0.1:64399)",
+      "fix": []
+    },
+    {
+      "result": "ok",
+      "text": "Loopback token configured",
+      "fix": []
+    },
+    {
+      "result": "ok",
+      "text": "Loopback listener responding to /_health",
+      "fix": []
+    },
+    {
+      "result": "problem",
+      "text": "Hermes .env does not point at the proxy: AQUAMAN_LOOPBACK_URL, OPENAI_BASE_URL, OPENAI_API_KEY missing or set to something else (/Users/ada/.hermes/.env)",
+      "fix": [
+        "aquaman hermes setup"
+      ]
+    },
+    {
+      "result": "ok",
+      "text": "No managed-scope override of aquaman env vars",
+      "fix": []
+    },
+    {
+      "result": "problem",
+      "text": "Vault backend \"encrypted-file\" failed: encryptionPassword required for encrypted-file backend",
+      "fix": []
+    },
+    {
+      "result": "note",
+      "text": "No aquaman secret-source bindings in /Users/ada/.hermes/config.yaml (optional)",
+      "fix": []
+    },
+    {
+      "result": "ok",
+      "text": "Hermes 0.23.1 is installed",
+      "fix": []
+    }
+  ]
+}

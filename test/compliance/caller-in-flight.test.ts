@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import { createCredentialProxy, createBrokerScope, createServiceRegistry, type CredentialProxy, type RequestInfo } from 'aquaman-proxy';
 import { MemoryStore } from 'aquaman-core';
+import { ProjectTokens } from '../../packages/proxy/src/core/credentials/project-tokens.js';
 import { IN_FLIGHT_MAX } from '../../packages/proxy/src/daemon.js';
 import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js';
 
@@ -27,7 +28,7 @@ describe('requests under way, per caller', () => {
   let log: RequestInfo[];
   const agent = new http.Agent({ keepAlive: false, maxSockets: Infinity });
 
-  const start = async (maxRequestsInFlight?: number) => {
+  const start = async (maxRequestsInFlight?: number, projectTokens?: ProjectTokens, requestTimeout?: number) => {
     const registry = createServiceRegistry();
     registry.override('github', { upstream: `http://127.0.0.1:${upstreamPort}` });
     registry.override('stripe', { upstream: `http://127.0.0.1:${upstreamPort}` });
@@ -37,6 +38,7 @@ describe('requests under way, per caller', () => {
       store,
       serviceRegistry: registry,
       allowedServices: ['github'],
+      ...(projectTokens ? { projectTokens } : {}), ...(requestTimeout ? { requestTimeout } : {}),
       broker: { ...scope, routedRefs: () => new Set(['aquaman://stripe/secret_key']) },
       loopback: { port: 0, token: TOKEN, host: '127.0.0.1', ...(maxRequestsInFlight ? { maxRequestsInFlight } : {}) },
       onRequest: (info) => { log.push(info); },
@@ -73,6 +75,8 @@ describe('requests under way, per caller', () => {
     upstream = http.createServer((req, res) => {
       res.setHeader('Content-Type', 'application/json');
       if (req.url?.includes('/slow')) held.push(res);
+      else if (req.url?.includes('/breaks')) { res.write('{"half":'); setTimeout(() => req.socket.destroy(), 30); }
+      else if (req.url?.includes('/switch')) req.socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n');
       else res.end('{"ok":true}');
     });
     await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
@@ -165,6 +169,38 @@ describe('requests under way, per caller', () => {
       status = (await send(TOKEN, '/github/fast')).status;
     }
     expect(status).toBe(200);
+  }, 60_000);
+
+  it('a client that left while the tokens were read leaves no place taken', async () => {
+    const { token } = await new ProjectTokens(store).make({ project: 'p', file: '/p/.env', name: 'GITHUB_TOKEN', service: 'github', key: 'token', address: 'GITHUB_API_URL' });
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    const slow = new Proxy(store, { get: (of, name) => {
+      const v = Reflect.get(of, name);
+      if (name === 'get') return async (...a: [string, string]) => { if (a[0] === 'aquaman_internal') await gate; return of.get(...a); };
+      return typeof v === 'function' ? v.bind(of) : v;
+    } });
+    await start(2, new ProjectTokens(slow));
+    const [host, port] = proxy.getLoopbackAddress()!.split(':');
+    for (let i = 0; i < 2; i++) {
+      const req = http.request({ host, port: Number(port), path: '/github/fast', agent, headers: { authorization: `Bearer ${token}` } });
+      req.on('error', () => { /* destroyed below */ });
+      req.end();
+      await new Promise((r) => setTimeout(r, 50));
+      req.destroy();
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    open();
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await send(token, '/github/fast')).status).toBe(200);
+  }, 60_000);
+
+  it.each([['an answer that breaks off', '/github/breaks'], ['an answer in another protocol', '/github/switch']])('%s ends for the client too, and has one outcome', async (_what, path) => {
+    await start(1);
+    const said = await Promise.race([fetch(`http://${proxy.getLoopbackAddress()}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } }).then(async (r) => { await r.text(); return r.status; }).catch(() => 'cut'), new Promise((r) => setTimeout(() => r('still waiting'), 3000))]);
+    expect(['cut', 502]).toContain(said);
+    await until(() => log.filter((e) => e.phase === 'outcome').length === 1);
+    expect((await send(TOKEN, '/github/fast')).status).toBe(200);
   }, 60_000);
 
   it('the operator\'s socket is not counted', async () => {

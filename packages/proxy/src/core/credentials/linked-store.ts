@@ -156,6 +156,8 @@ export class LinkedStore implements CredentialStore {
     return locator ? `${locator}\u0000${this.generation}` : '';
   }
 
+  get vaults(): CredentialStore['vaults'] { return this.inner.vaults; }
+
   /** The backend's own item name, passed through. Links play no part in it. */
   get itemIdentity(): CredentialStore['itemIdentity'] {
     return this.inner.itemIdentity ? (service, key) => this.inner.itemIdentity!(service, key) : undefined;
@@ -187,6 +189,10 @@ export class LinkedStore implements CredentialStore {
   async get(service: string, key: string): Promise<string | null> {
     const link = this.locatorOf(service, key);
     return link ? this.readLink(service, key, link) : this.inner.get(service, key);
+  }
+
+  async getFresh(service: string, key: string): Promise<string | null> {
+    return this.locatorOf(service, key) || !this.inner.getFresh ? this.get(service, key) : this.inner.getFresh(service, key);
   }
 
   async exists(service: string, key: string): Promise<boolean> {
@@ -231,6 +237,7 @@ export class LinkedStore implements CredentialStore {
   /** Drop the approvals held in memory; the next linked read asks the vault for the record. */
   forgetApprovals(): void {
     this.approvals.forget();
+    this.inner.vaults?.forget();
     this.generation++;
   }
 
@@ -238,12 +245,12 @@ export class LinkedStore implements CredentialStore {
     return this.inner.forgetSession ? () => this.inner.forgetSession!() : undefined;
   }
 
-  async set(service: string, key: string, value: string, metadata?: Record<string, string>): Promise<void> {
+  async set(service: string, key: string, value: string, metadata?: Record<string, string>, place?: string): Promise<void> {
     const link = this.locatorOf(service, key);
     if (link) {
       throw new Error(`${service}/${key} is linked to ${link}, an item aquaman did not create and does not write to. To store a value here instead, first run: aquaman credentials unlink ${service}/${key}`);
     }
-    return this.inner.set(service, key, value, metadata);
+    return this.inner.set(service, key, value, metadata, place);
   }
 
   async delete(service: string, key: string): Promise<boolean> {
@@ -254,9 +261,9 @@ export class LinkedStore implements CredentialStore {
     return this.inner.delete(service, key);
   }
 
-  async list(service?: string): Promise<Array<{ service: string; key: string; linked?: string }>> {
+  async list(service?: string): ReturnType<CredentialStore['list']> {
     const links = this.current();
-    const out: Array<{ service: string; key: string; linked?: string }> = [];
+    const out: Awaited<ReturnType<CredentialStore['list']>> = [];
     for (const cred of await this.inner.list(service)) {
       if (!links.has(`${cred.service}/${cred.key}`)) out.push(cred);
     }

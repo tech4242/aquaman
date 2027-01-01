@@ -8,8 +8,7 @@
  * Keeper Secrets Manager (the KSM SDK) would avoid the CLI but needs the
  * Business Secrets Manager add-on, so it is not used here (issue #67).
  *
- * Behavior verified against Commander source (v18.1.5, faef1b3), not yet
- * against a live account:
+ * How Commander behaves:
  *   - `keeper --batch-mode get <UID> --format json|password`: folder JSON lists
  *     `records[{record_uid, record_name}]`; `password` prints only the password.
  *   - `keeper --batch-mode -` reads commands from stdin and exits non-zero on
@@ -28,9 +27,10 @@
  * same-titled record elsewhere in the vault is never read.
  */
 
+import { displayable } from '../displayable.js';
 import { spawnSync } from 'node:child_process';
 import { vaultCliEnv, pinnedPath, runTool, ToolQueue } from '../vault-cli.js';
-import type { CredentialStore } from '../store.js';
+import type { CredentialStore, VaultFolder, VaultFolders } from '../store.js';
 import type { ParsedLocator } from '../links.js';
 
 export interface KeeperStoreOptions {
@@ -58,11 +58,6 @@ const KEEPER_UID = /^[A-Za-z0-9_-]{16,32}$/;
  */
 function uidWithFlags(uid: string, flags: string[]): string[] {
   return uid.startsWith('-') ? [...flags, '--', uid] : [uid, ...flags];
-}
-
-/** A name from Keeper for an error message: one bounded line of printable ASCII. */
-function displayable(text: string): string {
-  return text.replace(/[^\x20-\x7e]/g, '?').slice(0, 80);
 }
 
 export function keeperTitle(service: string, key: string): string {
@@ -158,6 +153,20 @@ export class KeeperStore implements CredentialStore {
   private readonly tools = new ToolQueue();
   /** A write is several Commander runs; two writes do not run into each other. */
   private readonly writes = new ToolQueue();
+
+  readonly folders: VaultFolders = {
+    word: 'folder',
+    list: async () => {
+      const all = JSON.parse(await this.run(['ls', '-f', '-R', '--format', 'json'])) as Array<{ type?: unknown; uid?: unknown; name?: unknown }>;
+      // A UID goes on a command line, so one that is none is left out.
+      return all.flatMap((f): VaultFolder[] => (f.type === 'folder' && typeof f.uid === 'string' && KEEPER_UID.test(f.uid) ? [{ id: f.uid, name: String(f.name ?? f.uid) }] : []));
+    },
+    home: (all) => all.find((f) => f.id === this.folderUid),
+    open: (id) => {
+      if (!KEEPER_UID.test(id)) throw new Error('That is not the UID of a Keeper folder');
+      return Object.assign(Object.create(this) as KeeperStore, { folderUid: id });
+    },
+  };
 
   /** Records in the aquaman folder, by title. */
   private async records(): Promise<Map<string, string[]>> {

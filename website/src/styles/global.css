@@ -1,5 +1,6 @@
 @import '@fontsource-variable/instrument-sans';
 @import '@fontsource-variable/jetbrains-mono';
+@import '@fontsource/press-start-2p/latin-400.css';
 
 :root {
   --bg: #f2f5f4;
@@ -17,14 +18,14 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0c1f23;
-    --surface: #12292e;
-    --ink: #e4eeec;
-    --muted: #9bb0af;
-    --line: #24424a;
+    --bg: #0b1f3d;
+    --surface: #102a50;
+    --ink: #e6eefb;
+    --muted: #9fb4d0;
+    --line: #24426a;
     --accent: #5cc6c9;
     --secret: #e8a84a;
-    --code-bg: #153238;
+    --code-bg: #13305a;
   }
   .astro-code,
   .astro-code span {
@@ -59,9 +60,11 @@ h1, h2, h3 { line-height: 1.15; letter-spacing: -0.015em; text-wrap: balance; }
 
 .wrap { max-width: 76rem; margin: 0 auto; padding: 0 1.25rem; }
 
-.site-header { border-bottom: 1px solid var(--line); }
-.site-header .wrap { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1.75rem; padding-block: 1rem; }
-.wordmark { font-weight: 700; font-size: 1.2rem; letter-spacing: -0.03em; color: var(--ink); text-decoration: none; }
+.site-header { background: linear-gradient(100deg, #251c54, #4d2a6e 60%, #97407c); border-bottom: 4px solid #ffd9b0; color: #fff; --ink: #fff; --bg: #251c54; --line: #ffffff45; --muted: #ffffffa0; --accent: #45e0d6; }
+.site-header .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1.75rem; padding-block: 1rem; }
+.wordmark { font: 400 0.875rem 'Press Start 2P', var(--mono); color: var(--ink); text-decoration: none; }
+.version { margin-left: -0.9rem; border: 1px solid var(--line); border-radius: 99px; padding: 0.1rem 0.55rem; font-size: 0.75rem; font-weight: 600; color: var(--ink); text-decoration: none; }
+.version:hover { border-color: var(--accent); }
 .site-header nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.4rem; margin-left: auto; font-size: 0.95rem; }
 .site-header nav a { color: var(--ink); text-decoration: none; }
 .site-header nav a:hover, .site-header nav a[aria-current='page'] { text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 2px; }
@@ -123,7 +126,8 @@ h1, h2, h3 { line-height: 1.15; letter-spacing: -0.015em; text-wrap: balance; }
 .nav-toggle { position: absolute; opacity: 0; pointer-events: none; }
 .nav-button { display: none; }
 @media (max-width: 46rem) {
-  .site-header .wrap { align-items: center; }
+  .site-header .wrap { padding-inline: 20px; column-gap: 0.9rem; }
+  .version { margin-left: 0; }
   .nav-button { display: inline-block; margin-left: auto; border: 1px solid var(--line); border-radius: 6px; padding: 0.3rem 0.8rem; cursor: pointer; font-size: 0.95rem; }
   .nav-toggle:focus-visible + .nav-button { outline: 2px solid var(--accent); outline-offset: 3px; }
   .nav-toggle:checked + .nav-button { background: var(--ink); color: var(--bg); border-color: var(--ink); }
@@ -136,66 +140,6 @@ h1, h2, h3 { line-height: 1.15; letter-spacing: -0.015em; text-wrap: balance; }
 .wordmark { display: inline-flex; align-items: center; gap: 0.5rem; }
 .wordmark .sprite { display: block; image-rendering: pixelated; }
 
-/* The reference diagram (src/lib/diagram.mjs). It carries its own colours, so it reads the same on the home page's water and on a guide in either theme. */
-.dia { --d-ink: #0b2a3a; --d-foam: #d9f5ec; --d-aqua: #3fc1c0; --d-y: #ffd23f; --d-px: 4px;
-  display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.8fr) minmax(0, 1.1fr) minmax(0, 0.8fr) minmax(0, 1fr); align-items: center; margin: 2rem 0 0; font-family: var(--sans); }
-.dia-box { position: relative; background: var(--d-foam); color: var(--d-ink); border: var(--d-px) solid var(--d-ink); padding: 1.35rem 1.2rem 1.1rem;
-  box-shadow: inset 0 0 0 var(--d-px) var(--d-foam), inset 0 0 0 calc(var(--d-px) * 2) var(--d-ink), 8px 8px 0 var(--d-ink); }
-.dia-box.dia-me { background: var(--d-y); box-shadow: inset 0 0 0 var(--d-px) var(--d-y), inset 0 0 0 calc(var(--d-px) * 2) var(--d-ink), 8px 8px 0 var(--d-ink); }
-.dia .dia-box h3 { font-family: var(--sans); font-size: 1rem; line-height: 1.3; font-weight: 700; margin: 0 0 0.5rem; color: var(--d-ink); }
-/* The home page has the pixel face loaded; guides do not. */
-.gb .dia .dia-box h3 { font-family: 'Press Start 2P', var(--mono); font-size: 0.72rem; line-height: 1.5; font-weight: 400; margin-bottom: 0.6rem; }
-.dia .dia-box p { margin: 0; font-size: 0.94rem; line-height: 1.4; max-width: none; color: var(--d-ink); }
-.dia .dia-box code { display: block; margin-top: 0.6rem; padding: 0.5rem 0.6rem; background: var(--d-ink); color: var(--d-foam); font: 500 0.72rem/1.6 var(--mono); overflow-wrap: anywhere; border-radius: 0; }
-.dia .dia-box code b { color: var(--d-y); font-weight: 500; }
-.dia .dia-box code i { color: var(--d-aqua); font-style: normal; }
-.dia-art { position: absolute; right: 0.9rem; image-rendering: pixelated; }
-.dia-octopus { top: -2.1rem; height: 3.5rem; }
-.dia-chest { top: -1.6rem; height: 2.75rem; }
-.dia-arrow { position: relative; height: var(--d-px); margin: 0 6px 0 14px; background: currentColor; }
-.dia-arrow::after { content: ''; position: absolute; right: -2px; top: -8px; border: 10px solid transparent; border-right: 0; border-left-color: currentColor; }
-.dia-arrow span, .dia-arrow small { position: absolute; left: 0; right: 10px; text-align: center; line-height: 1.3; }
-.dia-arrow span { bottom: 14px; font-size: 0.84rem; font-weight: 600; }
-.dia-arrow small { top: 16px; font-size: 0.75rem; opacity: 0.85; }
-.dia-up { grid-column: 3; justify-self: center; position: relative; width: var(--d-px); height: 54px; margin-top: 8px; background: currentColor; }
-.dia-up::before { content: ''; position: absolute; left: -8px; top: -2px; border: 10px solid transparent; border-top: 0; border-bottom-color: currentColor; }
-.dia-up span { position: absolute; right: 18px; top: 12px; width: 11.5rem; text-align: right; font-size: 0.84rem; font-weight: 600; line-height: 1.3; }
-.dia-vault { grid-column: 3; }
-.dia-note { margin: 1.6rem 0 0; }
-/* The overview diagram (overviewDiagramHtml): vault, daemon, three hand-offs, top to bottom. */
-.dia-over { --d-ink: #0b2a3a; --d-foam: #d9f5ec; --d-aqua: #3fc1c0; --d-y: #ffd23f; --d-px: 4px; margin: 2rem 0 0; font-family: var(--sans); display: grid; justify-items: center; }
-.dia-over .dia-box { width: 100%; }
-.dia-over .dia-box h3 { font-family: var(--sans); font-size: 1rem; line-height: 1.3; font-weight: 700; margin: 0 0 0.5rem; color: var(--d-ink); }
-.dia-over .dia-box p { margin: 0; font-size: 0.94rem; line-height: 1.4; max-width: none; color: var(--d-ink); }
-.dia-over .dia-box code { background: none; padding: 0; color: var(--d-ink); font: 600 0.8rem/1.4 var(--mono); border-radius: 0; }
-.dia-over .dia-over-vault { max-width: 34rem; text-align: center; }
-.dia-over .dia-me h3 code { font-size: 1.05rem; margin-right: 0.5rem; }
-.dia-over .dia-me h3 { font-weight: 500; }
-.dia-down { position: relative; width: var(--d-px); height: 3.4rem; margin: 0.9rem 0 1rem; background: currentColor; }
-.dia-down::after { content: ''; position: absolute; left: -8px; bottom: -2px; border: 10px solid transparent; border-bottom: 0; border-top-color: currentColor; }
-.dia-down span { position: absolute; left: 1.4rem; top: 0.9rem; width: 16rem; font-size: 0.84rem; font-weight: 600; line-height: 1.3; }
-.dia-parts { list-style: none; margin: 0.9rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.8rem; }
-.dia-parts li { margin: 0; padding: 0.7rem 0.6rem; background: var(--d-ink); color: var(--d-foam); text-align: center; font-size: 0.8rem; line-height: 1.35; }
-.dia-parts li b { display: block; font-size: 0.88rem; }
-.dia-ways { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.6rem; align-items: stretch; }
-.dia-over .dia-way { display: flex; flex-direction: column; }
-.dia-over .dia-way dl { margin: 0.9rem 0 1rem; }
-.dia-over .dia-way dt { font-size: 0.9rem; font-weight: 700; color: var(--d-ink); margin-top: 0.55rem; }
-.dia-over .dia-way dd { margin: 0; }
-.dia-over .dia-way .dia-holds { margin-top: auto; padding-top: 0.7rem; border-top: var(--d-px) solid var(--d-ink); font-weight: 700; font-size: 0.88rem; }
-@media (max-width: 62rem) {
-  .dia-ways { grid-template-columns: minmax(0, 1fr); }
-  .dia-parts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .dia-down span { width: 9rem; }
-}
-@media (max-width: 62rem) {
-  .dia { grid-template-columns: minmax(0, 1fr); }
-  .dia-arrow { width: var(--d-px); height: 3.2rem; margin: 0.9rem 0 1.1rem 2rem; }
-  .dia-arrow::after { right: -8px; top: auto; bottom: -2px; border: 10px solid transparent; border-bottom: 0; border-top-color: currentColor; }
-  .dia-arrow span, .dia-arrow small { left: 1.2rem; right: auto; width: 14rem; text-align: left; }
-  .dia-arrow span { bottom: auto; top: 0.3rem; }
-  .dia-arrow small { top: 1.6rem; }
-  .dia-up, .dia-vault { grid-column: 1; }
-  .dia-up { justify-self: start; margin: 1.4rem 0 0.6rem 2rem; }
-  .dia-up span { right: auto; left: 1.2rem; text-align: left; width: 14rem; }
-}
+/* The one diagram, in the guide: as wide as the text, and to be scrolled sideways on a phone, where its words would be too small. */
+.prose p:has(> img[src*="how-it-fits"]) { overflow-x: auto; }
+.prose img[src*="how-it-fits"] { display: block; width: 100%; min-width: 42rem; height: auto; }

@@ -62,6 +62,21 @@ describe('OpenClaw migrator: failure and edge paths', () => {
     });
   });
 
+  it('autoMigrateOpenClaw reads the profile it is given, not the default one', async () => {
+    const home = process.env['HOME'];
+    process.env['HOME'] = dir;
+    try {
+      writeConfig({ channels: { slack: { botToken: 'of-the-default' } } });
+      fs.mkdirSync(path.join(dir, '.openclaw-work'));
+      fs.writeFileSync(path.join(dir, '.openclaw-work', 'openclaw.json'), JSON.stringify({ channels: { slack: { botToken: 'of-work' } } }));
+      const store = new MemoryStore();
+      await autoMigrateOpenClaw({ store, profile: 'work', isInteractive: false, skipCleanup: true });
+      expect(await store.get('slack', 'bot_token')).toBe('of-work');
+    } finally {
+      process.env['HOME'] = home;
+    }
+  });
+
   describe('scanCredentialsDir', () => {
     it('returns nothing when the credentials path is a file, not a directory', () => {
       fs.writeFileSync(credentialsDir, 'not a directory');
@@ -127,7 +142,7 @@ describe('OpenClaw migrator: failure and edge paths', () => {
     it('reports a config it cannot parse and leaves the file as it was', async () => {
       fs.writeFileSync(configPath, '{ "channels": ');
       const result = await cleanupSources(configPath, credentialsDir, [
-        { service: 'slack', key: 'bot_token', source: 'channels.slack.botToken' },
+        { service: 'notion', key: 'api_token', source: 'plugins.entries.notion.config.apiToken' },
       ], viaOpenClaw(configPath));
       expect(result.deleted).toEqual([]);
       expect(result.errors).toHaveLength(1);
@@ -137,10 +152,10 @@ describe('OpenClaw migrator: failure and edge paths', () => {
     });
 
     it('claims no replacement when OpenClaw refuses the change, and says where the patch is', async () => {
-      writeConfig({ channels: { slack: { botToken: 'xoxb-real' } } });
+      writeConfig({ plugins: { entries: { notion: { config: { apiToken: 'ntn-real' } } } } });
       const before = fs.readFileSync(configPath, 'utf-8');
       const result = await cleanupSources(configPath, credentialsDir, [
-        { service: 'slack', key: 'bot_token', source: 'channels.slack.botToken' },
+        { service: 'notion', key: 'api_token', source: 'plugins.entries.notion.config.apiToken' },
       ], async () => ({ status: 'failed', detail: 'Config validation failed', patchPath: '/p', command: 'openclaw config patch --file /p' }));
       expect(result.deleted).toEqual([]);
       expect(result.errors).toEqual([{
@@ -151,9 +166,9 @@ describe('OpenClaw migrator: failure and edge paths', () => {
     });
 
     it('claims no replacement when the change could only be saved as a patch', async () => {
-      writeConfig({ channels: { slack: { botToken: 'xoxb-real' } } });
+      writeConfig({ plugins: { entries: { notion: { config: { apiToken: 'ntn-real' } } } } });
       const result = await cleanupSources(configPath, credentialsDir, [
-        { service: 'slack', key: 'bot_token', source: 'channels.slack.botToken' },
+        { service: 'notion', key: 'api_token', source: 'plugins.entries.notion.config.apiToken' },
       ], async () => ({ status: 'manual', reason: 'no_cli', patchPath: '/p', command: 'openclaw config patch --file /p' }));
       expect(result.deleted).toEqual([]);
       expect(result.errors).toHaveLength(1);
@@ -162,28 +177,38 @@ describe('OpenClaw migrator: failure and edge paths', () => {
     });
 
     it('hands the writer the config as read and as it should be', async () => {
-      writeConfig({ channels: { slack: { botToken: 'xoxb-real', keep: 1 } } });
+      writeConfig({ plugins: { entries: { notion: { config: { apiToken: 'ntn-real', keep: 1 } } } } });
       const seen: unknown[] = [];
       await cleanupSources(configPath, credentialsDir, [
-        { service: 'slack', key: 'bot_token', source: 'channels.slack.botToken' },
+        { service: 'notion', key: 'api_token', source: 'plugins.entries.notion.config.apiToken' },
       ], async (before, after) => { seen.push(configMergePatch(before, after)); return { status: 'applied', note: '' }; });
-      expect(seen).toEqual([{ channels: { slack: { botToken: 'aquaman-proxy-managed' } } }]);
+      expect(seen).toEqual([{ plugins: { entries: { notion: { config: { apiToken: 'aquaman-proxy-managed' } } } } }]);
     });
 
     it('replaces only the paths that exist with the placeholder', async () => {
-      writeConfig({ channels: { slack: { botToken: 'xoxb-real' } }, plugins: 'not-an-object' });
+      writeConfig({ plugins: { entries: { notion: { config: { apiToken: 'ntn-real' } }, x: 'not-an-object' } } });
       const result = await cleanupSources(configPath, credentialsDir, [
-        { service: 'slack', key: 'bot_token', source: 'channels.slack.botToken' },
-        { service: 'slack', key: 'app_token', source: 'channels.slack.appToken' },
+        { service: 'notion', key: 'api_token', source: 'plugins.entries.notion.config.apiToken' },
+        { service: 'notion', key: 'secret', source: 'plugins.entries.notion.config.secret' },
         { service: 'x', key: 'api_key', source: 'plugins.entries.x.config.apiKey' },
       ], viaOpenClaw(configPath));
       expect(result.errors).toEqual([]);
       expect(result.deleted).toEqual([
-        { source: 'openclaw.json → channels.slack.botToken', description: 'Replaced slack/bot_token with placeholder' },
+        { source: 'openclaw.json → plugins.entries.notion.config.apiToken', description: 'Replaced notion/api_token with placeholder' },
       ]);
       const after = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-      expect(after.channels.slack).toEqual({ botToken: 'aquaman-proxy-managed' });
-      expect(after.plugins).toBe('not-an-object');
+      expect(after.plugins.entries).toEqual({ notion: { config: { apiToken: 'aquaman-proxy-managed' } }, x: 'not-an-object' });
+    });
+
+    it('leaves a channel\'s token alone, because OpenClaw sends it itself', async () => {
+      const config = { channels: { slack: { botToken: 'xoxb-real' }, telegram: { botToken: '1:real' } } };
+      writeConfig(config);
+      const result = await cleanupSources(configPath, credentialsDir, [
+        { service: 'slack', key: 'bot_token', source: 'channels.slack.botToken' },
+        { service: 'telegram', key: 'bot_token', source: 'channels.telegram.botToken' },
+      ], viaOpenClaw(configPath));
+      expect(result).toEqual({ deleted: [], errors: [] });
+      expect(JSON.parse(fs.readFileSync(configPath, 'utf-8'))).toEqual(config);
     });
   });
 

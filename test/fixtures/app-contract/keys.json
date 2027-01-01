@@ -1,0 +1,103 @@
+{
+  "v": 1,
+  "version": "2.0.0",
+  "daemon": {
+    "running": true,
+    "starts_at_login": false,
+    "can_start_at_login": false
+  },
+  "backend": "encrypted-file",
+  "vault_asks": false,
+  "vaults": [
+    {
+      "name": "encrypted-file",
+      "title": "Encrypted file",
+      "main": true,
+      "added": false,
+      "new_keys": true,
+      "found": true,
+      "asks": false
+    },
+    {
+      "name": "keychain",
+      "title": "Mac Keychain",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": true,
+      "asks": false
+    },
+    {
+      "name": "1password",
+      "title": "1Password",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": true,
+      "word": "vault",
+      "folder": "aquaman",
+      "needs": "1Password's command line tool, op"
+    },
+    {
+      "name": "bitwarden",
+      "title": "Bitwarden",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": true,
+      "word": "folder",
+      "folder": "aquaman",
+      "needs": "Bitwarden's command line tool, bw"
+    },
+    {
+      "name": "keepassxc",
+      "title": "KeePassXC",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": false,
+      "needs": "Your .kdbx file and its key file, named in ~/.aquaman/config.yaml"
+    },
+    {
+      "name": "keeper",
+      "title": "Keeper",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": true,
+      "word": "folder",
+      "needs": "Keeper's command line tool, and keeperFolderUid in ~/.aquaman/config.yaml"
+    },
+    {
+      "name": "vault",
+      "title": "HashiCorp Vault",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": false,
+      "word": "secrets engine",
+      "folder": "secret",
+      "needs": "Your server's address and a token, in ~/.aquaman/config.yaml"
+    }
+  ],
+  "keys": [
+    {
+      "id": "6d7f9326",
+      "project": "shop",
+      "service": "openai",
+      "key": "api_key_shop",
+      "file": "/Users/ada/shop/.env",
+      "name": "OPENAI_API_KEY",
+      "address": "OPENAI_BASE_URL",
+      "made": "2027-01-01T09:34:41.768Z",
+      "state": "ok",
+      "uses_today": 0
+    }
+  ],
+  "agents": []
+}

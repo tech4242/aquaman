@@ -13,7 +13,7 @@ import { createCredentialProxy, createBrokerScope, createServiceRegistry, type C
 import { MemoryStore } from 'aquaman-core';
 import { MockUpstream, createMockUpstream } from '../helpers/mock-upstream.js';
 import { tmpSocketPath, cleanupSocket, udsFetch } from '../helpers/uds-proxy.js';
-import { CACHE_DROP_PATH, CALLER_KINDS, ENDPOINTS, mayCall, callerLabel, endpointFor, type Caller, type CallerKind, type Endpoint } from '../../packages/proxy/src/caller.js';
+import { CACHE_DROP_PATH, KEYS_PATH, CALLER_KINDS, ENDPOINTS, mayCall, callerLabel, endpointFor, type Caller, type CallerKind, type Endpoint } from '../../packages/proxy/src/caller.js';
 import { OWN_LOOPBACK_REFUSAL } from '../../packages/proxy/src/daemon.js';
 import { SERVICE_CONSENT_PATH } from '../../packages/proxy/src/service-consent.js';
 import { SERVICE_APPROVE_PATH } from '../../packages/proxy/src/service-approval.js';
@@ -34,6 +34,7 @@ const REQUEST: Record<Endpoint, { method: string; path: string; body?: unknown }
   'vault.unlock': { method: 'POST', path: VAULT_UNLOCK_PATH, body: { check: true } },
   'vault.lock': { method: 'POST', path: VAULT_LOCK_PATH, body: {} },
   'cache.drop': { method: 'POST', path: CACHE_DROP_PATH, body: {} },
+  keys: { method: 'POST', path: KEYS_PATH, body: { action: 'list' } },
   forward: { method: 'GET', path: '/stripe/v1/charges' },
 };
 
@@ -107,6 +108,7 @@ describe('each endpoint as each kind of caller', () => {
     'vault.unlock': 'vault_unlock_socket_only',
     'vault.lock': 'vault_lock_socket_only',
     'cache.drop': 'cache_drop_socket_only',
+    keys: 'keys_socket_only',
   };
 
   it.each(rows.filter((r) => !r.allowed && r.kind === 'loopback'))('an agent host is refused at $endpoint with that endpoint\'s own code: no value, no dialog', async ({ kind, endpoint }) => {
@@ -186,6 +188,25 @@ describe('each endpoint as each kind of caller', () => {
     const entries = log.filter((r) => r.path === path);
     expect(entries.length).toBeGreaterThan(0);
     expect(entries.map((r) => r.caller)).toEqual(entries.map(() => kind));
+  });
+
+  const RUN = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const said = { agent: 'claude-code', project: 'My shop', run: RUN };
+  it.each<[string, string, unknown, unknown]>([
+    ['the person\'s command is taken at its word', 'operator', said, said],
+    ['an agent with a token of its own is known by that, whatever it says', 'loopback', said, undefined],
+    ['a line break or a control character stays out', 'operator', { agent: 'claude-code\nx', project: 'a\u001b[2Jb', run: RUN }, { run: RUN }],
+    ['a long text stays out', 'operator', { agent: 'a'.repeat(33), project: 'p'.repeat(81), run: 'r'.repeat(36) }, undefined],
+    ['other fields and other types stay out', 'operator', { agent: ['codex'], project: { a: 1 }, note: REAL_KEY }, undefined],
+    ['something that is no object is nothing', 'operator', 'codex', undefined],
+  ])('who a command says it runs for, in the log: %s', async (_what, kind, by, kept) => {
+    for (const path of kind === 'operator' ? ['/broker/resolve', '/broker/route'] : ['/broker/resolve']) {
+      log.length = 0;
+      const init = { method: 'POST', headers: { 'Content-Type': 'application/json', ...(kind === 'loopback' ? { 'x-aquaman-token': TOKEN } : {}) }, body: JSON.stringify({ service: 'stripe', key: 'secret_key', by }) };
+      const status = kind === 'operator' ? (await udsFetch(socketPath, path, init)).status : (await fetch(`http://${proxy.getLoopbackAddress()}${path}`, init)).status;
+      expect(status).toBe(200);
+      expect(log.map((r) => [r.caller, r.key, r.by])).toEqual([[kind, 'secret_key', kept]]);
+    }
   });
 
   it('only the operator is told the process id and given the route token', async () => {

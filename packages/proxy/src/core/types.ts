@@ -56,6 +56,13 @@ export interface CredentialAccess {
   note?: string;
   /** Who asked: `operator`, `loopback`, `route` or `agent:<name>`. */
   caller?: string;
+  /** For a value that was handed out, or asked for: the key's name. */
+  key?: string;
+  /**
+   * What the person's command said of itself: the coding agent and the project it runs for,
+   * and a number that all keys of one command share. Said, not proven.
+   */
+  by?: { agent?: string; project?: string; run?: string };
   /** For a forwarded request: its HTTP method and its path, without the query. */
   method?: string;
   path?: string;
@@ -209,6 +216,14 @@ export interface LoopbackConfig {
   port: number;
   /** Generated at setup; required when enabled. Presented by the host as the provider api_key. */
   token?: string;
+  /**
+   * A token of its own for each agent host, so that the log says which one
+   * asked and one can be cut off alone. Flat names beside `token`: OpenClaw's
+   * resolver reads this section line by line. A host set up without one
+   * presents `token`, which does not say who holds it.
+   */
+  openclawToken?: string;
+  hermesToken?: string;
   /** Bind address — always loopback. Defaults to 127.0.0.1; never bind 0.0.0.0. */
   host?: string;
   /** How many requests one token holder may have under way at once. Default 64. */

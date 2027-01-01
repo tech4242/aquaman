@@ -54,6 +54,9 @@ packages/hermes/dist/
 .coverage
 .coverage.*
 
+# Made at release by scripts/lock-coder.mjs
+packages/coder/npm-shrinkwrap.json
+
 # Per-area coverage runs (scripts/coverage.mjs --out)
 coverage-part/
 benchmark/

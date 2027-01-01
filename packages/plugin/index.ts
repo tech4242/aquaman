@@ -4,16 +4,10 @@
  * Credential isolation for OpenClaw.
  * Credentials never enter the agent process - they're managed by a separate proxy.
  *
- * Usage:
- *   1. Install aquaman: npm install -g aquaman-proxy
- *   2. Store credentials: aquaman credentials add anthropic api_key
- *   3. Enable this plugin in openclaw.json
- *
- * The plugin will:
- *   - Start the aquaman proxy on plugin load
- *   - Set ANTHROPIC_BASE_URL, OPENAI_BASE_URL etc. to route through proxy via UDS
- *   - The proxy injects credentials into requests
- *   - Agent never sees the actual API keys
+ * On a real gateway load it starts the aquaman proxy and redirects requests
+ * that code in the gateway sends with the global `fetch` to a configured
+ * service's host. Model and Telegram traffic does not pass through here: it is
+ * routed by openclaw.json, which `aquaman openclaw setup` has OpenClaw write.
  */
 
 // OpenClaw plugin SDK types — defined locally to avoid import resolution failures.
@@ -36,10 +30,10 @@ interface OpenClawPluginApi {
    * Why the host is calling register(). Only "full" is a real gateway load;
    * `plugins inspect` / `doctor` / `install` call it with "discovery" /
    * "tool-discovery" just to collect registrations. Absent on older hosts
-   * (treated as "full"). Verified on 2026.7.33 and 2026.9.1.
+   * (treated as "full").
    */
   registrationMode?: string;
-  /** Host runtime info. `version` is the gateway's own version (2026.7.33+ verified). */
+  /** Host runtime info. `version` is the gateway's own version. */
   runtime?: { version?: string };
   registerService(def: {
     id: string;
@@ -87,11 +81,6 @@ import { createProxyManager, findAquamanProxyBinary, execAquamanProxyCli, execAq
 import { loadHostMap, isProxyRunning, getProxyVersion } from "./src/proxy-health.js";
 import { createRestarter, type Restarter } from "./src/proxy-restart.js";
 
-/**
- * Find an executable in PATH using filesystem checks (no shell execution).
- * Avoids execSync("which ...") which triggers dangerous-exec security audit flags.
- */
-
 // Read plugin version from package.json. The published entry is dist/index.js,
 // so package.json sits one level up; from source (tests) it's alongside.
 const pluginDir = path.dirname(new URL(import.meta.url).pathname);
@@ -113,42 +102,10 @@ let socketPath: string | null = null;
 let dynamicHostMap: Map<string, string> | null = null;
 let configuredServices: string[] = ["anthropic", "openai"];
 
-/** Default socket path */
+/** Where aquaman keeps its files, as the proxy this plugin starts has it. */
 function getDefaultSocketPath(): string {
-  const configDir = path.join(os.homedir(), '.aquaman');
-  return path.join(configDir, 'proxy.sock');
+  return path.join(process.env.AQUAMAN_CONFIG_DIR || path.join(os.homedir(), '.aquaman'), 'proxy.sock');
 }
-
-/** Fallback host map used when proxy doesn't provide one */
-const FALLBACK_HOST_MAP = new Map<string, string>([
-  ['api.anthropic.com', 'anthropic'],
-  ['api.openai.com', 'openai'],
-  ['api.github.com', 'github'],
-  ['api.x.ai', 'xai'],
-  ['gateway.ai.cloudflare.com', 'cloudflare-ai'],
-  ['api.mistral.ai', 'mistral'],
-  ['router.huggingface.co', 'huggingface'],
-  ['slack.com', 'slack'],
-  ['*.slack.com', 'slack'],
-  ['discord.com', 'discord'],
-  ['*.discord.com', 'discord'],
-  ['api.telegram.org', 'telegram'],
-  ['matrix.org', 'matrix'],
-  ['*.matrix.org', 'matrix'],
-  ['api.line.me', 'line'],
-  ['api-data.line.me', 'line'],
-  ['api.twitch.tv', 'twitch'],
-  ['id.twitch.tv', 'twitch'],
-  ['api.twilio.com', 'twilio'],
-  ['*.twilio.com', 'twilio'],
-  ['api.telnyx.com', 'telnyx'],
-  ['api.elevenlabs.io', 'elevenlabs'],
-  ['openapi.zalo.me', 'zalo'],
-  ['graph.microsoft.com', 'ms-teams'],
-  ['open.feishu.cn', 'feishu'],
-  ['open.larksuite.com', 'feishu'],
-  ['chat.googleapis.com', 'google-chat'],
-]);
 
 /**
  * Check if aquaman proxy binary is available (local node_modules or PATH)
@@ -164,7 +121,6 @@ async function startProxy(log: OpenClawPluginApi["logger"]): Promise<boolean> {
   try {
     let serving = false;
     const mgr = createProxyManager({
-      config: {},
       onReady: (info) => {
         socketPath = info.socketPath;
         if (info.hostMap && typeof info.hostMap === "object") {
@@ -213,8 +169,9 @@ function stopProxy(): void {
 }
 
 /**
- * Activate the HTTP interceptor to redirect channel API traffic through the proxy.
- * This is what provides credential isolation for channels that don't support base URL overrides.
+ * Redirect what code in the gateway sends with the global `fetch` to a
+ * configured service's host. OpenClaw's model transport and its channels build
+ * their own HTTP clients and are not seen here.
  */
 function activateHttpInterceptor(log: OpenClawPluginApi["logger"]): void {
   if (!socketPath) {
@@ -222,9 +179,8 @@ function activateHttpInterceptor(log: OpenClawPluginApi["logger"]): void {
     return;
   }
 
-  // Use dynamic host map from proxy (includes custom services from services.yaml)
-  // Falls back to builtin map for backward compatibility.
-  const sourceMap = dynamicHostMap || FALLBACK_HOST_MAP;
+  // The proxy's own map, so services from services.yaml are in it.
+  const sourceMap = dynamicHostMap ?? new Map<string, string>();
 
   // Restrict interception to services the operator opted into. The interceptor
   // only redirects traffic to hosts whose service value appears in the plugin's
@@ -250,64 +206,28 @@ function activateHttpInterceptor(log: OpenClawPluginApi["logger"]): void {
   );
 }
 
-/**
- * Set environment variables for SDK clients using sentinel hostname
- */
-/**
- * Services whose openclaw.json baseUrl already points at an aquaman loopback
- * listener (written by `aquaman openclaw setup`, v0.15.0+).
- *
- * OpenClaw's model transport builds its own undici dispatcher: it never calls
- * globalThis.fetch and resolves hostnames itself, so the `aquaman.local`
- * sentinel cannot work for provider traffic (it fails with ENOTFOUND, and
- * before that it silently went direct). Those providers are routed by config
- * instead, and setting a sentinel env var for them would only give other
- * readers — sidecars, harnesses — an unresolvable URL.
- */
-function loopbackRoutedServices(stateDir: string): Set<string> {
-  const routed = new Set<string>();
-  try {
-    const raw = fs.readFileSync(path.join(stateDir, "openclaw.json"), "utf-8");
-    const providers = JSON.parse(raw)?.models?.providers ?? {};
-    for (const [service, entry] of Object.entries<any>(providers)) {
-      const baseUrl = entry?.baseUrl;
-      if (typeof baseUrl === "string" && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\//.test(baseUrl)) {
-        routed.add(service);
-      }
-    }
-  } catch {
-    // no config / unreadable — fall back to the sentinel path
-  }
-  return routed;
-}
-
-/**
- * The environment variable that carries a service's sentinel base URL.
- * configureEnvironment() sets it and the status surfaces read it back, so
- * both go through this one function: GitHub clients read GITHUB_API_URL, and
- * a hyphen is not valid in a variable name.
- */
-function sentinelEnvName(service: string): string {
-  if (service === "github") return "GITHUB_API_URL";
-  return `${service.toUpperCase().replace(/-/g, "_")}_BASE_URL`;
-}
-
-function configureEnvironment(log: OpenClawPluginApi["logger"], services: string[]): void {
+/** OpenClaw's config, or null when it is not there or is not standard JSON. */
+function readOpenClawConfig(): any {
   const stateDir = process.env.OPENCLAW_STATE_DIR || path.join(os.homedir(), ".openclaw");
-  const routed = loopbackRoutedServices(stateDir);
-  if (routed.size > 0) {
-    log.info(
-      `Model traffic for ${[...routed].join(", ")} is routed through the proxy by openclaw.json baseUrl — not setting sentinel env vars for those`
-    );
+  try {
+    return JSON.parse(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH || path.join(stateDir, "openclaw.json"), "utf-8"));
+  } catch {
+    return null;
   }
-  for (const service of services) {
-    if (routed.has(service)) continue;
-    const serviceUrl = `http://aquaman.local/${service}`;
+}
 
-    const envKey = sentinelEnvName(service);
-    process.env[envKey] = serviceUrl;
-    log.info(`Set ${envKey}=${serviceUrl}`);
+/** The configured model providers whose requests openclaw.json sends to the proxy, and the ones it sends to their vendor. */
+function modelRouting(services: string[]): { routed: string[]; notRouted: string[] } {
+  const providers = readOpenClawConfig()?.models?.providers ?? {};
+  const routed: string[] = [];
+  const notRouted: string[] = [];
+  for (const service of services.filter((s) => s === "anthropic" || s === "openai")) {
+    const baseUrl = providers[service]?.baseUrl;
+    if (typeof baseUrl === "string" && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\//.test(baseUrl)) routed.push(service);
+    // Another address is the person's own choice, and nothing to report.
+    else if (typeof baseUrl !== "string" || baseUrl.startsWith("http://aquaman.local/")) notRouted.push(service);
   }
+  return { routed, notRouted };
 }
 
 /**
@@ -323,12 +243,7 @@ function getStatus(services: string[]) {
     httpInterceptorActive: httpInterceptor?.isActive() ?? false,
     ...(cliInstalled ? {} : { fix: "Run: npm install -g aquaman-proxy && aquaman openclaw setup" }),
     ...(!cliInstalled ? {} : proxyManager === null ? { fix: "Run: aquaman openclaw setup" } : {}),
-    environmentVariables: Object.fromEntries(
-      services.map((s) => {
-        const key = sentinelEnvName(s);
-        return [key, process.env[key] ?? null];
-      })
-    ),
+    modelTraffic: modelRouting(services),
   };
 }
 
@@ -362,134 +277,6 @@ function registerStatusTool(api: OpenClawPluginApi, services: string[]): void {
 }
 
 /**
- * Auto-generate auth-profiles.json with placeholder keys for proxied services.
- * OpenClaw checks its auth store before making API calls — without a placeholder
- * key, requests are rejected before they ever reach the proxy.
- *
- * NOTE (OpenClaw >= 2026.6.5): the runtime read path for auth-profiles.json was
- * removed in openclaw/openclaw#89102 — provider auth profiles now live in each
- * agent's openclaw-agent.sqlite. We still write the JSON file (it remains the
- * import source), but on those versions OpenClaw only ingests it via a one-shot
- * `openclaw doctor --fix`, which then archives the file. `aquaman openclaw
- * doctor` detects this and points the operator at the import step. We can't run
- * that import from plugin load — the process-launching module is isolated to
- * proxy-manager.ts to keep the OpenClaw security scanner clean.
- *
- * v0.14.0+: on gateways with the SecretRef wiring in openclaw.json (written by
- * `aquaman openclaw setup` on >= 2026.6.5), this whole surface is legacy — the
- * manifest's secretProviderIntegrations resolver supplies the placeholder via
- * the canonical SecretRef path, so generation is skipped entirely.
- */
-
-/**
- * True when openclaw.json already carries the aquaman SecretRef provider
- * wiring (secrets.providers.aquaman → this plugin's exec integration).
- * Deliberately a local fs read, not an aquaman-proxy import — keeps the
- * plugin entry free of anything the OpenClaw security scanner flags.
- */
-function secretRefWiringPresent(stateDir: string): boolean {
-  try {
-    const raw = fs.readFileSync(path.join(stateDir, "openclaw.json"), "utf-8");
-    const config = JSON.parse(raw);
-    const provider = config?.secrets?.providers?.aquaman;
-    if (provider?.source !== "exec") return false;
-    // Setup writes the provider as this plugin's integration, or with the
-    // resolver script as its command where OpenClaw does not accept Node's.
-    return (
-      provider?.pluginIntegration?.pluginId === "aquaman-plugin" ||
-      (typeof provider?.command === "string" &&
-        provider.command.endsWith("/extensions/aquaman-plugin/dist/secrets-resolver.mjs"))
-    );
-  } catch {
-    return false;
-  }
-}
-
-/**
- * True when the gateway version is at least `min` (calendar versions like
- * 2026.9.1 or 2026.9.1-beta.2). Unknown versions return false.
- */
-function gatewayAtLeast(version: string | undefined, min: [number, number, number]): boolean {
-  const m = typeof version === "string" ? /^(\d{4})\.(\d{1,2})\.(\d{1,3})/.exec(version) : null;
-  if (!m) return false;
-  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
-  for (let i = 0; i < 3; i++) {
-    if (v[i] !== min[i]) return v[i] > min[i];
-  }
-  return true;
-}
-
-/**
- * Legacy placeholder writer for gateways that still read auth-profiles.json.
- *
- * OpenClaw >= 2026.6.5 stopped reading that file at runtime (profiles live in
- * SQLite), so writing it there does nothing useful. On the 2.0 line
- * (2026.8.1+) it is actively harmful: a legacy JSON beside the SQLite store
- * blocks those providers with AUTH_PROFILE_MIGRATION_REQUIRED, and since this
- * ran on every load it came back even after `openclaw doctor --fix` archived
- * it (verified on 2026.9.1). On those versions the placeholder reaches the
- * gateway through the SecretRef wiring `aquaman openclaw setup` writes.
- */
-function ensureAuthProfiles(
-  log: OpenClawPluginApi["logger"],
-  services: string[],
-  gatewayVersion: string | undefined,
-): void {
-  const stateDir =
-    process.env.OPENCLAW_STATE_DIR ||
-    path.join(os.homedir(), ".openclaw");
-  const profilesPath = path.join(
-    stateDir,
-    "agents",
-    "main",
-    "agent",
-    "auth-profiles.json"
-  );
-
-  if (secretRefWiringPresent(stateDir)) {
-    log.info(
-      "SecretRef wiring active — skipping legacy auth-profiles.json generation"
-    );
-    return;
-  }
-
-  if (gatewayAtLeast(gatewayVersion, [2026, 6, 5])) {
-    log.warn(
-      `OpenClaw ${gatewayVersion} reads provider credentials from SecretRefs, not auth-profiles.json. ` +
-      "Run `aquaman openclaw setup` to wire the aquaman SecretRef provider (no auth-profiles.json is written)."
-    );
-    return;
-  }
-
-  if (fs.existsSync(profilesPath)) return;
-
-  const profiles: Record<string, any> = {};
-  const order: Record<string, string[]> = {};
-
-  for (const service of services) {
-    if (service === "anthropic" || service === "openai") {
-      profiles[`${service}:default`] = {
-        type: "api_key",
-        provider: service,
-        key: "aquaman-proxy-managed",
-      };
-      order[service] = [`${service}:default`];
-    }
-  }
-
-  const dir = path.dirname(profilesPath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(
-    profilesPath,
-    JSON.stringify({ version: 1, profiles, order }, null, 2),
-    { mode: 0o600 }
-  );
-  log.info(
-    `Generated auth-profiles.json with placeholder keys at ${profilesPath}`
-  );
-}
-
-/**
  * Aquaman OpenClaw Plugin Definition
  */
 const plugin: OpenClawPluginDefinition = {
@@ -507,21 +294,13 @@ const plugin: OpenClawPluginDefinition = {
     if (fullLoad) api.logger.info("Aquaman plugin loaded");
 
     // Read services from plugin config
-    const pluginCfg = api.pluginConfig as
-      | { backend?: string; services?: string[]; autoGenerateAuthProfiles?: boolean }
-      | undefined;
+    const pluginCfg = api.pluginConfig as { services?: string[] } | undefined;
     configuredServices = pluginCfg?.services ?? ["anthropic", "openai"];
 
-    // Auto-generate auth-profiles.json if missing. Opt-out via plugin config
-    // `autoGenerateAuthProfiles: false` for operators managing their own auth
-    // profiles. (Closes ClawScan ASI03.)
-    const autoGenerateAuthProfiles = pluginCfg?.autoGenerateAuthProfiles ?? true;
-    if (!fullLoad) {
-      // discovery: no side effects
-    } else if (autoGenerateAuthProfiles) {
-      ensureAuthProfiles(api.logger, configuredServices, api.runtime?.version);
-    } else {
-      api.logger.info("auto-generation of auth-profiles.json disabled by plugin config");
+    if (fullLoad) {
+      const { routed, notRouted } = modelRouting(configuredServices);
+      if (routed.length > 0) api.logger.info(`Model traffic for ${routed.join(", ")} is routed through the proxy by openclaw.json`);
+      if (notRouted.length > 0) api.logger.warn(`Model traffic for ${notRouted.join(", ")} is not routed through the proxy. Run: aquaman openclaw setup`);
     }
 
     // Check if aquaman proxy binary is available
@@ -536,13 +315,9 @@ const plugin: OpenClawPluginDefinition = {
           "Then run: aquaman openclaw setup"
         );
       }
-      // DO NOT call configureEnvironment() — sentinel URLs without a proxy
-      // would break all API calls (connection refused to non-existent socket)
     } else {
       if (fullLoad) {
         api.logger.info("aquaman proxy found, will start proxy on gateway start");
-        // Configure environment variables immediately (sentinel hostname)
-        configureEnvironment(api.logger, configuredServices);
       }
 
       // Register service for proxy lifecycle management
@@ -562,7 +337,7 @@ const plugin: OpenClawPluginDefinition = {
             if (proxyVersion && proxyVersion !== PLUGIN_VERSION) {
               ctx.logger.warn(
                 `Warning: plugin version ${PLUGIN_VERSION} \u2260 proxy version ${proxyVersion}. ` +
-                `Update both: npm install -g aquaman-proxy && openclaw plugins install aquaman-plugin`
+                `Update both: npm install -g aquaman-proxy (or: brew upgrade aquaman) && openclaw plugins install clawhub:@tech4242/aquaman-plugin`
               );
             }
 
@@ -579,8 +354,7 @@ const plugin: OpenClawPluginDefinition = {
                 "Another aquaman instance is already running — using it"
               );
               // Load host map from existing proxy
-              const map = await loadHostMap(defaultSock);
-              dynamicHostMap = map.size > 0 ? map : FALLBACK_HOST_MAP;
+              dynamicHostMap = await loadHostMap(defaultSock);
               activateHttpInterceptor(ctx.logger);
             } else {
               ctx.logger.error(
@@ -623,119 +397,55 @@ const plugin: OpenClawPluginDefinition = {
           aquamanCmd
             .command("status")
             .description("Show aquaman proxy status")
-            .action(() => {
+            .action(async () => {
+              // This command is a process of its own, so what runs is asked for and not known.
               const status = getStatus(configuredServices);
+              const running = await isProxyRunning(status.socketPath);
               console.log("\nAquaman Status:");
               console.log(`  Proxy binary: ${status.cliInstalled ? "found" : "NOT FOUND"}`);
-              console.log(`  Proxy running: ${status.proxyRunning}`);
+              console.log(`  Proxy running: ${running ? "yes" : "no (it starts with the gateway)"}`);
               console.log(`  Socket path: ${status.socketPath}`);
               console.log(`  Services: ${configuredServices.join(", ")}`);
-              if (status.fix) {
+              if (status.fix && !status.cliInstalled) {
                 console.log(`\n  Action needed: ${status.fix}`);
               }
-              if (status.proxyRunning) {
-                console.log("\nEnvironment Variables:");
-                for (const service of configuredServices) {
-                  const envKey = sentinelEnvName(service);
-                  console.log(`  ${envKey}=${process.env[envKey] ?? "(not set)"}`);
-                }
+              for (const service of status.modelTraffic.notRouted) {
+                console.log(`  ${service}: not routed through the proxy. Run: aquaman openclaw setup`);
               }
             });
 
-          aquamanCmd
-            .command("setup")
-            .description("Run the setup wizard (stores keys, configures backend)")
-            .action(async () => {
-              try {
-                const exitCode = await execAquamanProxyInteractive(['openclaw', 'setup']);
-                if (exitCode !== 0) process.exitCode = exitCode;
-              } catch {
-                console.log("\n  Run in your terminal:\n    aquaman openclaw setup\n");
-              }
-            });
+          // Each of these runs the aquaman program: with the terminal attached
+          // where it asks for something, else with its output passed on.
+          const ask = async (args: string[]) => {
+            try {
+              const code = await execAquamanProxyInteractive(args);
+              if (code !== 0) process.exitCode = code;
+            } catch {
+              console.log(`\n  Run in your terminal:\n    aquaman ${args.join(" ")}\n`);
+              process.exitCode = 1;
+            }
+          };
+          const show = (...args: string[]) => async () => {
+            try {
+              const result = await execAquamanProxyCli(args);
+              process.stdout.write(result.stdout);
+              if (result.stderr) process.stderr.write(result.stderr);
+              if (result.exitCode !== 0) process.exitCode = result.exitCode;
+            } catch (err: any) {
+              console.error(`Failed to run aquaman ${args.join(" ")}: ${err.message}`);
+              process.exitCode = 1;
+            }
+          };
 
-          aquamanCmd
-            .command("doctor")
-            .description("Diagnose issues with actionable fixes")
-            .action(async () => {
-              try {
-                const result = await execAquamanProxyCli(['openclaw', 'doctor']);
-                process.stdout.write(result.stdout);
-                if (result.stderr) process.stderr.write(result.stderr);
-                if (result.exitCode !== 0) process.exitCode = result.exitCode;
-              } catch (err: any) {
-                console.error(`Failed to run aquaman doctor: ${err.message}`);
-                process.exitCode = 1;
-              }
-            });
-
-          const credsCmd = aquamanCmd
-            .command("credentials")
-            .description("Credential management");
-
-          credsCmd
-            .command("list")
-            .description("List stored credentials")
-            .action(async () => {
-              try {
-                const result = await execAquamanProxyCli(['credentials', 'list']);
-                process.stdout.write(result.stdout);
-                if (result.stderr) process.stderr.write(result.stderr);
-              } catch (err: any) {
-                console.error(`Failed: ${err.message}`);
-              }
-            });
-
-          credsCmd
-            .command("add <service> [key]")
-            .description("Add a credential (secure prompt)")
-            .action(async (service: string, key: string = "api_key") => {
-              try {
-                const exitCode = await execAquamanProxyInteractive(['credentials', 'add', service, key]);
-                if (exitCode !== 0) process.exitCode = exitCode;
-              } catch {
-                console.log(`\n  Run in your terminal:\n    aquaman credentials add ${service} ${key}\n`);
-              }
-            });
-
-          aquamanCmd
-            .command("policy-list")
-            .description("List configured request policy rules")
-            .action(async () => {
-              try {
-                const result = await execAquamanProxyCli(['policy', 'list']);
-                process.stdout.write(result.stdout);
-                if (result.stderr) process.stderr.write(result.stderr);
-              } catch (err: any) {
-                console.error(`Failed: ${err.message}`);
-              }
-            });
-
-          aquamanCmd
-            .command("audit-tail")
-            .description("Show recent audit log entries")
-            .action(async () => {
-              try {
-                const result = await execAquamanProxyCli(['audit', 'tail']);
-                process.stdout.write(result.stdout);
-                if (result.stderr) process.stderr.write(result.stderr);
-              } catch (err: any) {
-                console.error(`Failed: ${err.message}`);
-              }
-            });
-
-          aquamanCmd
-            .command("services-list")
-            .description("List all configured services")
-            .action(async () => {
-              try {
-                const result = await execAquamanProxyCli(['services', 'list']);
-                process.stdout.write(result.stdout);
-                if (result.stderr) process.stderr.write(result.stderr);
-              } catch (err: any) {
-                console.error(`Failed: ${err.message}`);
-              }
-            });
+          aquamanCmd.command("setup").description("Run the setup wizard (stores keys, configures backend)").action(() => ask(["openclaw", "setup"]));
+          aquamanCmd.command("doctor").description("Diagnose issues with actionable fixes").action(show("openclaw", "doctor"));
+          const credsCmd = aquamanCmd.command("credentials").description("Credential management");
+          credsCmd.command("list").description("List stored credentials").action(show("credentials", "list"));
+          credsCmd.command("add <service> [key]").description("Add a credential (secure prompt)")
+            .action((service: string, key: string = "api_key") => ask(["credentials", "add", service, key]));
+          aquamanCmd.command("policy-list").description("List configured request policy rules").action(show("policy", "list"));
+          aquamanCmd.command("audit-tail").description("Show recent audit log entries").action(show("audit", "tail"));
+          aquamanCmd.command("services-list").description("List all configured services").action(show("services", "list"));
         },
         { commands: ["aquaman"] }
       );

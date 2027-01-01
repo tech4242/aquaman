@@ -1,0 +1,101 @@
+{
+  "v": 1,
+  "backend": "encrypted-file",
+  "vaults": [
+    {
+      "name": "encrypted-file",
+      "title": "Encrypted file",
+      "main": true,
+      "added": false,
+      "new_keys": false,
+      "found": true,
+      "asks": false
+    },
+    {
+      "name": "bitwarden",
+      "title": "Bitwarden",
+      "main": false,
+      "added": true,
+      "new_keys": true,
+      "found": true,
+      "asks": true,
+      "word": "folder",
+      "folder": "aquaman"
+    },
+    {
+      "name": "keychain",
+      "title": "Mac Keychain",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": true,
+      "asks": false
+    },
+    {
+      "name": "1password",
+      "title": "1Password",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": true,
+      "word": "vault",
+      "folder": "aquaman",
+      "needs": "1Password's command line tool, op"
+    },
+    {
+      "name": "keepassxc",
+      "title": "KeePassXC",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": false,
+      "needs": "Your .kdbx file and its key file, named in ~/.aquaman/config.yaml"
+    },
+    {
+      "name": "keeper",
+      "title": "Keeper",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": true,
+      "word": "folder",
+      "needs": "Keeper's command line tool, and keeperFolderUid in ~/.aquaman/config.yaml"
+    },
+    {
+      "name": "vault",
+      "title": "HashiCorp Vault",
+      "main": false,
+      "added": false,
+      "new_keys": false,
+      "found": false,
+      "asks": false,
+      "word": "secrets engine",
+      "folder": "secret",
+      "needs": "Your server's address and a token, in ~/.aquaman/config.yaml"
+    }
+  ],
+  "held": [
+    {
+      "service": "anthropic",
+      "key": "api_key",
+      "linked": false,
+      "shared": true,
+      "vault": "encrypted-file",
+      "projects": [],
+      "uses_today": 0
+    },
+    {
+      "service": "github",
+      "key": "token",
+      "linked": false,
+      "vault": "bitwarden",
+      "shared": true,
+      "folder": "aquaman",
+      "projects": [],
+      "uses_today": 0
+    }
+  ]
+}

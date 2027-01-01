@@ -128,6 +128,36 @@ export const BUILTIN_PATTERNS: readonly SecretPattern[] = [
     regex: /\bnpm_[A-Za-z0-9]{36,}\b/g,
   },
   {
+    kind: 'telegram-token',
+    description: 'Telegram bot token (<number>:AA...)',
+    regex: /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g,
+  },
+  {
+    kind: 'huggingface-token',
+    description: 'Hugging Face token (hf_)',
+    regex: /\bhf_[A-Za-z0-9]{34,}\b/g,
+  },
+  {
+    kind: 'groq-key',
+    description: 'Groq API key (gsk_)',
+    regex: /\bgsk_[A-Za-z0-9]{52,}\b/g,
+  },
+  {
+    kind: 'xai-key',
+    description: 'xAI API key (xai-)',
+    regex: /\bxai-[A-Za-z0-9]{70,}\b/g,
+  },
+  {
+    kind: 'perplexity-key',
+    description: 'Perplexity API key (pplx-)',
+    regex: /\bpplx-[A-Za-z0-9]{48,}\b/g,
+  },
+  {
+    kind: 'sendgrid-key',
+    description: 'SendGrid API key (SG.)',
+    regex: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g,
+  },
+  {
     kind: 'jwt',
     description: 'JSON Web Token (three dot-separated base64url segments)',
     // Conservative: require all three segments to look base64url and be of typical lengths.
@@ -607,10 +637,11 @@ const isTokenCharAt = (text: string, at: number): boolean => {
 const PATTERNS_IN_PROGRESS: readonly RegExp[] = [
   /\b(?:Authorization|authorization)\s{0,64}(?::\s{0,64}(?:B|Be|Bea|Bear|Beare|Bearer(?:\s{1,64}[A-Za-z0-9._\-+/=]*)?)?)?$/,
   /\b(?:aws_secret_access_key|AWS_SECRET_ACCESS_KEY)["\s]{0,64}(?:[:=]["\s]{0,64}[A-Za-z0-9/+=]{0,40})?$/,
+  /\b\d{8,10}(?::[A-Za-z0-9_-]{0,35})?$/,
 ];
 /**
  * How much text before its end is looked at for a pattern in progress. More
- * than the longest lead of either pattern: the name, both gaps at their
+ * than the longest lead of any of them: the name, both gaps at their
  * bound, and the part of the value that does not match yet.
  */
 const PATTERN_PROGRESS_WINDOW = 256;
@@ -1082,6 +1113,9 @@ export function redactDeep(
 
   function walk(v: unknown): unknown {
     if (typeof v === 'string') {
+      // A file in base64 (a PDF an agent read) is no run of a token, and a
+      // marker in its place would be a broken file.
+      if (v.length > LONG_RUN_MAX && patterns === BUILTIN_PATTERNS && v.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(v)) return v;
       const { output, findings } = redact(v, patterns);
       for (const f of findings) {
         aggregate.set(f.kind, (aggregate.get(f.kind) ?? 0) + f.count);

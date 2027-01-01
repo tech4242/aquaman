@@ -1,8 +1,8 @@
 /**
- * Codex setup (v0.16.0): writes PreToolUse + PostToolUse hooks for the shell
+ * Codex setup: writes PreToolUse + PostToolUse hooks for the shell
  * tool into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`).
  *
- * Verified against openai/codex main, 2026-09-23:
+ * How Codex reads them:
  *   - hooks.json is `{ "hooks": { "<Event>": [ { matcher, hooks: [handler] } ] } }`
  *     and Codex rejects unknown fields, so nothing else is written into it.
  *   - The shell tool's hook name is `Bash`; a bare word matcher is exact.
@@ -22,18 +22,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { socketAllowedByEntry } from '../claude-code/setup.js';
-
-type HookHandler = { type: 'command'; command: string; timeout?: number; [k: string]: unknown };
-type HookGroup = { matcher?: string; hooks: HookHandler[] };
-export interface CodexHooksFile {
-  hooks?: Record<string, HookGroup[]>;
-  [key: string]: unknown;
-}
+import { addHook, changeSettings, readSettings, runsAquaman, withoutAquaman, type FileChange, type Json } from '../settings-file.js';
 
 export const CODEX_HOOK_COMMAND = 'aquaman-coder hook --host codex';
-const HOOK_MARKS = ['aquaman coder hook', 'aquaman-coder hook'];
-const EVENTS = ['PreToolUse', 'PostToolUse'] as const;
 
 export function codexHome(): string {
   const env = process.env['CODEX_HOME'];
@@ -49,71 +40,21 @@ export interface CodexSetupOptions {
   hookCommand?: string;
 }
 
-export interface CodexSetupResult {
-  path: string;
-  changed: boolean;
-  after: CodexHooksFile;
-}
-
-const isOurs = (h: HookHandler) => HOOK_MARKS.some((m) => typeof h.command === 'string' && h.command.includes(m));
-
-function readHooksFile(hooksPath: string): CodexHooksFile | null {
-  if (!fs.existsSync(hooksPath)) return null;
-  const raw = fs.readFileSync(hooksPath, 'utf-8');
-  try {
-    return JSON.parse(raw) as CodexHooksFile;
-  } catch (err) {
-    throw new Error(`Existing ${hooksPath} is not valid JSON: ${(err as Error).message}`);
-  }
-}
-
-function writeHooksFile(hooksPath: string, data: CodexHooksFile): void {
-  const tmp = hooksPath + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, hooksPath);
-}
-
-export function installCodexHooks(opts: CodexSetupOptions = {}): CodexSetupResult {
-  const hooksPath = opts.hooksPath ?? defaultCodexHooksPath();
-  const hookCommand = opts.hookCommand ?? CODEX_HOOK_COMMAND;
-  const dir = path.dirname(hooksPath);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-
-  const before = readHooksFile(hooksPath);
-  const data: CodexHooksFile = before ? JSON.parse(JSON.stringify(before)) : {};
-  data.hooks = data.hooks ?? {};
-
-  for (const event of EVENTS) {
-    const list = data.hooks[event] ?? [];
-    if (list.some((g) => g.hooks?.some(isOurs))) continue;
-    list.push({ matcher: 'Bash', hooks: [{ type: 'command', command: hookCommand, timeout: 30 }] });
-    data.hooks[event] = list;
-  }
-
-  const changed = JSON.stringify(before) !== JSON.stringify(data);
-  if (changed) writeHooksFile(hooksPath, data);
-  return { path: hooksPath, changed, after: data };
-}
-
-export function uninstallCodexHooks(opts: CodexSetupOptions = {}): CodexSetupResult {
-  const hooksPath = opts.hooksPath ?? defaultCodexHooksPath();
-  const before = readHooksFile(hooksPath);
-  if (!before) return { path: hooksPath, changed: false, after: {} };
-
-  const data: CodexHooksFile = JSON.parse(JSON.stringify(before));
-  if (data.hooks) {
-    for (const event of Object.keys(data.hooks)) {
-      data.hooks[event] = data.hooks[event]
-        .map((g) => ({ ...g, hooks: g.hooks.filter((h) => !isOurs(h)) }))
-        .filter((g) => g.hooks.length > 0);
-      if (data.hooks[event].length === 0) delete data.hooks[event];
+export function installCodexHooks(opts: CodexSetupOptions = {}): FileChange {
+  return changeSettings(opts.hooksPath ?? defaultCodexHooksPath(), (data) => {
+    data['hooks'] ??= {};
+    for (const event of ['PreToolUse', 'PostToolUse']) {
+      addHook(data['hooks'], event, { matcher: 'Bash', hooks: [{ type: 'command', command: opts.hookCommand ?? CODEX_HOOK_COMMAND, timeout: 30 }] });
     }
-    if (Object.keys(data.hooks).length === 0) delete data.hooks;
-  }
+  });
+}
 
-  const changed = JSON.stringify(before) !== JSON.stringify(data);
-  if (changed) writeHooksFile(hooksPath, data);
-  return { path: hooksPath, changed, after: data };
+export function uninstallCodexHooks(opts: CodexSetupOptions = {}): FileChange {
+  return changeSettings(opts.hooksPath ?? defaultCodexHooksPath(), (data) => {
+    if (!data['hooks']) return;
+    withoutAquaman(data['hooks']);
+    if (Object.keys(data['hooks']).length === 0) delete data['hooks'];
+  });
 }
 
 export interface CodexHookStatus {
@@ -125,22 +66,24 @@ export interface CodexHookStatus {
    * trusted here but as "modified" in Codex; the review prompts again then.
    */
   trusted: boolean;
+  /** Hooks, or this one, are switched off in config.toml. */
+  off?: string;
 }
 
 export function codexHookStatus(
   hooksPath: string = defaultCodexHooksPath(),
   configPath: string = path.join(codexHome(), 'config.toml'),
 ): CodexHookStatus {
-  let data: CodexHooksFile | null = null;
+  let data: Json | null = null;
   try {
-    data = readHooksFile(hooksPath);
+    data = readSettings(hooksPath);
   } catch {
     return { installed: false, trusted: false };
   }
-  const groups = data?.hooks?.['PreToolUse'] ?? [];
+  const groups: Json[] = data?.['hooks']?.['PreToolUse'] ?? [];
   let suffix: string | null = null;
-  groups.forEach((g, gi) => g.hooks?.forEach((h, hi) => {
-    if (suffix === null && isOurs(h)) suffix = `:pre_tool_use:${gi}:${hi}`;
+  groups.forEach((g, gi) => g['hooks']?.forEach((h: unknown, hi: number) => {
+    if (suffix === null && runsAquaman(h)) suffix = `:pre_tool_use:${gi}:${hi}`;
   }));
   if (suffix === null) return { installed: false, trusted: false };
   // Codex records trust under the real path of hooks.json, whichever way CODEX_HOME spells it.
@@ -151,7 +94,13 @@ export function codexHookStatus(
   try {
     config = fs.readFileSync(configPath, 'utf-8');
   } catch { /* no config.toml: nothing trusted yet */ }
-  return { installed: true, trusted: [hooksPath, realHooksPath].some((p) => config.includes(`"${p}${suffix}"`)) };
+  const keys = [hooksPath, realHooksPath].map((p) => p + suffix);
+  let parsed: Record<string, any>;
+  try { parsed = parseToml(config); } catch { return { installed: true, trusted: false }; }
+  const state = keys.map((k) => parsed['hooks']?.state?.[k]).find((s) => s !== undefined);
+  const off = parsed['features']?.hooks === false ? `[features] hooks = false in ${configPath}`
+    : state?.enabled === false ? `it is switched off in ${configPath}. Switch it on in Codex with /hooks` : undefined;
+  return { installed: true, trusted: typeof state?.trusted_hash === 'string' && !off, ...(off ? { off } : {}) };
 }
 
 export interface CodexSandboxStatus {
@@ -166,23 +115,15 @@ export interface CodexSandboxStatus {
  * socket? Reads the file only; a `-c` override, `--permission-profile` or a
  * layered `-p` profile on the command line can still change the answer.
  *
- * Ground truth, `codex sandbox` on macOS:
- *   - 0.169.0 (2026-11-14): only a `default_permissions` profile with
- *     `network.enabled = true` reaches the socket. `enabled` alone is enough
- *     and it opens EVERY Unix socket: a `unix_sockets` entry is not consulted,
- *     not even `"deny"`. `unix_sockets` without `enabled` stays EPERM.
- *   - 0.156.1 (2026-09-23): `enabled = true` needed the socket listed too.
- *   So the snippet setup prints keeps both, and a profile that lists the
- *   socket is reported without a caveat.
- *   - Legacy `sandbox_mode` is not evaluated by `codex sandbox` on 0.169.0, so
- *     `workspace-write` + `network_access = true` (reached the socket on
- *     0.156.1) and `danger-full-access` are accepted here but say so.
+ * Run on macOS, last on 0.180.0: only a `default_permissions` profile with
+ * `network.enabled = true` reaches the socket, and it opens every Unix socket;
+ * a `unix_sockets` entry is not consulted. Legacy `sandbox_mode` reaches it
+ * with `danger-full-access`, and with `workspace-write` and `network_access`.
  *
  * Anything this cannot read or does not recognise is `ok: false`: a doctor
  * line must not be green over a property it did not establish.
  */
 export function codexSandboxStatus(
-  socketPath: string,
   configPath: string = path.join(codexHome(), 'config.toml'),
 ): CodexSandboxStatus {
   let raw: string;
@@ -216,15 +157,7 @@ export function codexSandboxStatus(
     if (network?.['enabled'] !== true) {
       return { ok: false, detail: `[permissions.${profileName}.network] does not set enabled = true, so Unix-socket connects are denied` };
     }
-    const sockets = table(network['unix_sockets']) ?? {};
-    const listed = Object.entries(sockets).some(([entry, v]) => v === 'allow' && socketAllowedByEntry(entry, socketPath, true));
-    if (listed || network['dangerously_allow_all_unix_sockets'] === true) {
-      return { ok: true, detail: `permissions profile "${profileName}" enables network and allows the proxy socket` };
-    }
-    return {
-      ok: true,
-      detail: `permissions profile "${profileName}" enables network, which on Codex 0.169 and 0.172 allows every Unix socket; older Codex also needs the proxy socket under unix_sockets`,
-    };
+    return { ok: true, detail: `permissions profile "${profileName}" enables network, which lets its commands reach every Unix socket` };
   }
 
   const mode = config['sandbox_mode'];
@@ -232,7 +165,7 @@ export function codexSandboxStatus(
     return { ok: true, detail: 'sandbox_mode = "danger-full-access": commands are not sandboxed' };
   }
   if (mode === 'workspace-write' && table(config['sandbox_workspace_write'])?.['network_access'] === true) {
-    return { ok: true, detail: 'sandbox_workspace_write.network_access = true (reached the socket on Codex 0.156.1 and, through `codex exec`, on 0.172)' };
+    return { ok: true, detail: 'sandbox_workspace_write.network_access = true lets commands reach the proxy socket' };
   }
   return { ok: false, detail: `${configPath} has no permissions profile with network enabled, so the sandbox blocks the proxy socket` };
 }

@@ -1,0 +1,6 @@
+{
+  "v": 1,
+  "status": "connected",
+  "agent": "openclaw",
+  "note": "Restart the OpenClaw gateway so that it reads its new settings"
+}

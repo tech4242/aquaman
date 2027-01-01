@@ -32,9 +32,10 @@
  */
 
 import { LEGACY_CHAIN, chainCoverage, chainOlder, type AuditLogger, type ChainHead, type ChainVerification } from './core/audit/logger.js';
-import type { CredentialStore } from './core/credentials/store.js';
+import { fresh, type CredentialStore } from './core/credentials/store.js';
 import { RESERVED_SERVICE } from './broker-scope.js';
 import { isVaultLocked } from './core/credentials/vault-lock.js';
+import { VAULT_READ_CAN_PROMPT } from './core/credentials/vault-cli.js';
 
 /** The anchor's key under `RESERVED_SERVICE`. */
 export const AUDIT_ANCHOR_KEY = 'audit_anchor';
@@ -63,7 +64,6 @@ const FIX_ACCEPT =
  * Backends where each write starts a vendor CLI, which can ask the person to
  * unlock the vault. An anchor a minute would be a prompt a minute.
  */
-const PROMPTING_BACKENDS: readonly string[] = ['1password', 'bitwarden', 'keeper'];
 export const PROMPTING_BACKEND_ANCHOR_INTERVAL_SECONDS = 900;
 
 /**
@@ -74,16 +74,12 @@ export const PROMPTING_BACKEND_ANCHOR_INTERVAL_SECONDS = 900;
 export function resolveAnchorInterval(config: { audit?: { anchorIntervalSeconds?: unknown }; credentials?: { backend?: string } }): number {
   const value = config.audit?.anchorIntervalSeconds;
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return PROMPTING_BACKENDS.includes(config.credentials?.backend ?? '')
+    return VAULT_READ_CAN_PROMPT.has(config.credentials?.backend ?? '')
       ? PROMPTING_BACKEND_ANCHOR_INTERVAL_SECONDS
       : DEFAULT_ANCHOR_INTERVAL_SECONDS;
   }
   return Math.max(0, value);
 }
-
-/** A store that keeps values in memory and can be asked to read past that (`CachingStore`). */
-type MaybeCached = CredentialStore & { getFresh?(service: string, key: string): Promise<string | null> };
-
 
 const isHead = (h: unknown): h is ChainHead => {
   const head = h as Partial<ChainHead> | null;
@@ -99,10 +95,7 @@ const isHead = (h: unknown): h is ChainHead => {
  * an anchor, and whatever the store throws when it cannot be read.
  */
 export async function readAuditAnchor(store: CredentialStore): Promise<AuditAnchor | null> {
-  const cached: MaybeCached = store;
-  const raw = cached.getFresh
-    ? await cached.getFresh(RESERVED_SERVICE, AUDIT_ANCHOR_KEY)
-    : await store.get(RESERVED_SERVICE, AUDIT_ANCHOR_KEY);
+  const raw = await fresh(store, RESERVED_SERVICE, AUDIT_ANCHOR_KEY);
   if (raw === null) return null;
   let parsed: unknown;
   try {

@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   installClaudeCodeHooks, uninstallClaudeCodeHooks, socketAllowedByEntry, sandboxSocketStatus,
-  claudeHookFailsClosed, versionAtLeast, ON_FAILURE_MIN_VERSION,
+  claudeHookFailsClosed,
 } from 'aquaman-coder';
 
 describe('aquaman-coder / claude-code setup', () => {
@@ -36,8 +36,7 @@ describe('aquaman-coder / claude-code setup', () => {
     expect(settings.hooks.PostToolUse[0].hooks[0].command).toBe('aquaman-coder hook');
   });
 
-  // `onFailure: "block"` (Claude Code >= 2.1.295) is opt-in: verified live on
-  // 2.1.325 that with it a hook that cannot start blocks the Bash call, and
+  // `onFailure: "block"` (Claude Code >= 2.1.295) is opt-in: with it a hook that cannot start blocks the Bash call, and
   // without it the call runs.
   it('fail-closed is off by default, set on PreToolUse only, and reversible', () => {
     installClaudeCodeHooks({ settingsPath });
@@ -59,14 +58,6 @@ describe('aquaman-coder / claude-code setup', () => {
     expect(installClaudeCodeHooks({ settingsPath }).changed).toBe(false);
     installClaudeCodeHooks({ settingsPath, failClosed: false });
     expect(claudeHookFailsClosed(settingsPath)).toBe(false);
-  });
-
-  it('versionAtLeast compares dotted versions numerically', () => {
-    expect(versionAtLeast('2.1.325', ON_FAILURE_MIN_VERSION)).toBe(true);
-    expect(versionAtLeast('2.1.295', ON_FAILURE_MIN_VERSION)).toBe(true);
-    expect(versionAtLeast('2.1.99', ON_FAILURE_MIN_VERSION)).toBe(false);
-    expect(versionAtLeast('2.2.0', ON_FAILURE_MIN_VERSION)).toBe(true);
-    expect(versionAtLeast('garbage', ON_FAILURE_MIN_VERSION)).toBe(false);
   });
 
   it('preserves unrelated settings keys', () => {
@@ -134,9 +125,7 @@ describe('aquaman-coder / claude-code setup', () => {
  * v0.15.0: Claude Code's sandbox denies Unix-socket connects by default, so a
  * sandboxed `aquaman-coder exec` can't reach the broker. On macOS setup
  * allowlists exactly the proxy socket. On Linux/WSL2 the allowlist is
- * ignored, so setup leaves the sandbox alone. Semantics verified against
- * @anthropic-ai/sandbox-runtime 0.0.76 (the runtime Claude Code embeds) on
- * 2026-09-18: exact path and parent-directory entries match; globs don't.
+ * ignored, so setup leaves the sandbox alone. Exact path and parent-directory entries match; globs don't.
  */
 describe('aquaman-coder / claude-code setup — sandbox socket allowance', () => {
   let tmpDir: string;

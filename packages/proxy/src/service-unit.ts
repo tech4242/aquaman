@@ -14,8 +14,7 @@
  *
  * The system tools are run by absolute path with a fixed environment and an
  * argument array, never through a shell. Everything that touches the machine
- * comes in through `ServiceDeps`, so tests pass a fake runner and a temporary
- * home and never run `launchctl` or `systemctl`.
+ * comes in through `ServiceDeps`.
  *
  * What this is not: a boundary against software running as the same user,
  * which can write a launch agent itself.
@@ -485,6 +484,9 @@ const FOREIGN_PROXY = {
   error: 'A proxy is running on the socket that this command cannot stop, so the service could not take its place',
   fix: 'Stop it (aquaman stop, or stop the OpenClaw gateway that started it), then run this command again',
 };
+
+/** Vaults a login item cannot open; `installService` says why for each. */
+export const NO_LOGIN_ITEM: ReadonlySet<string> = new Set(['encrypted-file', '1password']);
 
 /**
  * `aquaman service install`. Every reason to refuse is checked before the

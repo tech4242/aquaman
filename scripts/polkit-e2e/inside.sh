@@ -60,6 +60,9 @@ check "right password: approved" '"outcome":"approved"' "$(as alice $T/answer.ex
 check "the prompt says how many entries the log holds" 'as it is now, 42 entries' "$(as alice $T/answer.exp correct-horse $DRIVER approve audit-accept 20 --internal log=42)"
 check "wrong password: declined" '"outcome":"declined"' "$(as alice $T/answer.exp nope $DRIVER approve audit-accept 20 --internal log=42)"
 
+check "the prompt names the agent that gets access back" 'let Hermes use your stored keys again' "$(as alice $T/answer.exp correct-horse $DRIVER approve agent-on 20 --internal agent=Hermes)"
+check "the prompt names the vault that is added" 'use Bitwarden as well' "$(as alice $T/answer.exp correct-horse $DRIVER approve vault-add 20 --internal vault=Bitwarden)"
+
 echo "-- a program running as the user, as the agent"
 for mode in lie respond respond1; do
   refuse "an agent that answers without the password ($mode) gets no approval" '"outcome":"approved"' "$(with_agent alice alice "$(ATTACKER $mode)" 8 hand-out ref=aquaman://github/token)"

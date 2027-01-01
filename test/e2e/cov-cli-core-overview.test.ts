@@ -35,7 +35,7 @@ describe('cli-core: doctor, status, init, setup and the coder shim', () => {
       expect(r.stdout).toContain('→ Run: aquaman setup');
       expect(r.stdout).toMatch(/OpenClaw integration\n\s+• not detected/);
       expect(r.stdout).toMatch(/Coder integration\n\s+• not configured/);
-      expect(r.stdout).toContain('npm install -g aquaman-coder');
+      expect(r.stdout).toContain('aquaman agents connect claude-code');
       expect(r.stdout).toMatch(/Hermes integration\n\s+• not detected/);
       expect(r.stdout).toContain('1 issue found in baseline.');
       // No config means the backend and the proxy were not probed at all.
@@ -48,7 +48,7 @@ describe('cli-core: doctor, status, init, setup and the coder shim', () => {
       expect(r.code).toBe(1);
       expect(r.stdout).toContain('✗ Backend not accessible: vaultAddress required');
       expect(r.stdout).toContain('✗ Proxy not running');
-      expect(r.stdout).toContain('→ Run: aquaman daemon &');
+      expect(r.stdout).toContain('→ Run: aquaman start');
       expect(r.stdout).toContain('2 issues found in baseline.');
     }, T);
 
@@ -217,6 +217,29 @@ describe('cli-core: doctor, status, init, setup and the coder shim', () => {
       expect(written.credentials.backend).toBe('encrypted-file');
       expect(Object.keys(written.policy)).toEqual(expect.arrayContaining(['anthropic', 'openai']));
     }, T);
+
+    it('a second setup keeps the vault in use, and one that fails changes nothing', async () => {
+      await sb.run(['setup', '--non-interactive', '--backend', 'encrypted-file']);
+      const file = path.join(sb.config, 'config.yaml');
+      expect((await sb.run(['setup', '--non-interactive'])).stdout).toContain('Backend:  encrypted-file');
+      const before = fs.readFileSync(file, 'utf-8');
+      const failed = await sb.run(['setup', '--non-interactive', '--backend', 'vault']);
+      expect(failed.code).toBe(1);
+      expect(failed.stdout).toContain('The main vault changes from encrypted-file to vault');
+      expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+    }, T * 3);
+
+    it('a settings file with a mistake in it is not replaced by the defaults', async () => {
+      fs.mkdirSync(sb.config, { recursive: true });
+      const file = path.join(sb.config, 'config.yaml');
+      const text = 'policy:\n  openai:\n    defaultAction: deny\nbroker: [\n';
+      fs.writeFileSync(file, text);
+      for (const args of [['setup', '--non-interactive', '--backend', 'encrypted-file'], ['openclaw', 'setup', '--non-interactive', '--no-openclaw', '--backend', 'encrypted-file'], ['hermes', 'setup', '--no-write']]) {
+        const r = await sb.run(args);
+        expect([args[0], r.code, fs.readFileSync(file, 'utf-8')]).toEqual([args[0], 1, text]);
+        expect(r.stderr).toMatch(/is not valid YAML.*left as it is/);
+      }
+    }, T * 3);
 
     it('--no-policy writes no policy, and an unknown backend is refused before anything is written', async () => {
       const r = await sb.run(['setup', '--non-interactive', '--backend', 'encrypted-file', '--no-policy'], {

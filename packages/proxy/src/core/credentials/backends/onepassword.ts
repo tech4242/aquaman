@@ -8,12 +8,14 @@ import { vaultCliEnv, pinnedPath, runTool, ToolQueue, isVaultToolError, VaultToo
 import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CredentialStore } from '../store.js';
+import type { CredentialStore, VaultFolder, VaultFolders } from '../store.js';
 import type { ParsedLocator } from '../links.js';
 
 export interface OnePasswordStoreOptions {
   vault?: string;
   account?: string;
+  /** For `open()`, which asks whether `op` is signed in without holding the process up. */
+  later?: boolean;
 }
 
 const DEFAULT_VAULT = 'aquaman';
@@ -67,11 +69,23 @@ export class OnePasswordStore implements CredentialStore {
   constructor(options?: OnePasswordStoreOptions) {
     this.vault = options?.vault || DEFAULT_VAULT;
     this.account = options?.account;
-    this.validateOpCli();
+    this.findOp();
+    if (options?.later) return;
+    let result: { status: number | null; stdout: unknown; stderr: unknown } = { status: null, stdout: '', stderr: '' };
+    try {
+      result = spawnSync(this.opPath!, this.signInCheck(), { encoding: 'utf-8', env: vaultCliEnv('op'), maxBuffer: 10 * 1024 * 1024 });
+    } catch { /* it did not start */ }
+    this.requireSignIn(result);
   }
 
-  private validateOpCli(): void {
-    // Check if op CLI is installed
+  /** A store for a process that serves already: the same check, with nothing else held up while `op` runs. */
+  static async open(options: OnePasswordStoreOptions): Promise<OnePasswordStore> {
+    const store = new OnePasswordStore({ ...options, later: true });
+    store.requireSignIn(await store.tools.run(() => runTool(store.opPath!, store.signInCheck(), { env: vaultCliEnv('op'), ownGroup: false })));
+    return store;
+  }
+
+  private findOp(): void {
     try {
       const result = spawnSync('which', ['op'], { encoding: 'utf-8', env: vaultCliEnv('op') });
       this.opPath = result.status === 0 ? pinnedPath(result.stdout) : null;
@@ -81,19 +95,17 @@ export class OnePasswordStore implements CredentialStore {
     } catch {
       throw new Error('1Password CLI (op) not found. Install from: https://1password.com/downloads/command-line/');
     }
+  }
 
-    // Check if signed in. Asked before this process serves anything, so it may wait for the answer.
-    try {
-      const accountArgs = this.account ? ['--account', this.account] : [];
-      const result = spawnSync(this.opPath, ['account', 'get', ...accountArgs], { encoding: 'utf-8', env: vaultCliEnv('op'), maxBuffer: 10 * 1024 * 1024 });
-      if (result.status !== 0) {
-        throw new Error(isPromptDismissed(`${result.stderr ?? ''}${result.stdout ?? ''}`)
-          ? `1Password asked a person to approve the read, and the prompt was dismissed or not answered. ${OP_PROMPT_FIX}`
-          : 'Not signed in to 1Password. Run: op signin');
-      }
-    } catch (err) {
-      throw err instanceof Error && err.message.startsWith('1Password asked') ? err : new Error('Not signed in to 1Password. Run: op signin');
-    }
+  private signInCheck(): string[] {
+    return ['account', 'get', ...(this.account ? ['--account', this.account] : [])];
+  }
+
+  private requireSignIn(result: { status: number | null; stdout: unknown; stderr: unknown }): void {
+    if (result.status === 0) return;
+    throw new Error(isPromptDismissed(`${result.stderr ?? ''}${result.stdout ?? ''}`)
+      ? `1Password asked a person to approve the read, and the prompt was dismissed or not answered. ${OP_PROMPT_FIX}`
+      : 'Not signed in to 1Password. Run: op signin');
   }
 
   /** One `op` at a time, and a bound on how many reads wait for it. */
@@ -141,7 +153,7 @@ export class OnePasswordStore implements CredentialStore {
   /** Set once `op` showed the vault exists: it is not asked again on every write. A vault removed later fails the write itself. */
   private vaultSeen = false;
   /** Titles of items `op` showed to exist, so a write edits at once; one that is gone meanwhile is created on the edit's refusal. */
-  private readonly itemsSeen = new Set<string>();
+  private itemsSeen = new Set<string>();
 
   private async ensureVaultExists(): Promise<void> {
     if (this.vaultSeen) return;
@@ -162,6 +174,23 @@ export class OnePasswordStore implements CredentialStore {
       }
     }
   }
+
+  /** The vaults of the account. An id and not a name says which one: two can have one name, and a name can change. */
+  readonly folders: VaultFolders = {
+    word: 'vault',
+    list: async () => (JSON.parse(await this.runOp(['vault', 'list', '--format', 'json'])) as VaultFolder[]).map(({ id, name }) => ({ id, name })),
+    make: async (name) => {
+      const { id } = JSON.parse(await this.runOp(['vault', 'create', name, '--format', 'json'])) as VaultFolder;
+      return { id, name };
+    },
+    home: (all) => all.find((v) => v.id === this.vault) ?? all.find((v) => v.name === this.vault),
+    open: (id) => {
+      const there = Object.create(this) as OnePasswordStore;
+      // Everything else is this store's own: the program, the account, and the one queue for both.
+      Object.assign(there, { vault: id, vaultSeen: true, itemsSeen: new Set<string>() });
+      return there;
+    },
+  };
 
   async get(service: string, key: string): Promise<string | null> {
     const itemName = this.getItemName(service, key);
@@ -309,10 +338,11 @@ export class OnePasswordStore implements CredentialStore {
    * rebuilt from the parsed parts and passed to `op read` as one argument.
    */
   async readLinked(locator: ParsedLocator): Promise<string | null> {
-    // Items named `aquaman-...` in aquaman's vault are the ones it wrote. They
-    // are reached by their own reference, never under a second name. An item
-    // addressed by its ID is not recognised here.
-    if (locator.path[0] === this.vault && locator.path[1].startsWith(`${ITEM_PREFIX}-`)) {
+    // Items named `aquaman-...` are the ones aquaman wrote, in whichever vault
+    // a person had it store them. They are reached by their own reference,
+    // never under a second name. An item addressed by its ID is not recognised
+    // here.
+    if (locator.path[1].toLowerCase().startsWith(`${ITEM_PREFIX}-`)) {
       throw new Error(`${locator.text} names an item aquaman itself wrote; use that credential by its own reference`);
     }
     const reference = `op://${[...locator.path, locator.field].join('/')}`;

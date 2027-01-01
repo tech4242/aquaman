@@ -12,12 +12,17 @@ export {
 
 export {
   getConfigDir,
+  writeConfigText,
   getConfigPath,
+  agentToken,
+  agentTokensIn,
+  withAgentToken,
   expandPath,
   getDefaultConfig,
   loadConfig,
   loadStoredConfig,
   configFileProblem,
+  loadConfigToChange,
   readServingConfig,
   ensureConfigDir,
   saveConfig,

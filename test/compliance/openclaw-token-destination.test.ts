@@ -95,6 +95,13 @@ describe('the resolver hands out the loopback token only for a reference whose e
     expect(await resolve(['anthropic/api_key'])).toEqual({ 'anthropic/api_key': TOKEN });
   });
 
+  it.each([['after', (t: string, o: string) => `${t}${o}`], ['before', (t: string, o: string) => `${o}${t}`]])('OpenClaw\'s own token is answered, and never Hermes\'s, with it written %s the shared one', async (_where, order) => {
+    const own = 'aqm_lb_' + 'e'.repeat(48);
+    fs.writeFileSync(path.join(dir, 'config.yaml'), `loopback:\n  enabled: true\n  port: 8585\n${order(`  token: ${TOKEN}\n`, `  openclawToken: ${own}\n`)}  hermesToken: aqm_lb_${'f'.repeat(48)}\n`);
+    writeOpenClaw({ models: { providers: { anthropic: { baseUrl: `${ORIGIN}/anthropic`, apiKey: REF('anthropic') }, openai: { baseUrl: 'https://api.openai.com/v1', apiKey: REF('openai') } } } });
+    expect(await resolve(['anthropic/api_key', 'openai/api_key'])).toEqual({ 'anthropic/api_key': own, 'openai/api_key': PLACEHOLDER });
+  });
+
   it.each(NOT_THE_PROXY)('%s as a provider baseUrl: the placeholder, never the token', async (_name, baseUrl) => {
     writeOpenClaw({ models: { providers: { anthropic: { baseUrl, apiKey: REF('anthropic') } } } });
     expect(await resolve(['anthropic/api_key'])).toEqual({ 'anthropic/api_key': PLACEHOLDER });

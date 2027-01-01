@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withoutTestNotes } from './release-notes-filter.mjs';
 
 const SITE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const REPO = path.resolve(SITE_DIR, '..');
@@ -46,6 +47,22 @@ function fetchReleaseTags() {
 }
 
 /**
+ * The Mac app of this release, if its file can be downloaded. It is attached
+ * some minutes after the tag, so a hosted build asks; the home page then links
+ * to it, and otherwise to the install commands.
+ */
+function macApp(current, released) {
+  if (!released || (!process.env.VERCEL && !process.env.DOCS_FETCH_TAGS)) return null;
+  const url = `https://github.com/tech4242/aquaman/releases/download/v${current}/Aquaman-${current}.dmg`;
+  try {
+    execFileSync('curl', ['--fail', '--silent', '--head', '--location', '--max-time', '20', url], { stdio: 'ignore' });
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Extract the docs of every earlier release and write `versions.json`.
  * Without git (a tarball) there are simply no earlier versions.
  */
@@ -73,12 +90,16 @@ export function prepareVersions() {
       const tar = git(['archive', '--format=tar', `v${version}`, ...present]);
       fs.mkdirSync(dir, { recursive: true });
       execFileSync('tar', ['-x', '-C', dir], { input: tar, stdio: ['pipe', 'ignore', 'ignore'] });
+      for (const name of fs.readdirSync(dir, { recursive: true })) {
+        const file = path.join(dir, name);
+        if (name.endsWith('.md') && fs.lstatSync(file).isFile()) fs.writeFileSync(file, withoutTestNotes(fs.readFileSync(file, 'utf-8')));
+      }
       kept.push(version);
     } catch {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
-  const versions = { current, released, archived: kept };
+  const versions = { current, released, archived: kept, macApp: macApp(current, released) };
   fs.writeFileSync(path.join(VERSIONED_DIR, 'versions.json'), JSON.stringify(versions, null, 2));
   return versions;
 }

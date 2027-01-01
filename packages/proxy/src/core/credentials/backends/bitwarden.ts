@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { vaultCliEnv, pinnedPath, runTool, ToolQueue, isVaultToolError } from '../vault-cli.js';
-import type { CredentialStore } from '../store.js';
+import type { CredentialStore, VaultFolder, VaultFolders } from '../store.js';
 import type { ParsedLocator } from '../links.js';
 import { VaultLockedError, isVaultLocked, type SessionAdoption, type VaultState } from '../vault-lock.js';
 
@@ -38,6 +38,8 @@ export interface BitwardenStoreOptions {
    * or `bw` is logged out, and accept a session later.
    */
   serving?: boolean;
+  /** For `open()`, which asks `bw` about the vault without holding the process up. */
+  later?: boolean;
 }
 
 const DEFAULT_FOLDER = 'aquaman';
@@ -58,6 +60,12 @@ const SESSION_SHAPE = /^[A-Za-z0-9+/]{16,512}={0,2}$/;
 const BW_LOCKED_OUTPUT = /Vault is locked\.|You are not logged in\./;
 
 const SHELL_UNLOCK_FIX = 'Run: export BW_SESSION=$(bw unlock --raw)';
+
+interface FoundItem { id: string; name: string; folderId?: string | null; collectionIds?: string[]; login?: { password?: string } }
+
+/** Folders or collections as `bw` lists them; "No Folder" has no id. */
+const named = (printed: string): VaultFolder[] =>
+  (JSON.parse(printed) as Array<{ id: string | null; name: string }>).flatMap(({ id, name }) => (id ? [{ id, name }] : []));
 
 interface BwStatus {
   status: 'unauthenticated' | 'locked' | 'unlocked';
@@ -123,11 +131,11 @@ export class BitwardenStore implements CredentialStore {
     this.organizationId = options?.organizationId;
     this.collectionId = options?.collectionId;
     this.serving = options?.serving === true;
-    this.validateBwCli();
+    this.findBw();
+    if (!options?.later) this.start();
   }
 
-  private validateBwCli(): void {
-    // Check if bw CLI is installed
+  private findBw(): void {
     try {
       const result = spawnSync('which', ['bw'], { encoding: 'utf-8', env: vaultCliEnv('bw') });
       this.bwPath = result.status === 0 ? pinnedPath(result.stdout) : null;
@@ -138,9 +146,10 @@ export class BitwardenStore implements CredentialStore {
       throw new Error('Bitwarden CLI (bw) not found. Install from: https://bitwarden.com/help/cli/');
     }
 
-    const envSession = process.env['BW_SESSION'] || null;
-    // A `bw` that fails or cannot be started says so in its own words.
-    const printed = this.runStatus(envSession);
+  }
+
+  /** Reads what `bw` said about the vault; true when this session has to be tried with a sync as well. */
+  private settle(printed: string, envSession: string | null): boolean {
     let status: BwStatus;
     try {
       status = this.parseStatus(printed);
@@ -148,28 +157,47 @@ export class BitwardenStore implements CredentialStore {
       throw new Error('Failed to check Bitwarden status. Is the CLI installed correctly?');
     }
     this.userId = status.userId;
-
     if (status.status === 'unlocked') {
       this.session = envSession;
-      return;
+      return false;
     }
-    if (status.status === 'locked' && envSession) {
-      // `bw status` did not open the vault with this session; a sync is the second opinion.
-      this.session = envSession;
-      try {
-        const synced = spawnSync(this.bwPath!, ['sync'], { encoding: 'utf-8', env: this.bwEnv(envSession), maxBuffer: 10 * 1024 * 1024 });
-        if (synced.status !== 0) throw new Error('bw sync failed');
-        return;
-      } catch {
-        this.session = null;
-        if (!this.serving) throw new VaultLockedError('Bitwarden vault is locked and BW_SESSION is invalid. Run: bw unlock', SHELL_UNLOCK_FIX);
-      }
-    }
+    // `bw status` did not open the vault with this session; a sync is the second opinion.
+    if (status.status === 'locked' && envSession) return true;
     if (!this.serving) {
       if (status.status === 'unauthenticated') throw new Error('Not logged in to Bitwarden. Run: bw login');
       throw new VaultLockedError('Bitwarden vault is locked. Run: bw unlock --raw and set BW_SESSION', SHELL_UNLOCK_FIX);
     }
     this.locked = true;
+    return false;
+  }
+
+  private afterSync(worked: boolean, session: string): void {
+    if (worked) { this.session = session; return; }
+    if (!this.serving) throw new VaultLockedError('Bitwarden vault is locked and BW_SESSION is invalid. Run: bw unlock', SHELL_UNLOCK_FIX);
+    this.locked = true;
+  }
+
+  private start(): void {
+    const envSession = process.env['BW_SESSION'] || null;
+    // A `bw` that fails or cannot be started says so in its own words.
+    if (!this.settle(this.runStatus(envSession), envSession)) return;
+    let status: number | null = null;
+    try {
+      status = spawnSync(this.bwPath!, ['sync'], { encoding: 'utf-8', env: this.bwEnv(envSession), maxBuffer: 10 * 1024 * 1024 }).status;
+    } catch { /* it did not work */ }
+    this.afterSync(status === 0, envSession!);
+  }
+
+  /** A store for a process that serves already: the same questions, with nothing else held up while `bw` runs. */
+  static async open(options: BitwardenStoreOptions): Promise<BitwardenStore> {
+    const store = new BitwardenStore({ ...options, serving: true, later: true });
+    const envSession = process.env['BW_SESSION'] || null;
+    const ask = (args: string[]): ReturnType<typeof runTool> => store.tools.run(() => runTool(store.bwPath!, args, { env: store.bwEnv(envSession) }));
+    const said = await ask(['status']);
+    if (said.error) throw new Error(`Failed to run bw command: ${said.error}`);
+    if (said.status !== 0) throw new Error(`bw command failed: ${said.stderr || said.stdout || 'Unknown error'}`);
+    if (store.settle(said.stdout, envSession)) store.afterSync((await ask(['sync'])).status === 0, envSession!);
+    return store;
   }
 
   /**
@@ -233,6 +261,8 @@ export class BitwardenStore implements CredentialStore {
 
   /** Let go of the session and everything read under it. */
   private markLocked(): void {
+    // The session belongs to the store that was given it.
+    if (this.root) return this.root.markLocked();
     this.session = null;
     this.folderId = null;
     this.locked = true;
@@ -353,6 +383,44 @@ export class BitwardenStore implements CredentialStore {
     });
   }
 
+  /** For a place a person chose: the store it was made from. */
+  private root: BitwardenStore | null = null;
+
+  private async listFolders(): Promise<VaultFolder[]> { return named(await this.runBw(['list', 'folders'])); }
+  /** Bitwarden takes a new folder as base64 of its JSON. */
+  private async makeFolder(name: string): Promise<VaultFolder> {
+    return named(`[${await this.runBw(['create', 'folder', Buffer.from(JSON.stringify({ name })).toString('base64')])}]`)[0]!;
+  }
+
+  /** Collections where the settings name an organization, folders otherwise. */
+  get folders(): VaultFolders {
+    const { organizationId } = this;
+    const open = (id: string): CredentialStore => {
+      const there = Object.create(this.root ?? this) as BitwardenStore;
+      return Object.assign(there, { root: this.root ?? this }, organizationId ? { collectionId: id } : { folderId: id });
+    };
+    if (organizationId) {
+      return { word: 'collection', list: async () => named(await this.runBw(['list', 'collections', '--organizationid', organizationId])), home: (all) => all.find((c) => c.id === this.collectionId), open };
+    }
+    return { word: 'folder', list: () => this.listFolders(), make: (name) => this.makeFolder(name), home: (all) => all.find((f) => f.name === this.folder), open };
+  }
+
+  /**
+   * Where this store's items are. One with the right name somewhere else in
+   * the vault is not this one: it may be the same key at another place, or
+   * somebody else's.
+   */
+  private async place(): Promise<{ flag: string; id: string; has(item: FoundItem): boolean }> {
+    if (this.organizationId && this.collectionId) {
+      const id = this.collectionId;
+      return { flag: '--collectionid', id, has: (item) => item.collectionIds?.includes(id) === true };
+    }
+    this.folderId ??= (await this.listFolders()).find((f) => f.name === this.folder)?.id ?? null;
+    const id = this.folderId;
+    // Bitwarden leaves the items of a folder that was deleted without one.
+    return { flag: '--folderid', id: id ?? 'null', has: (item) => (item.folderId ?? null) === id };
+  }
+
   private getItemName(service: string, key: string): string {
     return `${ITEM_PREFIX}::${service}::${key}`;
   }
@@ -372,33 +440,16 @@ export class BitwardenStore implements CredentialStore {
   }
 
   private async ensureFolderExists(): Promise<string> {
-    if (this.folderId) {
-      return this.folderId;
-    }
-
-    // List existing folders
+    if (this.folderId) return this.folderId;
     try {
-      const foldersJson = await this.runBw(['list', 'folders']);
-      const folders = JSON.parse(foldersJson) as Array<{ id: string; name: string }>;
-
-      const existing = folders.find(f => f.name === this.folder);
-      if (existing) {
-        this.folderId = existing.id;
-        return this.folderId;
-      }
+      this.folderId = (await this.listFolders()).find((f) => f.name === this.folder)?.id ?? null;
+      if (this.folderId) return this.folderId;
     } catch (error) {
       if (vaultUnavailable(error)) throw error;
       // Folder list failed, try to create anyway
     }
-
-    // Create folder
     try {
-      // Bitwarden requires base64-encoded JSON for folder creation
-      const folderData = JSON.stringify({ name: this.folder });
-      const encoded = Buffer.from(folderData).toString('base64');
-      const result = await this.runBw(['create', 'folder', encoded]);
-      const created = JSON.parse(result) as { id: string };
-      this.folderId = created.id;
+      this.folderId = (await this.makeFolder(this.folder)).id;
       console.log(`Created Bitwarden folder: ${this.folder}`);
       return this.folderId;
     } catch (createError) {
@@ -410,24 +461,11 @@ export class BitwardenStore implements CredentialStore {
   /**
    * Find an item by name in the aquaman folder
    */
-  private async findItem(itemName: string): Promise<{ id: string; login?: { password?: string } } | null> {
+  private async findItem(itemName: string): Promise<FoundItem | null> {
     try {
-      // Search for item by name
-      const result = await this.runBw(['list', 'items', '--search', itemName]);
-      const items = JSON.parse(result) as Array<{
-        id: string;
-        name: string;
-        folderId?: string;
-        login?: { password?: string };
-      }>;
-
-      // Find exact match in our folder
-      const match = items.find(item =>
-        item.name === itemName &&
-        (this.folderId ? item.folderId === this.folderId : true)
-      );
-
-      return match || null;
+      const place = await this.place();
+      const items = JSON.parse(await this.runBw(['list', 'items', '--search', itemName])) as FoundItem[];
+      return items.find((item) => item.name === itemName && place.has(item)) ?? null;
     } catch (error) {
       // A locked vault is not a missing item.
       if (vaultUnavailable(error)) throw error;
@@ -575,13 +613,8 @@ export class BitwardenStore implements CredentialStore {
 
   async list(service?: string): Promise<Array<{ service: string; key: string }>> {
     try {
-      // List all items, filter by folder if we have one
-      let args = ['list', 'items'];
-      if (this.folderId) {
-        args.push('--folderid', this.folderId);
-      }
-
-      const result = await this.runBw(args);
+      const place = await this.place();
+      const result = await this.runBw(['list', 'items', place.flag, place.id]);
       const items = JSON.parse(result) as Array<{ name: string }>;
 
       const credentials: Array<{ service: string; key: string }> = [];

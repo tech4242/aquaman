@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "vault": "bitwarden",
+  "word": "folder",
+  "can_make": false,
+  "folders": [
+    {
+      "id": "h0",
+      "name": "aquaman",
+      "now": true,
+      "keys": 1
+    },
+    {
+      "id": "w1",
+      "name": "Work",
+      "now": false
+    }
+  ],
+  "projects": []
+}

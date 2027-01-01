@@ -22,6 +22,8 @@ export interface FakeVault {
   secrets: Record<string, Record<string, string>>;
   /** `LIST <path>` answers `{ data: { keys } }`. Keys are request paths such as `/v1/secret/metadata/aquaman`. */
   lists: Record<string, string[]>;
+  /** `GET <path>` answers this as it is. */
+  answers: Record<string, unknown>;
   /** Keep writes and deletes of aquaman's own items (`/v1/<mount>/data/aquaman/...`). Off after `reset()`. */
   acceptWrites: boolean;
   /** Requests that would change something, had this been a real server. */
@@ -36,12 +38,14 @@ export async function startFakeVault(): Promise<FakeVault> {
     requests: [],
     secrets: {},
     lists: {},
+    answers: {},
     acceptWrites: false,
     writes: () => vault.requests.filter((r) => r.method !== 'GET' && r.method !== 'LIST'),
     reset() {
       vault.requests.length = 0;
       vault.secrets = {};
       vault.lists = {};
+      vault.answers = {};
       vault.acceptWrites = false;
     },
     close: () => new Promise<void>((resolve) => {
@@ -51,7 +55,7 @@ export async function startFakeVault(): Promise<FakeVault> {
   };
   const sockets = new Set<net.Socket>();
 
-  const OWN = /^\/v1\/[^/]+\/(data|metadata)\/aquaman\//;
+  const OWN = /^\/v1\/(?:[^/]+\/)+?(data|metadata)\/aquaman\//;
   const answer = (method: string, url: string, text: string): { status: number; body: string } => {
     if (vault.acceptWrites && OWN.test(url)) {
       if (method === 'POST' || method === 'PUT') {
@@ -63,6 +67,7 @@ export async function startFakeVault(): Promise<FakeVault> {
         return { status: 204, body: '' };
       }
     }
+    if (method === 'GET' && url in vault.answers) return { status: 200, body: JSON.stringify(vault.answers[url]) };
     if (method === 'GET' && vault.secrets[url]) return { status: 200, body: JSON.stringify({ data: { data: vault.secrets[url] } }) };
     if (method === 'LIST' && vault.lists[url]) return { status: 200, body: JSON.stringify({ data: { keys: vault.lists[url] } }) };
     return { status: 404, body: '{"errors":[]}' };

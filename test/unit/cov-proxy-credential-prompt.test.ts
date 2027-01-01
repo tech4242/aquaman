@@ -8,6 +8,7 @@
  * and how each exit is read (value, cancel, timeout, no dialog).
  */
 
+import { polkitDetail } from '../../packages/proxy/src/polkit.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -36,6 +37,10 @@ import {
   loginItemMessage,
   loginItemCommand,
   LOGIN_ITEM_MESSAGE,
+  projectKeyMessage,
+  vaultMessage,
+  agentMessage,
+  polkitPrompter,
 } from '../../packages/proxy/src/credential-prompt.js';
 import type { PolkitCheckOptions, PolkitOutcome } from '../../packages/proxy/src/polkit.js';
 
@@ -599,5 +604,142 @@ describe('the three other dialogs: their text, and the macOS prompter showing it
       script({ code: 1, stderr: 'execution error: aquaman-timeout (9001)' });
       expect((await ask()).outcome).toBe('timeout');
     }
+  });
+});
+
+describe('keys in files, vaults and agents', () => {
+  const ITEM = { name: 'OPENAI_API_KEY', file: '/work/app/.env', project: 'app', service: 'openai' };
+  const OTHER = { ...ITEM, name: 'STRIPE_SECRET_KEY', service: 'stripe' };
+
+  const windows = [
+    ['a key is moved', 'askProjectKey', { action: 'move', items: [ITEM] }, 'Move', projectKeyMessage],
+    ['a key is written back', 'askProjectKey', { action: 'restore', items: [ITEM] }, 'Write back', projectKeyMessage],
+    ['a vault is added', 'askVault', { action: 'add', vault: 'Bitwarden' }, 'Allow', vaultMessage],
+    ['new keys go to a vault', 'askVault', { action: 'use', vault: 'Bitwarden' }, 'Allow', vaultMessage],
+    ['new keys go to a place in a vault', 'askVault', { action: 'place', vault: '1Password', to: { word: 'vault', folder: 'Work', id: 'w1' }, from: 'aquaman' }, 'Allow', vaultMessage],
+    ['an agent gets its access back', 'askAgent', { agent: 'Hermes' }, 'Allow', agentMessage],
+  ] as const;
+
+  it.each(windows)('macOS, %s: only the button for it is a yes', async (_what, method, request, yes, message) => {
+    const ask = () => (createNativePrompter('darwin')[method] as (r: unknown) => Promise<unknown>)(request);
+    h.existing.add('/usr/bin/osascript');
+    script({ stdout: `${yes}\n` });
+    expect(await ask()).toEqual({ outcome: 'approved' });
+    const { binary, args } = lastSpawn();
+    expect(binary).toBe('/usr/bin/osascript');
+    expect(args.at(-1)).toBe((message as (r: unknown) => string)(request));
+    expect(args.slice(0, -1).join('\n')).not.toContain('Bitwarden');
+    script({ stdout: 'Cancel\n' });
+    expect(await ask()).toEqual({ outcome: 'declined' });
+    script({ code: 1, stderr: 'execution error: User canceled. (-128)' });
+    expect(await ask()).toEqual({ outcome: 'declined' });
+  });
+
+  it('macOS: a replaced key is typed into the window, and Cancel gives none', async () => {
+    h.existing.add('/usr/bin/osascript');
+    const prompter = createNativePrompter('darwin');
+    script({ stdout: 'new-value\n' });
+    expect(await prompter.askProjectKey({ action: 'replace', items: [ITEM] })).toEqual({ outcome: 'entered', value: 'new-value' });
+    script({ code: 1, stderr: 'execution error: User canceled. (-128)' });
+    expect(await prompter.askProjectKey({ action: 'replace', items: [ITEM] })).toEqual({ outcome: 'declined' });
+  });
+
+  /** polkit with scripted answers, and what it was asked. */
+  function linux(answers: PolkitOutcome[], typed?: { outcome: 'entered'; value: string } | { outcome: 'declined' }) {
+    const asked: Array<[string, Record<string, string>]> = [];
+    const box = typed && { askValue: async () => typed, askProjectKey: async () => typed };
+    const prompter = polkitPrompter(60, box, async (o: PolkitCheckOptions) => {
+      asked.push([o.action, o.details ?? {}]);
+      return answers.shift()!;
+    });
+    return { prompter, asked };
+  }
+  const YES: PolkitOutcome = { outcome: 'approved' };
+  const NO: PolkitOutcome = { outcome: 'declined' };
+
+  it('Linux: each vault and agent question is its own polkit action, with the name as its detail', async () => {
+    const { prompter, asked } = linux([YES, YES, NO]);
+    expect(await prompter.askVault({ action: 'add', vault: 'Bitwarden' })).toEqual(YES);
+    expect(await prompter.askVault({ action: 'use', vault: 'Bitwarden' })).toEqual(YES);
+    expect(await prompter.askAgent({ agent: 'Hermes' })).toEqual(NO);
+    expect(asked).toEqual([['vault-add', { vault: 'Bitwarden' }], ['vault-use', { vault: 'Bitwarden' }], ['agent-on', { agent: 'Hermes' }]]);
+  });
+
+  it('Linux: a place inside a vault is named in the prompt, by its ID when polkit cannot show its name', async () => {
+    const IN = { vault: '1Password (me@example.com)', from: 'aquaman', to: { word: 'vault', folder: 'Work', id: 'w1' } };
+    const { prompter, asked } = linux(Array.from({ length: 8 }, () => YES));
+    await prompter.askVault({ action: 'place', ...IN });
+    await prompter.askVault({ action: 'place', ...IN, keys: ['openai/api_key', 'stripe/api_key', 'a/b', 'c/d'] });
+    await prompter.askVault({ action: 'place', ...IN, project: 'shop' });
+    await prompter.askVault({ action: 'place', ...IN, to: { word: 'vault', folder: 'Team', id: '', make: true } });
+    await prompter.askVault({ action: 'move', ...IN, to: { ...IN.to, folder: 'B\u00fcro <b>' }, key: 'openai/api_key' });
+    await prompter.askVault({ action: 'add', vault: 'HashiCorp Vault (https://vault.example.com, secret)' });
+    await prompter.askProjectKey({ action: 'move', items: [ITEM], vault: '1Password', into: { ...IN.to, unclear: true }, remember: ['app'] });
+    const at = '1Password, me@example.com';
+    expect(asked).toEqual([
+      ['vault-choose', { vault: `${at}: Work` }],
+      ['vault-place', { vault: `${at}: Work`, keys: 'openai/api_key, stripe/api_key, a/b and 1 more', from: 'aquaman' }],
+      ['vault-project', { vault: `${at}: Work`, project: 'shop' }],
+      ['vault-choose', { vault: `a new vault of ${at}: Team` }],
+      ['vault-move', { vault: `${at}: the vault with the ID w1`, key: 'openai/api_key' }],
+      ['vault-add', { vault: 'HashiCorp Vault, https://vault.example.com, secret' }],
+      ['vault-project', { vault: '1Password: Work, ID w1', project: 'app' }],
+      ['key-move', { name: ITEM.name, file: ITEM.file, service: 'openai', vault: '1Password: Work, ID w1' }],
+    ]);
+    for (const [, details] of asked) for (const text of Object.values(details as Record<string, string>)) expect(polkitDetail(text)).toBe(text);
+  });
+
+  it('a new value for a project with a place of its own: the window says where it goes', () => {
+    const into = { vault: '1Password', at: { word: 'place', folder: 'Team', id: 't1' } };
+    expect(promptMessage({ service: 'github', key: 'token', project: 'shop', into }, 'value')).toContain('\nStored in, as chosen for this project: 1Password, \u201cTeam\u201d\n');
+    expect(promptMessage({ service: 'github', key: 'token', project: 'shop', into }, 'approval')).not.toContain('Team');
+  });
+
+  it('Linux: a no to where the project keeps its keys ends the move', async () => {
+    const { prompter, asked } = linux([NO]);
+    expect(await prompter.askProjectKey({ action: 'move', items: [ITEM], vault: 'Mac Keychain', remember: ['app'] })).toEqual(NO);
+    expect(asked.length).toBe(1);
+  });
+
+  it('Linux: every key is asked for by itself, and the first no ends it', async () => {
+    const all = linux([YES, YES]);
+    expect(await all.prompter.askProjectKey({ action: 'move', items: [ITEM, OTHER] })).toEqual(YES);
+    expect(all.asked.map(([action, d]) => [action, d['name'], d['service']])).toEqual([['key-move', ITEM.name, 'openai'], ['key-move', OTHER.name, 'stripe']]);
+    const stopped = linux([NO, YES]);
+    expect(await stopped.prompter.askProjectKey({ action: 'restore', items: [ITEM, OTHER] })).toEqual(NO);
+    expect(stopped.asked).toEqual([['key-restore', { name: ITEM.name, file: ITEM.file }]]);
+  });
+
+  it('Linux: a typed value counts only after the password, and no box or no value asks polkit nothing', async () => {
+    const typed = { outcome: 'entered', value: 'new-value' } as const;
+    const replace = { action: 'replace', items: [ITEM, { ...ITEM, project: 'site' }] } as const;
+    const ok = linux([YES], typed);
+    expect(await ok.prompter.askProjectKey({ ...replace, items: [...replace.items] })).toEqual(typed);
+    expect(ok.asked).toEqual([['key-replace', { service: 'openai', project: 'app and 1 more' }]]);
+    const refused = linux([NO], typed);
+    expect(await refused.prompter.askProjectKey({ action: 'replace', items: [ITEM] })).toEqual(NO);
+    const cancelled = linux([], { outcome: 'declined' });
+    expect(await cancelled.prompter.askProjectKey({ action: 'replace', items: [ITEM] })).toEqual({ outcome: 'declined' });
+    const noBox = linux([]);
+    expect(await noBox.prompter.askProjectKey({ action: 'replace', items: [ITEM] })).toMatchObject({ outcome: 'unavailable' });
+    expect([...cancelled.asked, ...noBox.asked]).toEqual([]);
+  });
+
+  it('Linux: the box for a replaced key is zenity with the text hidden', async () => {
+    process.env['DISPLAY'] = ':0';
+    h.existing.add('/usr/bin/zenity');
+    script({ stdout: 'new-value\n' });
+    const prompter = createNativePrompter('linux', 60, async () => YES);
+    expect(await prompter.askProjectKey({ action: 'replace', items: [ITEM] })).toEqual({ outcome: 'entered', value: 'new-value' });
+    expect(lastSpawn().binary).toBe('/usr/bin/zenity');
+    expect(lastSpawn().args).toContain('--hide-text');
+  });
+
+  it('where no window can be shown, each of them says so', async () => {
+    const prompter = createNativePrompter('win32');
+    for (const answer of [prompter.askProjectKey({ action: 'move', items: [ITEM] }), prompter.askVault({ action: 'add', vault: 'x' }), prompter.askAgent({ agent: 'x' })]) {
+      expect(await answer).toMatchObject({ outcome: 'unavailable' });
+    }
+    expect(h.spawn).not.toHaveBeenCalled();
   });
 });

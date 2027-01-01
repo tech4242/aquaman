@@ -596,9 +596,11 @@ describe('OpenClaw Migrator', () => {
       expect(commands[1]).toContain('openai.json');
     });
 
-    it('adds comment for channel config migrations', () => {
+    it('adds comment for plugin config migrations, and none for a channel, whose token stays', () => {
+      const channel = { service: 'telegram', key: 'bot_token', source: 'channels.telegram.accounts.bot.botToken' };
+      expect(getCleanupCommands('/path/to/openclaw.json', '/path/to/credentials', [channel])).toEqual([]);
       const migrated = [
-        { service: 'telegram', key: 'bot_token', source: 'channels.telegram.accounts.bot.botToken' },
+        channel, { service: 'notion', key: 'api_token', source: 'plugins.entries.notion.config.apiToken' },
       ];
 
       const commands = getCleanupCommands('/path/to/openclaw.json', '/path/to/credentials', migrated);
@@ -648,7 +650,7 @@ describe('OpenClaw Migrator', () => {
       expect(fs.existsSync(path.join(credDir, 'xai.json'))).toBe(false);
     });
 
-    it('replaces config tokens with placeholder in openclaw.json', async () => {
+    it('keeps the tokens of channels in openclaw.json', async () => {
       const config = {
         plugins: { entries: { 'aquaman-plugin': { enabled: true } } },
         channels: {
@@ -664,36 +666,27 @@ describe('OpenClaw Migrator', () => {
         { service: 'slack', key: 'app_token', source: 'channels.slack.accounts.ws1.appToken' },
       ], viaOpenClaw(configPath));
 
-      expect(result.deleted).toHaveLength(3);
-      expect(result.errors).toHaveLength(0);
-
-      const updated = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-      expect(updated.channels.telegram.accounts.mybot.botToken).toBe('aquaman-proxy-managed');
-      expect(updated.channels.slack.accounts.ws1.botToken).toBe('aquaman-proxy-managed');
-      expect(updated.channels.slack.accounts.ws1.appToken).toBe('aquaman-proxy-managed');
-      // Non-credential config preserved
-      expect(updated.plugins.entries['aquaman-plugin'].enabled).toBe(true);
+      expect(result).toEqual({ deleted: [], errors: [] });
+      expect(JSON.parse(fs.readFileSync(configPath, 'utf-8'))).toEqual(config);
     });
 
     it('handles mixed credential files and config tokens', async () => {
       fs.writeFileSync(path.join(credDir, 'xai.json'), '{"api_key":"xai-test"}');
       const config = {
-        channels: {
-          telegram: { accounts: { bot: { botToken: 'tok' } } },
-        },
+        plugins: { entries: { notion: { config: { apiToken: 'tok' } } } },
       };
       fs.writeFileSync(configPath, JSON.stringify(config));
 
       const result = await cleanupSources(configPath, credDir, [
         { service: 'xai', key: 'api_key', source: 'credentials-dir.xai.json' },
-        { service: 'telegram', key: 'bot_token', source: 'channels.telegram.accounts.bot.botToken' },
+        { service: 'notion', key: 'api_token', source: 'plugins.entries.notion.config.apiToken' },
       ], viaOpenClaw(configPath));
 
       expect(result.deleted).toHaveLength(2);
       expect(result.errors).toHaveLength(0);
       expect(fs.existsSync(path.join(credDir, 'xai.json'))).toBe(false);
       const updated = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-      expect(updated.channels.telegram.accounts.bot.botToken).toBe('aquaman-proxy-managed');
+      expect(updated.plugins.entries.notion.config.apiToken).toBe('aquaman-proxy-managed');
     });
 
     it('replaces plugin config tokens with placeholder in openclaw.json', async () => {

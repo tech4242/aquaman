@@ -170,7 +170,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       const r = await sb.run(['service', 'install', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(3);
       expect(parsed(r.stdout)).toEqual({
-        status: 'pending',
+        v: 1, status: 'pending',
         platform: process.platform,
         unit: unitPath(),
         reason: 'the daemon is not running, so no dialog can be shown',
@@ -190,7 +190,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       const r = await sb.run(['service', 'install', '--json', '--timeout', '5'], { env: KEYCHAIN, input: 'y\n' });
       expect(r.code).toBe(2);
       const out = parsed(r.stdout);
-      expect(out).toEqual({ status: 'declined', platform: process.platform, unit: unitPath(), reason: 'the person at the dialog said no' });
+      expect(out).toEqual({ v: 1, status: 'declined', platform: process.platform, unit: unitPath(), reason: 'the person at the dialog said no' });
       expect(out.fix).toBeUndefined();
       // Clamped to the daemon's minimum; the "y" on stdin answered nothing.
       expect(consentRequests()).toEqual([{ method: 'POST', url: '/_service/consent', body: { timeout_seconds: 10 } }]);
@@ -322,7 +322,7 @@ describe.skipIf(!supported)('aquaman service', () => {
     it('uninstall with nothing installed finds nothing to do', async () => {
       const r = await sb.run(['service', 'uninstall', '--json'], { env: KEYCHAIN });
       expect(r.code).toBe(0);
-      expect(parsed(r.stdout)).toEqual({ status: 'not_installed', platform: process.platform, unit: unitPath() });
+      expect(parsed(r.stdout)).toEqual({ v: 1, status: 'not_installed', platform: process.platform, unit: unitPath() });
       const text = await sb.run(['service', 'uninstall'], { env: KEYCHAIN });
       expect(text.code).toBe(0);
       expect(text.stdout).toContain(`not_installed: ${unitPath()}`);
@@ -444,7 +444,7 @@ describe.skipIf(!supported)('aquaman service', () => {
       sb.writeConfig('credentials:\n  backend: encrypted-file\n');
       await standInDaemon((res) => json(res, 404, {}));
       const without = await sb.run(['doctor']);
-      expect(without.stdout).toContain('• Daemon does not start at login (to change that: aquaman service install)');
+      expect(without.stdout).toContain('• Daemon does not start at login: this vault needs a person or a password when it starts');
       expect(without.stdout).toContain(APPROVALS_READY ? 'All baseline checks passed.' : 'Approvals cannot be asked for');
       expect(without.code).toBe(APPROVALS_READY ? 0 : 1);
 

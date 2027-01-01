@@ -1,37 +1,36 @@
 # Use your own vault as the OpenShell credential driver
 
-OpenShell keeps provider credentials out of its sandboxes: the sandbox sees a placeholder and the supervisor injects the real value on the way out. aquaman can be the gateway's external credential driver, so OpenShell takes each key from the vault you already use, by reference, and keeps no copy of its own.
+OpenShell keeps provider credentials out of its sandboxes: the sandbox sees a placeholder and the supervisor injects the value on the way out. With aquaman as the gateway's credential driver, OpenShell takes each key from your vault by reference and keeps no copy of its own.
 
 ```bash
 npm install -g aquaman-proxy @grpc/grpc-js @grpc/proto-loader
-aquaman setup                                        # 1. pick your vault
-aquaman openshell setup                              # 2. enable the driver, prints the gateway config
-aquaman daemon &                                     # 3. start or restart the daemon
-aquaman request aquaman://anthropic/api_key          # 4. a dialog asks you to allow handing it to OpenShell
+aquaman setup                                 # pick your vault
+aquaman openshell setup                       # enable the driver, prints the gateway config
+aquaman stop; aquaman daemon &                # start or restart the daemon
+aquaman request aquaman://anthropic/api_key   # allow handing it to OpenShell, in a dialog
 ```
 
-Add the printed `[openshell.credential_drivers.aquaman]` table to your gateway config and restart the gateway. Then create providers with a reference instead of a value:
+The two `@grpc` packages are found only by an aquaman that was installed with npm, not by the one from Homebrew.
+
+Add the printed lines to your gateway config: `credential_drivers = ["aquaman"]` under `[openshell.gateway]`, and the `[openshell.credential_drivers.aquaman]` table. Then restart the gateway. Then create providers with a reference:
 
 ```bash
 openshell provider create --name claude --type anthropic \
   --credential ANTHROPIC_API_KEY=aquaman://anthropic/api_key
 ```
 
-## If you are an agent
-
-- **Hand the setup to the person.** `aquaman setup` asks questions and `aquaman daemon` stays running, and the gateway config is theirs to change. Give them the commands above; never ask for a key in the conversation.
-- **You may run `aquaman openshell doctor --gateway-config <file>`** and report what it says. It checks and changes nothing.
-- **Where the credential ends up:** OpenShell's supervisor receives the value when a sandbox starts and injects it on the way out; the sandbox sees a placeholder. aquaman records one read per sandbox start, not one per request.
-- **When OpenShell's own drivers fit better:** OpenShell also ships credential drivers of its own. aquaman's OpenShell driver is for one person's machine: it lets the same references work across the vaults it supports, and `aquaman broker revoke` stops a reference resolving.
-- **The daemon does not come back by itself.** `aquaman daemon` is gone after a reboot or logout, and new sandboxes cannot resolve their credentials until the person starts it again. Tell them. `aquaman service install` makes it start at every login: [autostart](autostart.md).
+`aquaman openshell doctor --gateway-config <file>` checks the packages, the socket and the gateway config, and counts your references.
 
 ## Good to know
 
-- A reference must be approved by you (`aquaman request <ref>`, a dialog) and exist in the vault. `aquaman broker revoke` stops it resolving.
-- A reference can point at an item you already keep in your vault, so the key is not typed again: `aquaman credentials link anthropic/api_key '<locator>'`, which you approve in a dialog, then `aquaman request <ref>` ([locator forms](agent-setup.md#an-item-that-is-already-in-the-vault)).
-- A plain value (`--credential KEY=sk-...`) is stored in your vault under the `openshell` service and is handed back for its handle without an approval or a declaration. Use a reference for a key you want behind your approval.
-- OpenShell resolves when a sandbox starts, not per request, so expect one audit entry per sandbox start.
-- Since OpenShell 0.1.8 a credential without placement metadata is only injected into `Authorization`. For `x-api-key` or another header, set the placement in the provider profile.
-- `aquaman openshell doctor --gateway-config <file>` checks the packages, the socket, your declared references and the gateway config.
+- **One read per sandbox start**, not per request, so expect one log entry each time.
+- **`aquaman broker revoke <ref>`** stops a reference resolving. Deleting a provider made with a reference leaves the key in your vault.
+- **A key already in your vault:** `aquaman credentials link anthropic/api_key '<locator>'`, then `aquaman request` ([forms](agent-setup.md#an-item-that-is-already-in-the-vault)).
+- **A plain value** (`--credential KEY=sk-...`) is stored in your vault, handed back without an approval, and deleted with the provider. Use a reference for a key you want to approve.
+- **Since OpenShell 0.1.8** a credential goes only into `Authorization` unless the provider profile says otherwise. For `x-api-key`, set the placement there.
+- **On macOS with Docker Desktop**, OpenShell needs a version whose VM kernel has Landlock, and host networking on.
+- After a reboot new sandboxes cannot resolve credentials until the daemon runs again: [start it at login](autostart.md).
 
-More: [main README](../README.md)
+## If you are an agent
+
+Hand the setup to the person: it asks questions, and the gateway config is theirs. Never ask for a key in the conversation. You may run `aquaman openshell doctor`; it changes nothing.

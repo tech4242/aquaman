@@ -31,8 +31,7 @@ import {
  * desktop's, so a command typed at a terminal is answered at that terminal
  * also where a desktop agent runs; a command without a terminal (one an agent
  * host runs) registers nothing, and the desktop's agent asks. The `--fallback`
- * form is not used: with no desktop agent it was not asked at all (run on
- * polkit 122). The password goes from the terminal to polkit's helper and is
+ * form is not used: with no desktop agent nobody is asked at all. The password goes from the terminal to polkit's helper and is
  * never read by aquaman.
  *
  * The pid is the one the proxy on the socket reports. Something else on the

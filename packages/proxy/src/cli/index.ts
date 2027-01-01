@@ -18,11 +18,15 @@ import { randomBytes } from 'node:crypto';
 
 import {
   loadConfig,
-  loadStoredConfig,
   configFileProblem,
+  loadConfigToChange,
   readServingConfig,
   getConfigDir,
+  writeConfigText,
   getConfigPath,
+  agentToken,
+  agentTokensIn,
+  withAgentToken,
   ensureConfigDir,
   getDefaultConfig,
   expandPath,
@@ -46,37 +50,54 @@ import { fileURLToPath } from 'node:url';
 
 import { createCredentialProxy, SocketPathError } from '../daemon.js';
 import { recordInAuditLog, formatAccess, unansweredIntents } from '../audit-record.js';
-import { vaultCliEnv, pinnedPath, helperEnv, withoutOwnSecrets, findOnPath } from '../core/credentials/vault-cli.js';
+import { VAULT_READ_CAN_PROMPT, vaultCliEnv, pinnedPath, helperEnv, withoutOwnSecrets, findOnPath } from '../core/credentials/vault-cli.js';
 import { dialogLimitsFile } from '../dialog-limits.js';
 import { desktopSession, dialogInsteadOfTerminal } from '../desktop-session.js';
 import { RefApprovals } from '../core/credentials/ref-approvals.js';
 import { ServiceApprovals, serviceDestinations, serviceFingerprint } from '../core/credentials/service-approvals.js';
 import { SERVICE_APPROVE_PATH } from '../service-approval.js';
 import { createServiceRegistry, ServiceRegistry } from '../service-registry.js';
-import { createOpenClawIntegration, authProfilesAreSqliteOnly, legacyAuthProfilesBlockProviders, pluginInstallNeedsCapabilityConsent, pluginProvenanceIsReported } from '../openclaw/integration.js';
-import { supportsSecretRefIntegrations, wireSecretRefProviders, secretRefWiringStatus } from '../openclaw/secretref.js';
+import { createOpenClawIntegration, openclawTooOld, openclawVersion as askOpenclawVersion, OPENCLAW_MIN, legacyAuthProfilesBlockProviders, OPENCLAW_PLUGIN, pluginInstallNeedsCapabilityConsent, pluginProvenanceIsReported } from '../openclaw/integration.js';
+import { wireSecretRefProviders, secretRefWiringStatus } from '../openclaw/secretref.js';
 import { decideResolverCommand, checkResolverCommand, resolverCommandDeps } from '../openclaw/resolver-command.js';
 import { openclawPaths, openclawProfileArgs, isOpenClawProfileName, configMergePatch, applyOpenClawPatch, configHasIncludes, type OpenClawWriteResult } from '../openclaw/config-file.js';
 import {
   CHANNEL_ROUTING_SUPPORTED,
   wireChannelRouting,
   channelRoutingStatus,
+  channelCanBeRouted,
+  channelsWithPlaceholder,
   type ChannelSkipReason
 } from '../openclaw/channel-routing.js';
-import { createHermesIntegration, detectHermes, type HermesIntegration, type HermesApplyResult } from '../hermes/integration.js';
+import { createHermesIntegration, withoutOwn, detectHermes, type HermesIntegration, type HermesApplyResult } from '../hermes/integration.js';
 import { managedScopeShadowedKeys, hermesManagedEnvPath, HERMES_SUPPORTED_SERVICES, hermesSecretSourceRefs, hermesEnvWiring, hermesEnvOpenToOthers, hermesConfigGetArgs, hermesConfigSetWritesEnv, isHermesProfileName, HERMES_CONFIG_SET_ENV_MIN } from '../hermes/config-writer.js';
 import { createBrokerScope, parseAquamanRef, formatAquamanRef, defaultProjectsPath, isReservedService, RESERVED_SERVICE_REASON, type BrokerScope } from '../broker-scope.js';
 import { startAuditAnchor } from '../audit-anchor.js';
 import { auditVerifyCommand, auditAcceptCommand } from './audit-commands.js';
 import { routableKeys, routeKeyMismatch } from '../route-auth.js';
-import { createNativePrompter, clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
+import { displayText, createNativePrompter, clampPromptTimeout, PROMPT_TIMEOUT_SECONDS, PROMPT_TIMEOUT_MIN_SECONDS, PROMPT_TIMEOUT_MAX_SECONDS } from '../credential-prompt.js';
 import { registerUnlockCommands } from './unlock.js';
+import { registerKeyCommands } from './keys.js';
+import { stablePath } from '../stable-path.js';
+import { ProjectTokens } from '../core/credentials/project-tokens.js';
+import { AgentAccess } from '../core/credentials/agent-access.js';
+import { activityIn } from './activity.js';
+import { printJson } from './json.js';
+import { NO_LOGIN_ITEM } from '../service-unit.js';
+import { CODING, isCoding, wroteForCoding, type CodingAgent } from './agent-files.js';
+import { registerAgentCommands } from './agents.js';
+import { registerVaultCommand } from './vault.js';
+import { printChecksAsJson } from './checks.js';
+import type { KeyCliHelpers } from './keys.js';
+import type { CredentialProxyOptions } from '../daemon.js';
+import { KEYS_PATH } from '../caller.js';
 import { registerPolkitCommands, startTerminalAgent } from './polkit.js';
 import { polkitStatus } from '../polkit.js';
 import { SERVICE_CONSENT_PATH } from '../service-consent.js';
-import { registerServiceCommands, loginItemForInit, loginItemPresent, type ServiceCliHelpers } from './service.js';
+import { backendsInUse, registerServiceCommands, loginItemForInit, loginItemPresent, type ServiceCliHelpers } from './service.js';
 import { loadPolicyFromConfig, validatePolicyConfig, lintPolicyConfig, getDefaultPolicyPresets, matchPolicy, type ServicePolicy } from '../request-policy.js';
 import { stringify as yamlStringify, parse as yamlParse } from 'yaml';
+import { aqua, colourConsole, grey, heading } from './look.js';
 
 // Read version from package.json (single source of truth)
 const __cliFilename = fileURLToPath(import.meta.url);
@@ -84,11 +105,7 @@ const __cliDirname = path.dirname(__cliFilename);
 const pkgJson = JSON.parse(fs.readFileSync(path.resolve(__cliDirname, '../../package.json'), 'utf-8'));
 const VERSION: string = pkgJson.version;
 
-// ANSI color helpers: the aqua of the website and the banner
-// Respects NO_COLOR (https://no-color.org/) and disables in piped/redirected output
-const noColor = process.env['NO_COLOR'] !== undefined ||
-                (!process.stdout.isTTY && process.env['FORCE_COLOR'] === undefined);
-const aqua = (s: string) => noColor ? s : `\x1b[38;2;63;193;192m${s}\x1b[0m`;
+colourConsole();
 
 // Credential name validation — shared pattern from daemon.ts and systemd-creds backend
 const SAFE_CRED_NAME = /^[a-z0-9][a-z0-9._-]*$/;
@@ -109,7 +126,7 @@ function validateCredName(label: string, value: string): void {
  * anchor) are stored there too, and are not credentials: they are not
  * listed, counted, or taken as a sign that a credential has been stored.
  */
-async function listCredentials(store: { list(): Promise<Array<{ service: string; key: string }>> }): Promise<Array<{ service: string; key: string }>> {
+async function listCredentials<T extends { service: string }>(store: { list(): Promise<T[]> }): Promise<T[]> {
   return (await store.list()).filter((cred) => !isReservedService(cred.service));
 }
 
@@ -185,7 +202,9 @@ function storeOptionsFromConfig(config: WrapperConfig): CredentialStoreOptions {
     keeperFolderUid: config.credentials.keeperFolderUid,
     keeperConfigPath: config.credentials.keeperConfigPath,
     // A daemon outlives the config it started with, so a link made later has to reach it.
-    links: 'always'
+    links: 'always',
+    services: ServiceRegistry.getBuiltinServiceNames(),
+    cacheTtl: (backend) => resolveCacheTtl({ ...config, credentials: { ...config.credentials, backend } }),
   };
 }
 
@@ -211,7 +230,7 @@ function reportVaultState(store: { vaultState?(): string }): void {
  */
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
-function loadLoopbackOptions(config: WrapperConfig): { port: number; token: string; host?: string; maxRequestsInFlight?: number } | undefined {
+function loadLoopbackOptions(config: WrapperConfig): CredentialProxyOptions['loopback'] {
   const lb = config.loopback;
   if (!lb?.enabled) return undefined;
   if (!lb.token) {
@@ -225,7 +244,7 @@ function loadLoopbackOptions(config: WrapperConfig): { port: number; token: stri
     console.error('Fix: set loopback.host to 127.0.0.1 in config.yaml.');
     return undefined;
   }
-  return { port: lb.port || DEFAULT_LOOPBACK_PORT, token: lb.token, host, ...(lb.maxRequestsInFlight ? { maxRequestsInFlight: lb.maxRequestsInFlight } : {}) };
+  return { port: lb.port || DEFAULT_LOOPBACK_PORT, token: lb.token, host, agentTokens: agentTokensIn(getConfigPath()), ...(lb.maxRequestsInFlight ? { maxRequestsInFlight: lb.maxRequestsInFlight } : {}) };
 }
 
 /**
@@ -303,7 +322,7 @@ function writeBrokerAllowedRefs(refs: string[], mode: 'allow' | 'revoke'): Recor
     else current.delete(ref);
   }
   raw.broker = { ...(raw.broker && typeof raw.broker === 'object' ? raw.broker : {}), allowedRefs: [...current].sort() };
-  fs.writeFileSync(configPath, yamlStringify(raw), { encoding: 'utf-8', mode: 0o600 });
+  writeConfigText(configPath, yamlStringify(raw));
   return raw;
 }
 
@@ -346,8 +365,7 @@ async function updateBrokerAllowedRefs(refs: string[], mode: 'allow' | 'revoke')
       // always works: a program can use up the daemon's drops for the minute.
       if (removed) {
         const dropped = await proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/_cache/drop', {}, 5000);
-        const backend = loadConfig().credentials.backend;
-        const keptInMemory = backend === 'keepassxc';
+        const keptInMemory = backendsInUse().includes('keepassxc');
         const running = !('error' in dropped) || dropped.code !== 'proxy_unreachable';
         const forgot = !('error' in dropped) && dropped.status === 200 && (dropped.json?.status === 'dropped' || !keptInMemory);
         if (running && !forgot) {
@@ -608,14 +626,14 @@ program
 
       // --- Vault & core (agent-agnostic) ---
       lines.push(aqua('Vault & core (agent-agnostic)'));
-      const vaultCore = ['setup', 'doctor', 'status', 'daemon', 'stop', 'service', 'unlock', 'lock', 'init', 'request'];
+      const vaultCore = ['start', 'scan', 'move', 'keys', 'agents', 'vault', 'setup', 'doctor', 'status', 'daemon', 'stop', 'service', 'unlock', 'lock', 'init', 'request'];
       for (const name of vaultCore) {
         const c = byName.get(name);
         if (c) lines.push(renderCmd(c));
       }
       lines.push('');
       lines.push(aqua('Vault management'));
-      for (const name of ['credentials', 'get', 'broker', 'audit', 'services', 'policy']) {
+      for (const name of ['credentials', 'get', 'broker', 'audit', 'services', 'policy', 'polkit']) {
         const c = byName.get(name);
         if (c) lines.push(renderCmd(c));
       }
@@ -640,10 +658,10 @@ program
 
       // --- Coder namespace (shim \u2014 list documented subcommands) ---
       if (byName.has('coder')) {
-        lines.push(aqua('AI coding-agent integration (Claude Code, Codex)'));
+        lines.push(aqua('AI coding-agent integration (Claude Code, Codex, Grok Build, Antigravity, Copilot CLI)'));
         const coderSubs: Array<[string, string]> = [
           ['coder init --agent <agent>', 'Project + hooks + skill for the current directory, no prompts'],
-          ['coder setup <agent>', 'Install hooks for an agent (claude-code, codex)'],
+          ['coder setup <agent>', 'Install hooks for an agent (claude-code, codex, grok-build, antigravity, copilot)'],
           ['coder bind NAME=<ref>', 'Bind an env var to a reference for the current project'],
           ['coder doctor', 'Deep diagnostic \u2014 projects, broker, per-project vault'],
           ['coder status', 'Configured projects + hook wiring + broker activity'],
@@ -728,7 +746,9 @@ program
 program
   .command('doctor')
   .description('Overview health check (vault + integration summaries with soft upsells)')
-  .action(async () => {
+  .option('--json', 'Print the findings as one JSON object')
+  .action(async (doctorOptions: { json?: boolean }) => {
+    if (doctorOptions.json) printChecksAsJson(VERSION);
     const os = await import('node:os');
     const configDir = getConfigDir();
     const configPath = path.join(configDir, 'config.yaml');
@@ -738,7 +758,7 @@ program
     console.log('');
     console.log(`  \u{1F419} aquaman ${VERSION} \u2014 health check`);
     console.log('');
-    console.log(`  ${aqua('Vault')}`);
+    console.log(`  ${heading('Vault')}`);
 
     // Vault \u2014 config file
     if (!fs.existsSync(configPath)) {
@@ -756,6 +776,10 @@ program
         const store = await createCredentialStore(storeOptionsFromConfig(config));
         const creds = await listCredentials(store);
         console.log(`    \u2713 ${config.credentials.backend} backend (${creds.length} credential${creds.length !== 1 ? 's' : ''})`);
+        for (const name of await store.vaults?.names().then((n) => n.added) ?? []) {
+          const mine = creds.filter((c) => c.vault === name).length;
+          console.log(`    \u2022 and ${name}, added (${mine} of these)`);
+        }
         printOnePasswordModeHint(config);
         issues += reportLinks(config.credentials.backend);
       } catch (err) {
@@ -767,7 +791,7 @@ program
           console.log('      and then `aquaman unlock` in the same shell: a new `bw unlock` ends the session the daemon holds.');
         } else {
           console.log(`    \u2717 Backend not accessible: ${(err as Error).message}`);
-          console.log('      \u2192 Run: aquaman setup');
+          console.log(`      \u2192 ${backendFix(loadConfig().credentials.backend)}`);
           issues++;
         }
       }
@@ -775,19 +799,24 @@ program
       // Vault \u2014 proxy running
       const sockPath = path.join(configDir, 'proxy.sock');
       try {
-        const vault = await new Promise<unknown>((resolve, reject) => {
+        const { vault, version } = await new Promise<{ vault?: unknown; version?: unknown }>((resolve, reject) => {
           const req = http.request({ socketPath: sockPath, path: '/_health', method: 'GET' }, (res) => {
             let text = '';
             res.on('data', (c) => { text += c; });
             res.on('end', () => {
               if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
-              try { resolve(JSON.parse(text).vault); } catch { resolve(undefined); }
+              try { resolve(JSON.parse(text) ?? {}); } catch { resolve({}); }
             });
           });
           req.on('error', reject);
           req.end();
         });
         console.log(`    \u2713 Proxy running on socket`);
+        if (typeof version === 'string' && version !== VERSION) {
+          console.log(`    \u2717 It is another version (${displayText(version, 32)}) than this command (${VERSION})`);
+          console.log('      \u2192 Run: aquaman start   (it replaces the one that is running)');
+          issues++;
+        }
         if (vault === 'locked') {
           console.log('    \u2717 The daemon\'s vault is locked: requests that need a credential answer vault_locked');
           console.log('      \u2192 Run in a terminal: aquaman unlock');
@@ -818,12 +847,14 @@ program
         }
       } catch {
         console.log(`    \u2717 Proxy not running`);
-        console.log('      \u2192 Run: aquaman daemon &');
+        console.log('      \u2192 Run: aquaman start');
         issues++;
       }
       // Informational: never counted as an issue.
       console.log(loginItemPresent()
         ? '    \u2022 Daemon starts at login (details: aquaman service status)'
+        : backendsInUse().some((b) => NO_LOGIN_ITEM.has(b))
+        ? '    \u2022 Daemon does not start at login: this vault needs a person or a password when it starts'
         : '    \u2022 Daemon does not start at login (to change that: aquaman service install)');
     }
 
@@ -836,7 +867,7 @@ program
     if (!openclawDetected) openclawDetected = fs.existsSync(openclawStateDir);
 
     console.log('');
-    console.log(`  ${aqua('OpenClaw integration')}`);
+    console.log(`  ${heading('OpenClaw integration')}`);
     if (!openclawDetected) {
       console.log(`    \u2022 not detected (skipping \u2014 only relevant if you run an OpenClaw Gateway)`);
     } else {
@@ -852,22 +883,15 @@ program
 
     // Coder integration
     const projectsYaml = path.join(configDir, 'projects.yaml');
-    const claudeSettings = path.join(os.homedir(), '.claude', 'settings.json');
-    let coderConfigured = fs.existsSync(projectsYaml);
-    if (!coderConfigured && fs.existsSync(claudeSettings)) {
-      try {
-        const raw = fs.readFileSync(claudeSettings, 'utf-8');
-        coderConfigured = raw.includes('aquaman-coder hook') || raw.includes('aquaman coder hook');
-      } catch { /* */ }
-    }
+    const coderConfigured = fs.existsSync(projectsYaml) || (Object.keys(CODING) as CodingAgent[]).some((name) => wroteForCoding(name).length > 0);
     console.log('');
-    console.log(`  ${aqua('Coder integration')}`);
+    console.log(`  ${heading('Coder integration')}`);
     if (coderConfigured) {
       console.log(`    \u2713 configured   (deep: ${aqua('aquaman coder doctor')})`);
     } else {
       console.log(`    \u2022 not configured`);
       console.log(`      Your coding agents (Claude Code, Codex, \u2026) could use the same`);
-      console.log(`      vault protection. Install: ${aqua('npm install -g aquaman-coder')}`);
+      console.log(`      vault protection. Connect one: ${aqua('aquaman agents connect claude-code')}`);
     }
 
     // Hermes integration
@@ -880,7 +904,7 @@ program
     if (!hermesDetected) hermesDetected = fs.existsSync(hermesStateDir);
 
     console.log('');
-    console.log(`  ${aqua('Hermes integration')}`);
+    console.log(`  ${heading('Hermes integration')}`);
     if (!hermesDetected) {
       console.log(`    \u2022 not detected (skipping \u2014 only relevant if you run the Hermes agent host)`);
     } else {
@@ -939,7 +963,7 @@ program
 
     // Configuration
     console.log('');
-    console.log(`  ${aqua('Configuration')}`);
+    console.log(`  ${heading('Configuration')}`);
     console.log(`    Config dir:  ${getConfigDir()}`);
     console.log(`    Backend:     ${config.credentials.backend}`);
     console.log(`    Socket:      ${sockPath}`);
@@ -963,23 +987,8 @@ async function runVaultSetup(opts: { backend?: string; policy: boolean; nonInter
 
   if (!opts.quiet) console.log('\n  \u{1F419} Vault setup\n');
 
-  // Backend detection
   const platform = os.platform();
-  let backend = opts.backend;
-  if (!backend) {
-    if (platform === 'darwin') {
-      backend = 'keychain';
-    } else {
-      try {
-        const { execFileSync } = await import('node:child_process');
-        execFileSync('pkg-config', ['--exists', 'libsecret-1'], { stdio: 'pipe', env: helperEnv() });
-        backend = 'keychain';
-      } catch {
-        const { isSystemdCredsAvailable } = await import('../core/credentials/backends/systemd-creds.js');
-        backend = isSystemdCredsAvailable() ? 'systemd-creds' : 'encrypted-file';
-      }
-    }
-  }
+  const backend = await setupBackend(opts.backend);
   const validBackends = ['keychain', 'encrypted-file', 'keepassxc', '1password', 'vault', 'systemd-creds', 'bitwarden', 'keeper'];
   if (!validBackends.includes(backend)) {
     console.error(`  Invalid backend: ${backend}. Valid: ${validBackends.join(', ')}`);
@@ -997,12 +1006,11 @@ async function runVaultSetup(opts: { backend?: string; policy: boolean; nonInter
   // decides. Values that exist only as environment overrides (the encryption
   // password, a Vault token, a loopback token, ...) must not reach the file,
   // so it never starts from loadConfig().
-  const config = loadStoredConfig();
+  const config = configToChange();
   config.credentials.backend = backend as any;
   if (backend === 'keeper' && process.env['AQUAMAN_KEEPER_FOLDER_UID']) {
     config.credentials.keeperFolderUid = process.env['AQUAMAN_KEEPER_FOLDER_UID'];
   }
-  saveConfig(config);
   // The store is opened with the environment applied, like every other command.
   const runtimeConfig = loadConfig();
   runtimeConfig.credentials.backend = backend as any;
@@ -1017,6 +1025,8 @@ async function runVaultSetup(opts: { backend?: string; policy: boolean; nonInter
     console.error(`  Failed to initialize ${backend}: ${err instanceof Error ? err.message : err}`);
     process.exit(1);
   }
+  // Not before it opened: a setup that fails leaves the vault in use as it is.
+  saveConfig(config);
 
   const storedServices: string[] = [];
   if (opts.nonInteractive) {
@@ -1071,18 +1081,14 @@ openclaw
       console.log(`  Socket: ${path.join(getConfigDir(), 'proxy.sock')}`);
       console.log(`  Backend: ${config.credentials.backend}`);
       console.log(`  Services: ${config.credentials.proxiedServices.join(', ')}`);
-      console.log('');
-
-      const registry = createServiceRegistry({ configPath: config.services.configPath });
-      const services = registry.getAll().filter(s =>
-        config.credentials.proxiedServices.includes(s.name)
-      );
-      const integration = createOpenClawIntegration(config, services);
-      const envDisplay = await integration.getEnvForDisplay();
-
-      console.log('OpenClaw environment variables:');
-      console.log(envDisplay);
       return;
+    }
+
+    // One proxy serves this machine, and the daemon's already serves OpenClaw.
+    if ((await proxyState(path.join(getConfigDir(), 'proxy.sock')))?.role === 'daemon') {
+      console.error('The aquaman daemon is running and serves OpenClaw too, so there is nothing to start here.');
+      console.error('Start OpenClaw itself: openclaw gateway');
+      process.exit(1);
     }
 
     console.log('Starting aquaman...\n');
@@ -1118,6 +1124,8 @@ openclaw
     const credentialProxy = createCredentialProxy({
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
+      projectTokens: new ProjectTokens(credentialStore),
+      agentAccess: new AgentAccess(credentialStore),
       dialogLimits: dialogLimitsFile(path.join(getConfigDir(), 'dialog-limits.json')),
       socketPath,
       store: credentialStore,
@@ -1152,20 +1160,13 @@ openclaw
     reportVaultState(credentialStore);
 
     if (options.launch !== false && config.openclaw.autoLaunch) {
-      // Get services for OpenClaw integration
-      const services = serviceRegistry.getAll().filter(s =>
-        config.credentials.proxiedServices.includes(s.name)
-      );
-
-      const integration = createOpenClawIntegration(config, services);
+      const integration = createOpenClawIntegration(config);
 
       // Check if OpenClaw is installed
       const info = await integration.detectOpenClaw();
       if (!info.installed) {
         console.log('\nOpenClaw not found. Credential proxy is running.');
-        console.log('To use with OpenClaw, set these environment variables:\n');
-        const envDisplay = await integration.getEnvForDisplay();
-        console.log(envDisplay);
+        console.log('Install OpenClaw, then run: aquaman openclaw setup');
       } else {
         console.log(`\nLaunching OpenClaw ${info.version}...`);
 
@@ -1190,16 +1191,7 @@ openclaw
     } else {
       console.log('\nDaemon mode - credential proxy running.');
       console.log('Press Ctrl+C to stop.\n');
-
-      // Get services for display
-      const services = serviceRegistry.getAll().filter(s =>
-        config.credentials.proxiedServices.includes(s.name)
-      );
-      const integration = createOpenClawIntegration(config, services);
-      const envDisplay = await integration.getEnvForDisplay();
-
-      console.log('To use with OpenClaw, set these environment variables:');
-      console.log(envDisplay);
+      console.log('OpenClaw reaches it through the settings that `aquaman openclaw setup` makes.');
     }
   });
 
@@ -1207,18 +1199,33 @@ openclaw
 program
   .command('stop')
   .description('Stop the credential proxy daemon')
-  .action(async () => {
+  .option('--json', 'Output machine-readable JSON (never asks)')
+  .action(async (options) => {
+    const json = Boolean(options.json);
+    const say = (line: string): void => { if (!json) console.log(line); };
+    /** What was done, for a program: `stopped` is false when nothing was running. */
+    const answer = (result: { ok: boolean; stopped: boolean; error?: string; fix?: string }): void => {
+      if (json) printJson(result);
+      if (!result.ok) process.exitCode = 1;
+    };
     const pid = readPidFile();
+    // Without a daemon of its own there can still be one that an OpenClaw gateway started.
+    const nothing = async (): Promise<void> => {
+      if (json && (await proxyPid(path.join(getConfigDir(), 'proxy.sock'))) !== null) {
+        return answer({ ok: false, stopped: false, error: 'The proxy that is running was started by another program', fix: 'Stop the program that started it, such as the OpenClaw gateway' });
+      }
+      answer({ ok: true, stopped: false });
+    };
 
     if (!pid) {
-      console.log('No daemon PID file found. Daemon may not be running.');
-      return;
+      say('No daemon PID file found. Daemon may not be running.');
+      return nothing();
     }
 
     if (!isProcessRunning(pid)) {
-      console.log(`Daemon (PID ${pid}) is not running. Cleaning up stale PID file.`);
+      say(`Daemon (PID ${pid}) is not running. Cleaning up stale PID file.`);
       removePidFile();
-      return;
+      return nothing();
     }
 
     // A pid file is a number in a file: the process it names may have exited
@@ -1232,6 +1239,7 @@ program
       const found = serving === null
         ? `No proxy on ${sockPath} says which process it is (none answered in time, or it is busy), so process ${pid} from the PID file cannot be confirmed to be the daemon.`
         : `The proxy on ${sockPath} is process ${serving}, not process ${pid} from the PID file.`;
+      if (json) return answer({ ok: false, stopped: false, error: found, fix: 'aquaman stop' });
       if (!(process.stdin.isTTY && process.stdout.isTTY)) {
         console.error(found);
         console.error(`Nothing was stopped. Fix: check what process ${pid} is (ps -p ${pid}) and stop it yourself, or run aquaman stop in a terminal.`);
@@ -1240,19 +1248,19 @@ program
       }
       console.log(found);
       const rl = (await import('node:readline')).createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await new Promise<string>((resolve) => {
+      const typed = await new Promise<string>((resolve) => {
         rl.once('close', () => resolve(''));
         rl.question(`Stop process ${pid} anyway? [y/N] `, resolve);
       });
       rl.close();
-      if (answer.trim().toLowerCase() !== 'y') {
+      if (typed.trim().toLowerCase() !== 'y') {
         console.log('Nothing was stopped.');
         process.exitCode = 1;
         return;
       }
     }
 
-    console.log(`Stopping daemon (PID ${pid})...`);
+    say(`Stopping daemon (PID ${pid})...`);
     try {
       process.kill(pid, 'SIGTERM');
 
@@ -1264,7 +1272,7 @@ program
       }
 
       if (isProcessRunning(pid)) {
-        console.log('Daemon did not stop gracefully, sending SIGKILL...');
+        say('Daemon did not stop gracefully, sending SIGKILL...');
         process.kill(pid, 'SIGKILL');
       }
 
@@ -1273,9 +1281,11 @@ program
       if (serving === pid || serving === null) {
         try { fs.unlinkSync(sockPath); } catch { /* already removed */ }
       }
-      console.log('Daemon stopped.');
+      say('Daemon stopped.');
+      answer({ ok: true, stopped: true });
     } catch (err) {
-      console.error('Failed to stop daemon:', err);
+      if (!json) console.error('Failed to stop daemon:', err);
+      else answer({ ok: false, stopped: false, error: 'The proxy could not be stopped', fix: 'aquaman stop' });
     }
   });
 
@@ -1285,7 +1295,19 @@ program
   .description('Run the credential proxy daemon (for advanced users)')
   .option('--wait-for-config', 'With a config file the daemon refuses, wait until it is corrected instead of exiting (the login item starts the daemon this way)')
   .action(async (daemonOpts: { waitForConfig?: boolean }) => {
-    if (daemonOpts.waitForConfig) await waitForUsableConfig();
+    if (daemonOpts.waitForConfig) {
+      await waitForUsableConfig();
+      // The login item beside a daemon started some other way: it takes over when that one ends. Exiting would make the service manager start it again and again.
+      const socket = path.join(getConfigDir(), 'proxy.sock');
+      const before = await proxyState(socket);
+      if (before?.role === 'daemon') {
+        console.log(`Another aquaman daemon is running (PID ${before.pid}). Waiting until it ends.`);
+        for (let now: typeof before | null = before; now?.role === 'daemon'; now = await proxyState(socket)) {
+          const { pid } = now;
+          while (isProcessRunning(pid)) await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+    }
     // Check if daemon is already running
     // A pid file can outlive its daemon (a crash, a power loss), and after a
     // reboot its number may belong to some other process. Only a proxy that
@@ -1298,6 +1320,13 @@ program
     for (let i = 0; i < 4 && existingPid && isProcessRunning(existingPid) && answering === null; i++) answering = await proxyPid(socketPath);
     if (existingPid && answering === existingPid) {
       console.error(`Daemon is already running (PID ${existingPid}). Use 'aquaman stop' first.`);
+      process.exit(1);
+    }
+
+    // One proxy serves this machine. A gateway's own is asked to end; the plugin starts it again and it joins this daemon.
+    const other = await proxyState(socketPath);
+    if (other && other.role !== 'openclaw') {
+      console.error(other.role === 'daemon' ? `Daemon is already running (PID ${other.pid}). Use 'aquaman stop' first.` : `Another aquaman proxy is running (PID ${other.pid}), started by aquaman openclaw start. Stop that first.`);
       process.exit(1);
     }
 
@@ -1337,11 +1366,14 @@ program
     // Set once the audit anchor exists; called when `aquaman unlock` opened the vault.
     const vaultOpened = { run: (): void => {} };
     const credentialProxy = createCredentialProxy({
+      role: 'daemon',
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
+      projectTokens: new ProjectTokens(credentialStore),
+      agentAccess: new AgentAccess(credentialStore),
       dialogLimits: dialogLimitsFile(path.join(getConfigDir(), 'dialog-limits.json')),
       // What a login item would run, for the dialog that approves one: this process's own program.
-      loginItem: { node: process.execPath, cli: __cliFilename, ...(process.env['AQUAMAN_CONFIG_DIR'] ? { configDir: path.resolve(getConfigDir()) } : {}) },
+      loginItem: { node: stablePath(process.execPath), cli: stablePath(__cliFilename), ...(process.env['AQUAMAN_CONFIG_DIR'] ? { configDir: path.resolve(getConfigDir()) } : {}) },
       socketPath,
       store: credentialStore,
       allowedServices: config.credentials.proxiedServices,
@@ -1358,6 +1390,12 @@ program
         ? {
             prompter: createNativePrompter(),
             declare: (service, key) => { writeBrokerAllowedRefs([formatAquamanRef(service, key)], 'allow'); },
+            serve: (service) => {
+              const stored = loadConfigToChange();
+              if (stored.credentials.proxiedServices.includes(service)) return;
+              stored.credentials.proxiedServices = [...stored.credentials.proxiedServices, service];
+              saveConfig(stored);
+            },
             links: createCredentialLinker({ store: credentialStore, backend: config.credentials.backend, configPath: getConfigPath() }),
           }
         : undefined,
@@ -1366,6 +1404,7 @@ program
         return recordInAuditLog(auditLogger, info);
       }
     });
+    await endGatewayProxy(socketPath);
     await startProxyOrExit(credentialProxy);
     const auditAnchor = startAuditAnchor(config, auditLogger, credentialStore);
     vaultOpened.run = () => { void auditAnchor.recheck(); };
@@ -1424,6 +1463,9 @@ openclaw
     const config = loadServingConfig();
     const socketPath = path.join(getConfigDir(), 'proxy.sock');
 
+    const running = await proxyState(socketPath);
+    if (running?.role === 'daemon') { await joinDaemon(socketPath, running.pid, config); return; }
+
     // Initialize credential store
     let credentialStore;
     try {
@@ -1453,8 +1495,11 @@ openclaw
     // Set once the audit anchor exists; called when `aquaman unlock` opened the vault.
     const vaultOpened = { run: (): void => {} };
     const credentialProxy = createCredentialProxy({
+      role: 'openclaw',
       // A services.yaml service is forwarded for only once a person approved its definition.
       serviceApprovals: new ServiceApprovals(credentialStore),
+      projectTokens: new ProjectTokens(credentialStore),
+      agentAccess: new AgentAccess(credentialStore),
       dialogLimits: dialogLimitsFile(path.join(getConfigDir(), 'dialog-limits.json')),
       socketPath,
       store: credentialStore,
@@ -1504,34 +1549,17 @@ openclaw
     console.log(JSON.stringify(connectionInfo));
   });
 
-// openclaw configure — write OpenClaw environment configuration
+// openclaw configure: printed or stored environment variables for OpenClaw,
+// which OpenClaw does not route its requests by. Kept so that whoever still
+// calls it is told what to run.
 openclaw
-  .command('configure')
-  .description('Generate environment configuration for OpenClaw')
-  .option('--method <method>', 'Output method: env, dotenv, shell-rc', 'env')
-  .option('--dry-run', 'Show configuration without writing')
-  .action(async (options) => {
-    const config = loadConfig();
-    config.openclaw.configMethod = options.method;
-
-    const registry = createServiceRegistry({ configPath: config.services.configPath });
-    const services = registry.getAll().filter(s =>
-      config.credentials.proxiedServices.includes(s.name)
-    );
-
-    const integration = createOpenClawIntegration(config, services);
-    const env = await integration.configureOpenClaw();
-
-    if (options.dryRun || options.method === 'env') {
-      console.log('Environment variables for OpenClaw:\n');
-      for (const [key, value] of Object.entries(env)) {
-        console.log(`export ${key}="${value}"`);
-      }
-      console.log('\nCopy and paste these into your shell, or use --method dotenv/shell-rc');
-    } else {
-      const result = await integration.writeConfiguration(env);
-      console.log(`Configuration written to: ${result}`);
-    }
+  .command('configure', { hidden: true })
+  .description('Replaced by: aquaman openclaw setup')
+  .allowUnknownOption()
+  .allowExcessArguments()
+  .action(() => {
+    console.error('OpenClaw is routed by its own config, not by environment variables. Run: aquaman openclaw setup');
+    process.exit(1);
   });
 
 // ── aquaman hermes … — Hermes integration via loopback listener ──
@@ -1572,6 +1600,10 @@ function reportHermesApply(result: HermesApplyResult, profile: string | undefine
   switch (result.status) {
     case 'applied':
       console.log(`✓ Stored ${result.set.length} settings with \`hermes config set\` (${result.envPath})`);
+      for (const service of result.own) {
+        console.log(`• Hermes sends ${service} requests to an address of your own (${service.toUpperCase()}_BASE_URL), so that was left alone.`);
+        console.log(`  To send them through aquaman instead: ${aqua(`${hermesCommand('setup', profile)} --replace-keys`)}`);
+      }
       if (hermesEnvOpenToOthers(result.envPath)) {
         console.log(`⚠ ${result.envPath} can be read by other users of this machine, and it now holds the loopback token.`);
         console.log(`  Hermes keeps the mode the file had. Run: ${aqua(`chmod 600 ${result.envPath}`)}`);
@@ -1619,7 +1651,7 @@ async function hermesWiringOf(
     integration.storedSettings(Object.keys(expected), profile),
     integration.detect(),
   ]);
-  const wiring = hermesEnvWiring(stored, expected);
+  const wiring = hermesEnvWiring(stored, withoutOwn(stored, expected).env);
   const first = stored[wiring.unknown[0]];
   let unknownDetail = first?.state === 'unknown' ? first.detail : undefined;
   for (const v of new Set(Object.values(expected))) {
@@ -1656,7 +1688,9 @@ hermes
     }
 
     const host = config.loopback?.host || '127.0.0.1';
-    const token = config.loopback?.token || generateLoopbackToken();
+    // The shared token stays for hosts that were set up with it; Hermes gets its own.
+    const loopback = withAgentToken({ ...config.loopback, enabled: true, port, host, token: config.loopback?.token || generateLoopbackToken() }, 'hermes');
+    const token = loopback.hermesToken!;
 
     // Which services get wired (anthropic/openai today).
     const integration = createHermesIntegration({
@@ -1686,8 +1720,8 @@ hermes
     // Persist loopback config (enabled + port + token + host).
     // Written onto the file as stored, so that nothing else that exists only
     // as an environment override is saved along with the listener settings.
-    const stored = loadStoredConfig();
-    stored.loopback = { enabled: true, port, host, token };
+    const stored = configToChange();
+    stored.loopback = { ...stored.loopback, ...loopback };
     saveConfig(stored);
     console.log(`✓ Loopback listener enabled on http://${host}:${port} (saved to ${path.join(getConfigDir(), 'config.yaml')})`);
 
@@ -1707,7 +1741,7 @@ hermes
     const info = await detectHermes(config.hermes?.binaryPath || 'hermes');
     console.log('');
     if (info.installed) {
-      console.log(`✓ Hermes detected (v${info.version})`);
+      console.log(`✓ ${info.label} detected`);
     } else {
       console.log('• Install Hermes: https://hermes-agent.nousresearch.com/docs/getting-started/installation');
     }
@@ -1732,14 +1766,14 @@ hermes
     console.log('Hermes integration status\n');
     if (lb?.enabled) {
       console.log(`  Loopback listener: ${aqua('enabled')}  http://${lb.host || '127.0.0.1'}:${lb.port || DEFAULT_LOOPBACK_PORT}`);
-      console.log(`  Token:             ${lb.token ? maskToken(lb.token) : aqua('MISSING — run: aquaman hermes setup')}`);
+      console.log(`  Token:             ${lb.token ? maskToken(agentToken(lb, 'hermes')!) : aqua('MISSING — run: aquaman hermes setup')}`);
     } else {
       console.log(`  Loopback listener: disabled  (enable with: ${aqua('aquaman hermes setup')})`);
     }
 
     const integration = createHermesIntegration({
       port: lb?.port || DEFAULT_LOOPBACK_PORT,
-      token: lb?.token || '',
+      token: agentToken(lb, 'hermes') || '',
       host: lb?.host || '127.0.0.1',
       services: config.credentials.proxiedServices,
       config: config.hermes,
@@ -1760,7 +1794,7 @@ hermes
     }
 
     const info = await detectHermes(config.hermes?.binaryPath || 'hermes');
-    console.log(`  Hermes CLI:        ${info.installed ? aqua(`v${info.version}`) : 'not found'}`);
+    console.log(`  Hermes CLI:        ${info.installed ? aqua(info.label!) : 'not found'}`);
 
     // Live liveness probe of the loopback listener (no token needed for _health).
     if (lb?.enabled) {
@@ -1774,12 +1808,14 @@ hermes
   .command('doctor')
   .description('Deep diagnostic — loopback config, listener reachability, env wiring, per-service vault credentials')
   .option('--profile <name>', 'Hermes profile to check (default: the profile Hermes selects)')
+  .option('--json', 'Print the findings as one JSON object')
   .action(async (options) => {
+    if (options.json) printChecksAsJson(VERSION);
     const profile = hermesProfileOption(options.profile);
     const config = loadConfig();
     const lb = config.loopback;
     let ok = true;
-    const fail = (msg: string) => { ok = false; console.log(`  ✗ ${msg}`); };
+    const fail = (msg: string) => { ok = false; console.log(`  ✗ ${msg.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')}`); };
     const pass = (msg: string) => console.log(`  ✓ ${msg}`);
 
     console.log('Hermes integration diagnostic\n');
@@ -1800,16 +1836,18 @@ hermes
       else fail('Loopback listener not responding — start the daemon: aquaman daemon');
     }
 
-    // 3. Hermes holds the settings that point it at the proxy
+    // 3. Hermes holds the settings that point it at the proxy. Where they are says which profile's folder it is.
+    let hermesConfigDir: string | undefined;
     const integration = createHermesIntegration({
       port: lb?.port || DEFAULT_LOOPBACK_PORT,
-      token: lb?.token || '',
+      token: agentToken(lb, 'hermes') || '',
       host: lb?.host || '127.0.0.1',
       services: config.credentials.proxiedServices,
       config: config.hermes,
     });
     {
       const wiring = await hermesWiringOf(integration, profile);
+      if (wiring.installed) hermesConfigDir = path.dirname(wiring.envPath);
       const fix = hermesCommand('setup', profile);
       const ask = `hermes ${hermesConfigGetArgs(wiring.unknown[0] ?? 'ANTHROPIC_BASE_URL', profile).join(' ')}`;
       if (!wiring.installed) {
@@ -1863,12 +1901,16 @@ hermes
     // daemon only materializes declared refs, so a binding in Hermes'
     // config.yaml alone now resolves to a "not declared" warning at startup.
     {
-      const bound = hermesSecretSourceRefs();
+      const bound = hermesSecretSourceRefs(undefined, hermesConfigDir);
       if (bound.error) {
         fail(`Hermes config unreadable (${bound.error}) — can't check secret-source bindings`);
       } else if (bound.refs.length === 0) {
         console.log(`  • No aquaman secret-source bindings in ${bound.path} (optional)`);
       } else {
+        if (bound.off) {
+          fail(`Hermes does not read the bindings in ${bound.path}: the secret source is off`);
+          console.log('    → Add `enabled: true` under secrets.aquaman there');
+        }
         // The daemon decides with its store's item names, so a binding that is
         // a second name for a provider key is refused there. The same joining,
         // without opening the vault: `aquaman-<service>-<key>` on 1Password
@@ -1901,7 +1943,7 @@ hermes
 
     // 6. Hermes installed
     const info = await detectHermes(config.hermes?.binaryPath || 'hermes');
-    if (info.installed) pass(`Hermes CLI installed (v${info.version})`);
+    if (info.installed) pass(`${info.label} is installed`);
     else console.log('  • Hermes CLI not found on PATH (install: https://hermes-agent.nousresearch.com/docs/getting-started/installation)');
 
     console.log('');
@@ -1927,7 +1969,7 @@ hermes
     }
     const integration = createHermesIntegration({
       port: lb.port || DEFAULT_LOOPBACK_PORT,
-      token: lb.token,
+      token: agentToken(lb, 'hermes')!,
       host: lb.host || '127.0.0.1',
       services: config.credentials.proxiedServices,
       config: { configMethod: options.method === 'dotenv' ? 'dotenv' : 'env', binaryPath: config.hermes?.binaryPath },
@@ -1950,8 +1992,6 @@ hermes
   });
 
 
-/** Backends where reading the vault can ask the person, so a check does not read it unasked. */
-const VAULT_READ_CAN_PROMPT = new Set(['1password', 'bitwarden', 'keeper']);
 
 /**
  * What a doctor says about approvals of declared references: the running
@@ -1962,8 +2002,9 @@ const VAULT_READ_CAN_PROMPT = new Set(['1password', 'bitwarden', 'keeper']);
 async function approvalLines(config: ReturnType<typeof loadConfig>, refs: string[]): Promise<Array<{ text: string; issue: boolean }>> {
   const asked = refs.map((ref) => parseAquamanRef(ref)).filter((r): r is NonNullable<typeof r> => r !== null);
   if (asked.length === 0 || config.broker?.enabled === false) return [];
-  if (VAULT_READ_CAN_PROMPT.has(config.credentials.backend)) {
-    return [{ text: `\u2022 Approvals not checked here (reading them can prompt on ${config.credentials.backend}). To see them: aquaman broker list --approvals`, issue: false }];
+  const asks = backendsInUse().find((b) => VAULT_READ_CAN_PROMPT.has(b));
+  if (asks !== undefined) {
+    return [{ text: `\u2022 Approvals not checked here (reading them can prompt on ${asks}). To see them: aquaman broker list --approvals`, issue: false }];
   }
   const waiting: string[] = [];
   for (let i = 0; i < asked.length; i += 64) {
@@ -2069,7 +2110,7 @@ function proxyPostOnce(
   });
 }
 /** The endpoints that end in a person being asked. */
-const ASKS_A_PERSON = new Set(['/broker/request', SERVICE_APPROVE_PATH, SERVICE_CONSENT_PATH]);
+const ASKS_A_PERSON = new Set(['/broker/request', SERVICE_APPROVE_PATH, SERVICE_CONSENT_PATH, KEYS_PATH]);
 
 /**
  * POST to the proxy on its socket. For a request that ends in a person being
@@ -2103,6 +2144,33 @@ function proxyHealthy(socketPath: string): Promise<boolean> {
     req.on('error', () => resolve(false));
     req.on('timeout', () => { req.destroy(); resolve(false); });
   });
+}
+
+/** What helps when the vault in use does not open. Another setup would not. */
+const backendFix = (backend: string): string => (backend === 'encrypted-file' ? 'Set AQUAMAN_ENCRYPTION_PASSWORD to the password it was made with'
+  : backend === 'keepassxc' ? 'Set AQUAMAN_KEEPASS_PASSWORD, or the path of its key file, and check the path of the database'
+  : `Open ${backend} by itself first, then run this again`);
+
+/** The stored config for a command that saves it again; ends the command when the file cannot be read. */
+function configToChange(): WrapperConfig {
+  try { return loadConfigToChange(); } catch (err) {
+    console.error(`  ${(err as Error).message}.`);
+    process.exit(1);
+  }
+}
+
+/**
+ * The vault a setup is about: the one that was named, else the one in use, and
+ * only for a first setup the platform's. Another main vault has none of the
+ * keys, approvals and tokens of the old one, so a change is said.
+ */
+async function setupBackend(named: string | undefined): Promise<string> {
+  const now = fs.existsSync(getConfigPath()) ? configToChange().credentials.backend : null;
+  if (named && now && named !== now) {
+    console.log(`  The main vault changes from ${now} to ${named}. Keys, approvals and moved keys that aquaman keeps in ${now} stay there and are not used any more.`);
+    console.log(`  To use both instead: aquaman setup --backend ${now}, then aquaman vault add ${named}\n`);
+  }
+  return named ?? now ?? await detectDefaultBackend();
 }
 
 /** The backend `aquaman setup` would pick on this machine without asking. */
@@ -2140,23 +2208,12 @@ function proxyPid(socketPath: string): Promise<number | null> {
 }
 
 /**
- * `aquaman init --agent <agent>`: everything an agent can do on its own to get
- * a project using aquaman. No prompts, no secrets, safe to run twice.
+ * A config and a running daemon, with the loopback listener when it is wanted:
+ * what every setup starts with. Never prompts, never takes a secret, safe to
+ * repeat; a run that stops with an error leaves the file and the daemon as it
+ * found them. What only a person can do is added to `result.human_steps`.
  */
-async function initForAgent(agent: string, json: boolean, hooks: boolean, loopback: boolean, service: boolean): Promise<void> {
-  const say = (line: string) => { if (!json) console.log(line); };
-  const result: Record<string, any> = { ok: false, agent, version: VERSION, human_steps: [] as string[] };
-  const finish = (code: number): never => {
-    if (json) console.log(JSON.stringify(result, null, 2));
-    process.exit(code);
-  };
-  if (agent !== 'claude-code' && agent !== 'codex') {
-    result.error = `Unsupported agent "${agent}". Supported: claude-code, codex`;
-    result.fix = 'aquaman init --agent claude-code   (or: --agent codex)';
-    if (!json) { console.error(result.error); console.error(`  → ${result.fix}`); }
-    finish(1);
-  }
-
+async function bringUp(result: Record<string, any>, say: (line: string) => void, loopback: boolean, json: boolean, finish: (code: number) => never, replaceOthers = false): Promise<void> {
   // 1. Config
   ensureConfigDir();
   const configPath = getConfigPath();
@@ -2165,7 +2222,7 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
   } else {
     const config = getDefaultConfig();
     config.credentials.backend = (await detectDefaultBackend()) as typeof config.credentials.backend;
-    fs.writeFileSync(configPath, yamlStringify(config), { encoding: 'utf-8', mode: 0o600 });
+    writeConfigText(configPath, yamlStringify(config));
     fs.mkdirSync(path.join(getConfigDir(), 'audit'), { recursive: true, mode: 0o700 });
     result.config = { path: configPath, created: true };
   }
@@ -2185,6 +2242,23 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
   let running = await proxyHealthy(socketPath);
   let started = false;
   let restartFor: number | null = null;
+  if (running && replaceOthers) {
+    const now = await proxyState(socketPath);
+    if (now?.role === 'openclaw') {
+      // A gateway's own proxy answers no question of a person; the daemon started below takes its place.
+      running = false;
+    } else if (now?.role !== 'daemon' || now.version !== VERSION) {
+      // Still running from before an update. The same rule for ending it as below.
+      if (now && now.pid === readPidFile() && isProcessRunning(now.pid)) {
+        restartFor = now.pid;
+      } else {
+        result.error = 'Another version of aquaman is running and this command cannot restart it';
+        result.fix = 'Stop it (aquaman stop, or stop the OpenClaw gateway that started it), then run this command again';
+        if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
+        finish(1);
+      }
+    }
+  }
   let enableLoopback: (() => void) | null = null;
   if (loopback) {
     // The listener is a TCP port any local process can reach, so it is only
@@ -2201,15 +2275,11 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
     if (changed) {
       enableLoopback = () => {
         raw.loopback = next;
-        // The file now holds a token: written whole, readable by this user only.
-        const tmp = `${configPath}.${randomBytes(8).toString('hex')}.tmp`;
-        fs.writeFileSync(tmp, yamlStringify(raw), { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-        fs.renameSync(tmp, configPath);
-        fs.chmodSync(configPath, 0o600);
+        writeConfigText(configPath, yamlStringify(raw));
       };
     }
     result.loopback = { enabled: !changed, url: `http://${next.host}:${next.port}`, changed: false };
-    if (running && !(await probeLoopbackHealth(next.host, next.port))) {
+    if (running && restartFor === null && !(await probeLoopbackHealth(next.host, next.port))) {
       // A daemon started before the listener was enabled does not have it.
       // Only a process that says, over the socket, that it is the one in the
       // pid file gets signalled; an OpenClaw-hosted proxy or a recycled pid does not.
@@ -2243,10 +2313,20 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
   if ((!running || restartFor !== null) && result.config.backend === '1password' && !onePasswordWithoutPrompts(process.env)) {
     // 1Password's app keeps a Touch ID approval for the terminal `op` runs in.
     // A daemon started from here has none, so every read would ask again.
-    // Checked before anything is stopped or written, like the password above.
-    result.daemon = { running: false, started: false, socket: socketPath };
+    // Nothing is stopped. The listener is written into the config all the
+    // same: the daemon the person starts by hand is then the one asked for.
+    if (enableLoopback) {
+      enableLoopback();
+      result.loopback = { ...result.loopback, enabled: true, changed: true };
+    }
+    result.daemon = { running, started: false, socket: socketPath };
     result.error = '1Password asks for Touch ID per terminal, and a daemon started by this command has no terminal, so it would ask on every read';
-    result.fix = 'A person runs `aquaman daemon` in a terminal of their own and approves 1Password once there, then this command is run again. For a daemon with no terminal, use a 1Password service account (OP_SERVICE_ACCOUNT_TOKEN)';
+    result.fix = `A person runs ${restartFor !== null ? '\`aquaman stop\`, then ' : ''}\`aquaman daemon\` in a terminal of their own and approves 1Password once there, then this command is run again. For a daemon with no terminal, use a 1Password service account (OP_SERVICE_ACCOUNT_TOKEN)`;
+    if (replaceOthers) {
+      // `aquaman start` is a person's command and the Mac app's button: the fix is what they paste.
+      result.error = 'With 1Password, the aquaman proxy has to run in a terminal window that stays open, or 1Password would ask for Touch ID on every read. Run this in Terminal and approve 1Password there';
+      result.fix = restartFor !== null ? 'aquaman stop; aquaman daemon' : 'aquaman daemon';
+    }
     result.human_steps.push('run `aquaman daemon` in a terminal of your own and approve the 1Password prompt there (an agent cannot do this step)');
     if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
     finish(1);
@@ -2264,7 +2344,7 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
     process.kill(restartFor, 'SIGTERM');
     for (let i = 0; i < 50 && isProcessRunning(restartFor); i++) await new Promise((r) => setTimeout(r, 100));
     if (isProcessRunning(restartFor)) {
-      result.error = 'The running daemon did not stop, so the loopback listener is not on yet';
+      result.error = 'The running daemon did not stop, so ' + (replaceOthers ? 'it could not be started again' : 'the loopback listener is not on yet');
       result.fix = 'Run: aquaman stop, then this command again';
       if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
       finish(1);
@@ -2272,26 +2352,28 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
     removePidFile();
     try { fs.unlinkSync(socketPath); } catch { /* already gone */ }
     running = false;
-    result.loopback.daemon_restarted = true;
+    if (result.loopback) result.loopback.daemon_restarted = true;
   }
   if (!running) {
     const logPath = path.join(getConfigDir(), 'daemon.log');
     const { spawn } = await import('node:child_process');
     const log = fs.openSync(logPath, 'a', 0o600);
-    spawn(process.execPath, [fileURLToPath(import.meta.url), 'daemon'], { detached: true, stdio: ['ignore', log, log] }).unref();
+    spawn(stablePath(process.execPath), [stablePath(__cliFilename), 'daemon'], { detached: true, stdio: ['ignore', log, log] }).unref();
     fs.closeSync(log);
     for (let i = 0; i < 40 && !running; i++) {
       await new Promise((r) => setTimeout(r, 250));
-      running = await proxyHealthy(socketPath);
+      running = replaceOthers ? (await proxyState(socketPath))?.role === 'daemon' : await proxyHealthy(socketPath);
     }
     started = running;
     result.daemon = { running, started, socket: socketPath, log: logPath };
     if (!running) {
       result.error = `The daemon did not start. See ${logPath}`;
-      let lastLine = '';
-      try { lastLine = fs.readFileSync(logPath, 'utf-8').trim().split('\n').pop() ?? ''; } catch { /* no log */ }
-      if (lastLine) result.error += `: ${lastLine.slice(0, 300)}`;
-      result.fix = 'Run `aquaman daemon` in a terminal to see the error, then `aquaman doctor`';
+      let said: string[] = [];
+      try { said = fs.readFileSync(logPath, 'utf-8').trim().split('\n'); } catch { /* no log */ }
+      const why = said.map((l) => l.includes('\u2717')).lastIndexOf(true);
+      const reason = why === -1 ? said.at(-1) : said[why]!.replace(/^\s*\u2717\s*/, '');
+      if (reason) result.error += `: ${reason.slice(0, 300)}`;
+      result.fix = (why === -1 ? undefined : /^\s*\u2192\s*(.+)/.exec(said[why + 1] ?? '')?.[1]) ?? 'Run `aquaman daemon` in a terminal to see the error, then `aquaman doctor`';
       if (!json) { console.error(`  ✗ ${result.error}`); console.error(`    → ${result.fix}`); }
       finish(1);
     }
@@ -2316,6 +2398,28 @@ async function initForAgent(agent: string, json: boolean, hooks: boolean, loopba
     result.human_steps.push('unlock the Bitwarden vault for the daemon: run `aquaman unlock` in a terminal and enter the master password there (an agent cannot do this step)');
     say('  • Vault: locked (credentials are not available until a person runs: aquaman unlock)');
   }
+}
+
+/**
+ * `aquaman init --agent <agent>`: everything an agent can do on its own to get
+ * a project using aquaman. No prompts, no secrets, safe to run twice.
+ */
+async function initForAgent(agent: string, json: boolean, hooks: boolean, loopback: boolean, service: boolean): Promise<void> {
+  const say = (line: string) => { if (!json) console.log(line); };
+  const result: Record<string, any> = { ok: false, agent, version: VERSION, human_steps: [] as string[] };
+  const finish = (code: number): never => {
+    if (json) console.log(JSON.stringify(result, null, 2));
+    process.exit(code);
+  };
+  if (!isCoding(agent)) {
+    result.error = `Unsupported agent "${agent}". Supported: ${Object.keys(CODING).join(', ')}`;
+    result.fix = 'aquaman init --agent claude-code   (or another of them)';
+    if (!json) { console.error(result.error); console.error(`  → ${result.fix}`); }
+    finish(1);
+  }
+
+  // 1. and 2. Config and daemon
+  await bringUp(result, say, loopback, json, finish);
 
   // On Linux an approval is the account password, asked by polkit, and that needs a root step once.
   if (process.platform === 'linux') {
@@ -2381,7 +2485,7 @@ program
   .command('init')
   .description('Initialize aquaman configuration; with --agent, set up a coding agent in one step')
   .option('--force', 'Overwrite existing configuration')
-  .option('--agent <agent>', 'Also wire a coding agent for the current directory: claude-code or codex')
+  .option('--agent <agent>', 'Also wire a coding agent for the current directory: claude-code, codex, grok-build, antigravity or copilot')
   .option('--json', 'With --agent: print one JSON object and nothing else')
   .option('--no-hooks', 'With --agent: install no hooks; commands that need credentials are run as `aquaman-coder exec -- <command>`')
   .option('--loopback', 'With --agent: also turn on the token-gated loopback listener, so a program can be routed through the proxy (aquaman request ... --via-proxy)')
@@ -2407,7 +2511,7 @@ settings and no permission prompt changes. Credentials are added later, by a per
       console.log('Use --force to overwrite.');
     } else {
       const config = getDefaultConfig();
-      fs.writeFileSync(configPath, yamlStringify(config), { encoding: 'utf-8', mode: 0o600 });
+      writeConfigText(configPath, yamlStringify(config));
       console.log(`Created ${configPath}`);
     }
 
@@ -2487,7 +2591,7 @@ function reportOpenClawWrite(write: OpenClawWriteResult, configFile: string, pla
 // openclaw.json wiring + auth-profiles.json + optional auto-migration.
 openclaw
   .command('setup')
-  .description('Full setup for OpenClaw — vault + plugin + auth profiles + (optional) auto-migrate')
+  .description('Full setup for OpenClaw — vault, plugin, routing, and (optional) moving channel tokens')
   .option('--backend <backend>', 'Credential backend (keychain, encrypted-file, keepassxc, 1password, vault, systemd-creds, bitwarden, keeper)')
   .option('--no-openclaw', 'Skip OpenClaw plugin installation step (run vault setup only)')
   .option('--no-policy', 'Skip request policy preset configuration')
@@ -2521,24 +2625,8 @@ openclaw
       }
     }
 
-    // 1. Detect platform and pick default backend
     const platform = os.platform();
-    let backend = options.backend;
-    if (!backend) {
-      if (platform === 'darwin') {
-        backend = 'keychain';
-      } else {
-        // Linux: check for libsecret first, then systemd-creds, then encrypted-file
-        try {
-          const { execFileSync } = await import('node:child_process');
-          execFileSync('pkg-config', ['--exists', 'libsecret-1'], { stdio: 'pipe', env: helperEnv() });
-          backend = 'keychain';
-        } catch {
-          const { isSystemdCredsAvailable } = await import('../core/credentials/backends/systemd-creds.js');
-          backend = isSystemdCredsAvailable() ? 'systemd-creds' : 'encrypted-file';
-        }
-      }
-    }
+    const backend = await setupBackend(options.backend);
 
     // Validate backend
     const validBackends = ['keychain', 'encrypted-file', 'keepassxc', '1password', 'vault', 'systemd-creds', 'bitwarden', 'keeper'];
@@ -2674,13 +2762,12 @@ openclaw
     // else in an existing config (the loopback token and port, declared broker
     // refs, policies, proxied services) is the user's and stays. Environment
     // overrides are not applied, so none of them is written to the file.
-    const config = loadStoredConfig();
-    config.credentials.backend = backend;
+    const config = configToChange();
+    config.credentials.backend = backend as WrapperConfig['credentials']['backend'];
     if (backend === 'keeper') {
       config.credentials.keeperFolderUid = process.env['AQUAMAN_KEEPER_FOLDER_UID'];
       if (process.env['AQUAMAN_KEEPER_CONFIG']) config.credentials.keeperConfigPath = process.env['AQUAMAN_KEEPER_CONFIG'];
     }
-    saveConfig(config);
 
     // Create audit directory
     const auditDir = path.join(configDir, 'audit');
@@ -2694,6 +2781,8 @@ openclaw
       console.error(`  Failed to initialize ${backend} credential store: ${err instanceof Error ? err.message : err}`);
       process.exit(1);
     }
+    // Not before it opened: a setup that fails leaves the vault in use as it is.
+    saveConfig(config);
 
     const storedServices: string[] = [];
 
@@ -2800,16 +2889,13 @@ openclaw
 
         if (shouldInstall) {
           // Detect the gateway version once — it gates the install command
-          // (capability consent on 2026.8.1+) and the credential surface:
-          // SecretRef wiring (canonical, >= 2026.6.5) vs the legacy
-          // auth-profiles.json placeholder. AQUAMAN_OPENCLAW_VERSION overrides
-          // detection (tests + operators pinning behavior explicitly).
-          let ocVersion: string | null = process.env.AQUAMAN_OPENCLAW_VERSION || null;
-          if (!ocVersion) {
-            try {
-              const { execFileSync } = await import('node:child_process');
-              ocVersion = execFileSync('openclaw', ['--version'], { stdio: 'pipe', encoding: 'utf-8', timeout: 5000, env: helperEnv(process.env, 'openclaw') }).trim().split('\n').pop()!.trim();
-            } catch { /* CLI not on PATH */ }
+          // (capability consent on 2026.8.1+) and
+          // the wiring itself. An OpenClaw that does not say its version is
+          // taken for a current one.
+          const ocVersion = askOpenclawVersion();
+          if (openclawTooOld(ocVersion)) {
+            console.error(`  \u2717 OpenClaw ${ocVersion} is older than aquaman works with. Update it to ${OPENCLAW_MIN} or later, then run: aquaman openclaw setup`);
+            process.exit(1);
           }
 
           // a. Copy plugin files
@@ -2826,12 +2912,9 @@ openclaw
             // installer. OpenClaw 2026.8.1+ requires capability consent for
             // third-party plugins: interactively we let OpenClaw show its own
             // consent screen to the human; --non-interactive means the operator
-            // pre-approved, so we pass --accept-capabilities and say so. The
-            // clawhub: source avoids the extra --force an npm spec needs.
+            // pre-approved, so we pass --accept-capabilities and say so.
             const consent = pluginInstallNeedsCapabilityConsent(ocVersion);
-            const args = consent
-              ? ['plugins', 'install', 'clawhub:aquaman-plugin', ...(isNonInteractive ? ['--accept-capabilities'] : [])]
-              : ['plugins', 'install', 'aquaman-plugin'];
+            const args = ['plugins', 'install', OPENCLAW_PLUGIN, ...(consent && isNonInteractive ? ['--accept-capabilities'] : [])];
             try {
               const { execFileSync: execFileSyncFallback } = await import('node:child_process');
               execFileSyncFallback('openclaw', [...ocProfileArgs, ...args], { stdio: consent && !isNonInteractive ? 'inherit' : 'pipe', env: helperEnv(process.env, 'openclaw') });
@@ -2860,7 +2943,7 @@ openclaw
               try {
                 parsed = JSON.parse(existing);
               } catch (err) {
-                console.error(`\n  \u2717 ${openclawJsonPath} is not strict JSON (${err instanceof Error ? err.message : String(err)}).`);
+                console.error(`\n  \u2717 ${openclawJsonPath} is not strict JSON.`);
                 console.error('    aquaman left it unchanged: it reads the file to decide what to change and cannot read comments or trailing commas.');
                 console.error('    OpenClaw rewrites the file as standard JSON on its next config write. Or remove them yourself (keep a copy), then run: aquaman openclaw setup');
                 process.exit(1);
@@ -2881,9 +2964,8 @@ openclaw
           // plugins.allow is an allowlist for EVERY plugin, OpenClaw's own
           // included: on current gateways the anthropic/openai model providers
           // are stock plugins. Creating a list that holds only aquaman-plugin
-          // (what setup did through v0.14.x) blocked them, so every
-          // anthropic/* model became "Unknown model" (verified 2026-09-18 on
-          // 2026.7.33 and 2026.9.1). Append to an existing list; never create
+          // blocks them, and every anthropic/* model becomes "Unknown model".
+          // Append to an existing list; never create
           // a restrictive one on the user's behalf.
           if (Array.isArray(openclawConfig.plugins.allow)) {
             if (!openclawConfig.plugins.allow.includes('aquaman-plugin')) {
@@ -2893,12 +2975,17 @@ openclaw
             console.log('  \u2192 No plugins.allow list in openclaw.json; left it unset (a list with only aquaman-plugin would block OpenClaw\u2019s own provider plugins)');
           }
 
-          const configuredServices = storedServices.length > 0 ? storedServices : ['anthropic', 'openai'];
+          // What the person set for the plugin stays, and the services are added to theirs.
+          const had = openclawConfig.plugins.entries['aquaman-plugin']?.config;
+          const theirs: string[] = Array.isArray(had?.services) ? had.services.filter((n: unknown) => typeof n === 'string') : [];
+          const configuredServices = [...new Set([...theirs, ...storedServices])];
+          if (configuredServices.length === 0) configuredServices.push('anthropic', 'openai');
           openclawConfig.plugins.entries['aquaman-plugin'] = {
             ...(openclawConfig.plugins.entries['aquaman-plugin'] && typeof openclawConfig.plugins.entries['aquaman-plugin'] === 'object'
               ? openclawConfig.plugins.entries['aquaman-plugin'] : {}),
             enabled: true,
             config: {
+              ...(had && typeof had === 'object' && !Array.isArray(had) ? had : {}),
               backend,
               services: configuredServices,
             }
@@ -2909,7 +2996,6 @@ openclaw
           // Config-level refs in openclaw.json are runtime-read on every
           // version and survive OpenClaw's plaintext scrubs \u2014 no SQLite
           // import step needed, unlike the legacy placeholder.
-          const secretRefSupported = supportsSecretRefIntegrations(ocVersion);
           // Which configured channels aquaman can actually take over: the host
           // must expose an endpoint override and the vault must already hold
           // the real token. Resolved up front because the wiring is sync, and
@@ -2932,9 +3018,7 @@ openclaw
 
           // Both routes need the loopback listener: model traffic (provider
           // baseUrl) and channel egress (apiRoot). Decide once.
-          let loopbackOrigin: string | undefined;
-          let loopbackToken: string | undefined;
-          if (secretRefSupported || channelsConfigured.length > 0) {
+          const { loopbackOrigin, loopbackToken } = (() => {
             // OpenClaw's model transport builds its own undici dispatcher: it
             // ignores the aquaman.local sentinel (its own DNS fails) and never
             // calls globalThis.fetch, so the plugin's interceptor can't see
@@ -2942,15 +3026,15 @@ openclaw
             // OpenClaw's documented local-provider pattern (v0.15.0).
             const lbHost = config.loopback?.host || '127.0.0.1';
             const lbPort = config.loopback?.port || DEFAULT_LOOPBACK_PORT;
-            const lbToken = config.loopback?.token || generateLoopbackToken();
-            config.loopback = { enabled: true, host: lbHost, port: lbPort, token: lbToken };
+            // The shared token stays for hosts that were set up with it; OpenClaw's resolver answers with its own.
+            config.loopback = withAgentToken({ ...config.loopback, enabled: true, host: lbHost, port: lbPort, token: config.loopback?.token || generateLoopbackToken() }, 'openclaw');
             saveConfig(config);
-            loopbackOrigin = `http://${lbHost}:${lbPort}`;
-            loopbackToken = lbToken;
-            console.log(`  \u2713 Loopback listener enabled on ${loopbackOrigin} (token-gated, loopback-bound)`);
-          }
+            const origin = `http://${lbHost}:${lbPort}`;
+            console.log(`  \u2713 Loopback listener enabled on ${origin} (token-gated, loopback-bound)`);
+            return { loopbackOrigin: origin, loopbackToken: config.loopback.openclawToken! };
+          })();
 
-          if (secretRefSupported && loopbackOrigin) {
+          {
             const resolver = decideResolverCommand(ocPaths.stateDir, ocVersion, resolverCommandDeps(findOnPath('node') ?? process.execPath));
             if (resolver.form === 'script') {
               planned.push('Secrets resolver started by its own path (OpenClaw does not accept a node binary that is not yours as a provider command)');
@@ -2985,11 +3069,11 @@ openclaw
           // sees them. Telegram is the one bundled channel with an endpoint
           // override, and the Bot API carries its token in the path, so the
           // placeholder written here is the loopback token itself.
-          if (loopbackOrigin && loopbackToken) {
+          {
             const routing = wireChannelRouting(openclawConfig, {
               loopbackOrigin,
               loopbackToken,
-              tokenRef: secretRefSupported,
+              tokenRef: true,
               hasVaultCredential: (svc) => channelsWithVaultCredential.has(svc)
             });
             if (routing.routedChannels.length > 0) {
@@ -3002,7 +3086,7 @@ openclaw
                 config.credentials.proxiedServices = [...proxied, ...added];
                 saveConfig(config);
               }
-              planned.push(`Channel traffic routed through the proxy for ${routing.routedChannels.join(', ')}${secretRefSupported ? ' (token by reference, not in the file)' : ''}`);
+              planned.push(`Channel traffic routed through the proxy for ${routing.routedChannels.join(', ')} (token by reference, not in the file)`);
             }
             for (const skip of routing.skipped) {
               console.log(`  \u2192 ${skip.channel} left as-is: ${describeChannelSkip(skip.reason, skip.channel)}`);
@@ -3018,37 +3102,11 @@ openclaw
           });
           if (!reportOpenClawWrite(openclawWrite, openclawJsonPath, planned)) process.exitCode = 1;
 
-          // c. Generate auth-profiles.json (only if missing). With SecretRef
-          // wiring active this is a redundant legacy surface \u2014 skip it so
-          // `openclaw secrets audit` has no plaintext placeholder to flag.
-          const profilesPath = path.join(openclawStateDir, 'agents', 'main', 'agent', 'auth-profiles.json');
-          if (secretRefSupported) {
-            console.log('  \u2192 Legacy auth-profiles.json placeholder skipped (SecretRef wiring replaces it)');
-            if (legacyAuthProfilesBlockProviders(ocVersion) && fs.existsSync(profilesPath)) {
-              // Left behind by aquaman-plugin <= 0.14.x. On 2026.8.1+ it locks
-              // anthropic/openai out until OpenClaw archives it.
-              console.log('  \u2717 A legacy auth-profiles.json from an older aquaman-plugin blocks providers on this OpenClaw');
-              console.log('      Run once: openclaw doctor --fix   (archives it; aquaman-plugin 0.15.0+ never recreates it)');
-            }
-          } else if (!fs.existsSync(profilesPath)) {
-            const profiles: Record<string, any> = {};
-            const order: Record<string, string[]> = {};
-
-            for (const svc of configuredServices) {
-              if (svc === 'anthropic' || svc === 'openai') {
-                profiles[`${svc}:default`] = {
-                  type: 'api_key',
-                  provider: svc,
-                  key: 'aquaman-proxy-managed'
-                };
-                order[svc] = [`${svc}:default`];
-              }
-            }
-
-            const profilesDir = path.dirname(profilesPath);
-            fs.mkdirSync(profilesDir, { recursive: true, mode: 0o700 });
-            fs.writeFileSync(profilesPath, JSON.stringify({ version: 1, profiles, order }, null, 2), { mode: 0o600 });
-            console.log('  \u2713 Auth profiles generated at ' + profilesPath);
+          // c. An auth-profiles.json that an old aquaman-plugin wrote locks
+          // anthropic and openai out on 2026.8.1+ until OpenClaw archives it.
+          if (legacyAuthProfilesBlockProviders(ocVersion) && fs.existsSync(path.join(openclawStateDir, 'agents', 'main', 'agent', 'auth-profiles.json'))) {
+            console.log('  \u2717 A legacy auth-profiles.json from an older aquaman-plugin blocks providers on this OpenClaw');
+            console.log('      Run once: openclaw doctor --fix   (archives it)');
           }
         }
       } else {
@@ -3070,6 +3128,7 @@ openclaw
           const { autoMigrateOpenClaw } = await import('../migration/openclaw-migrator.js');
           const result = await autoMigrateOpenClaw({
             store,
+            ...(openclawProfile ? { profile: openclawProfile } : {}),
             isInteractive: !isNonInteractive,
             skipCleanup: true,
           });
@@ -3110,9 +3169,11 @@ openclaw
 // the OpenClaw operator the full picture.
 openclaw
   .command('doctor')
-  .description('Deep diagnostic for the OpenClaw integration (vault + plugin + auth profiles)')
+  .description('Deep diagnostic for the OpenClaw integration (vault, plugin, routing)')
   .option('--profile <name>', 'OpenClaw profile to check (as in `openclaw --profile <name>`)')
-  .action(async (doctorOptions: { profile?: string }) => {
+  .option('--json', 'Print the findings as one JSON object')
+  .action(async (doctorOptions: { profile?: string; json?: boolean }) => {
+    if (doctorOptions.json) printChecksAsJson(VERSION);
     const configDir = getConfigDir();
     const configPath = path.join(configDir, 'config.yaml');
     const ocPaths = openclawPaths(openclawProfileOption(doctorOptions.profile));
@@ -3200,7 +3261,7 @@ openclaw
       }
     } catch {
       console.log(`  \u2717 ${aqua('Backend')} not accessible`);
-      console.log('    \u2192 Run: aquaman setup');
+      console.log(`    \u2192 ${backendFix(loadConfig().credentials.backend)}`);
       issues++;
       config = loadConfig();
     }
@@ -3210,7 +3271,7 @@ openclaw
     const pluginInstalled = fs.existsSync(path.join(openclawStateDir, 'extensions', 'aquaman-plugin'));
     const proxyFix = pluginInstalled
       ? 'Proxy starts automatically with OpenClaw. Run: openclaw'
-      : 'Install plugin first: aquaman setup';
+      : 'Install plugin first: aquaman openclaw setup';
     try {
       const healthData = await new Promise<string>((resolve, reject) => {
         const req = http.request({ socketPath: sockPath, path: '/_health', method: 'GET' }, (res) => {
@@ -3232,7 +3293,7 @@ openclaw
       console.log(`  \u2713 ${aqua('Proxy')} running on socket (v${proxyVer})`);
       if (health.version && health.version !== VERSION) {
         console.log(`  \u2717 ${aqua('Version mismatch:')} CLI v${VERSION} \u2260 proxy v${health.version}`);
-        console.log('    \u2192 Update: npm install -g aquaman-proxy');
+        console.log('    \u2192 Update the older of the two, then run: aquaman start');
         issues++;
       }
     } catch {
@@ -3312,21 +3373,14 @@ openclaw
     // detection (tests + operators pinning behavior explicitly).
     let openclawDetected = false;
     let openclawVersion: string | null = process.env.AQUAMAN_OPENCLAW_VERSION || null;
-    let cliFound = false;
-    try {
-      if (!findOnPath('openclaw')) throw new Error('openclaw is not on PATH');
-      cliFound = true;
-    } catch { /* not in PATH */ }
-
-    if (cliFound) {
-      try {
-        const { execFileSync } = await import('node:child_process');
-        const ver = openclawVersion ??
-          execFileSync('openclaw', ['--version'], { stdio: 'pipe', encoding: 'utf-8', timeout: 5000, env: helperEnv(process.env, 'openclaw') }).trim();
-        openclawVersion = ver;
-        console.log(`  \u2713 ${aqua('OpenClaw')} installed (${ver})`);
-      } catch {
-        console.log(`  \u2713 ${aqua('OpenClaw')} installed`);
+    if (findOnPath('openclaw')) {
+      openclawVersion = askOpenclawVersion();
+      if (openclawTooOld(openclawVersion)) {
+        console.log(`  \u2717 ${aqua('OpenClaw')} ${openclawVersion} is older than aquaman works with`);
+        console.log(`    \u2192 Update OpenClaw to ${OPENCLAW_MIN} or later, then run: aquaman openclaw setup`);
+        issues++;
+      } else {
+        console.log(`  \u2713 ${aqua('OpenClaw')} installed${openclawVersion ? ` (${openclawVersion})` : ''}`);
       }
       openclawDetected = true;
     } else if (fs.existsSync(openclawStateDir)) {
@@ -3352,12 +3406,12 @@ openclaw
         }
         if (pluginVer && pluginVer !== VERSION) {
           console.log(`  \u2717 ${aqua('Version mismatch:')} CLI v${VERSION} \u2260 plugin v${pluginVer}`);
-          console.log('    \u2192 Update: openclaw plugins install aquaman-plugin');
+          console.log('    \u2192 Update: openclaw plugins install clawhub:@tech4242/aquaman-plugin');
           issues++;
         }
       } else {
         console.log(`  \u2717 ${aqua('Plugin')} not installed`);
-        console.log('    \u2192 Run: aquaman setup');
+        console.log('    \u2192 Run: aquaman openclaw setup');
         issues++;
       }
 
@@ -3370,7 +3424,7 @@ openclaw
             console.log(`  \u2713 ${aqua('Plugin')} configured in openclaw.json`);
           } else {
             console.log(`  \u2717 ${aqua('Plugin')} not configured in openclaw.json`);
-            console.log('    \u2192 Run: aquaman setup');
+            console.log('    \u2192 Run: aquaman openclaw setup');
             issues++;
           }
         } catch {
@@ -3380,7 +3434,7 @@ openclaw
         }
       } else {
         console.log(`  \u2717 ${aqua('openclaw.json')} not found`);
-        console.log('    \u2192 Run: aquaman setup');
+        console.log('    \u2192 Run: aquaman openclaw setup');
         issues++;
       }
 
@@ -3397,14 +3451,14 @@ openclaw
             // them (aquaman setup <= 0.14.x wrote exactly such a list).
             const svcs: string[] = openclawConfig.plugins?.entries?.['aquaman-plugin']?.config?.services ?? ['anthropic', 'openai'];
             const blocked = ['anthropic', 'openai'].filter(p => svcs.includes(p) && !allowList.includes(p));
-            if (blocked.length > 0 && supportsSecretRefIntegrations(openclawVersion)) {
+            if (blocked.length > 0) {
               console.log(`  \u2717 ${aqua('Plugin')} plugins.allow blocks OpenClaw\u2019s own provider plugin(s): ${blocked.join(', ')} (their models report "Unknown model")`);
               console.log(`    \u2192 Add ${blocked.map(b => `"${b}"`).join(', ')} to plugins.allow in openclaw.json (aquaman setup <= 0.14.x created a list without them)`);
               issues++;
             }
           } else {
             console.log(`  \u2717 ${aqua('Plugin')} not in plugins.allow trust list`);
-            console.log('    \u2192 Run: aquaman setup (or add "aquaman-plugin" to plugins.allow in openclaw.json)');
+            console.log('    \u2192 Run: aquaman openclaw setup (or add "aquaman-plugin" to plugins.allow in openclaw.json)');
             console.log('    Note: "openclaw security audit" will show a dangerous-exec finding for proxy-manager.ts.');
             console.log('    This is expected \u2014 the plugin spawns the proxy as a separate process for credential isolation.');
             issues++;
@@ -3419,7 +3473,7 @@ openclaw
       //      proxy as the endpoint. With `$include` it answers with a
       //      placeholder the proxy refuses. (A file that is not strict JSON
       //      gets the same answer and is reported above.)
-      if (supportsSecretRefIntegrations(openclawVersion) && fs.existsSync(openclawJsonPath)) {
+      if (fs.existsSync(openclawJsonPath)) {
         try {
           if (configHasIncludes(JSON.parse(fs.readFileSync(openclawJsonPath, 'utf-8')))) {
             console.log(`  ✗ ${aqua('Key references')} ${openclawJsonPath} uses $include, so where OpenClaw sends a key may be set in another file. aquaman's plugin then answers every key reference with a placeholder, and calls routed through the proxy fail with 401.`);
@@ -3435,7 +3489,7 @@ openclaw
       //      canonical credential surface that replaces the placeholder
       //      auth-profiles dance.
       let secretRefFullyWired = false;
-      if (supportsSecretRefIntegrations(openclawVersion) && fs.existsSync(openclawJsonPath)) {
+      if (fs.existsSync(openclawJsonPath)) {
         try {
           const openclawConfig = JSON.parse(fs.readFileSync(openclawJsonPath, 'utf-8'));
           const pluginServices: string[] =
@@ -3468,9 +3522,9 @@ openclaw
             } else if (status.baseUrlProviders.length > 0) {
               console.log(`  ✓ ${aqua('Model routing')} through the proxy for ${status.baseUrlProviders.join(', ')}`);
               // A provider key exported in the gateway's environment wins over
-              // the configured SecretRef: verified live on OpenClaw 2026.11.3,
-              // the gateway sent $OPENAI_API_KEY itself to the loopback
-              // listener, which rejected it (401, no loopback token). The
+              // the configured SecretRef:
+              // the gateway sends $OPENAI_API_KEY itself to the loopback
+              // listener, which rejects it (401, no loopback token). The
               // real key is then in the agent process, and model calls fail.
               // Doctor can only see its own environment, so this is a note.
               const exported = status.baseUrlProviders
@@ -3486,12 +3540,10 @@ openclaw
             console.log(`  ✗ ${aqua('SecretRef')} wiring incomplete (providers not wired: ${status.missingProviders.join(', ')})`);
             console.log('    → Run: aquaman openclaw setup   (completes the SecretRef wiring in openclaw.json)');
             issues++;
-          } else {
-            // Legacy placeholder flow still functional — upgrade suggestion,
-            // not a failure. (OpenClaw's configure-flow scrubs treat the
-            // plaintext placeholder as residue; SecretRef wiring is immune.)
-            console.log(`  → ${aqua('SecretRef')} wiring available on this OpenClaw — run: aquaman openclaw setup`);
-            console.log('    (replaces the legacy plaintext placeholder, which OpenClaw now scrubs by default)');
+          } else if (status.missingProviders.length > 0) {
+            console.log(`  ✗ ${aqua('SecretRef')} wiring missing: ${status.missingProviders.join(', ')} not routed through the proxy`);
+            console.log('    → Run: aquaman openclaw setup');
+            issues++;
           }
         } catch {
           // openclaw.json invalid — already reported above
@@ -3536,49 +3588,27 @@ openclaw
         }
       }
 
-      // 9. Auth profiles. With SecretRef wiring active this surface is
-      //    legacy/inert. Otherwise: OpenClaw >= 2026.6.5 reads provider auth
-      //    profiles from each agent's openclaw-agent.sqlite and no longer reads
-      //    auth-profiles.json at runtime (openclaw/openclaw#89102) — the
-      //    placeholder the plugin writes to the JSON file must be imported
-      //    into SQLite once via `openclaw doctor --fix`.
+      // 9. An auth-profiles.json that an old aquaman-plugin wrote: it locks the
+      //    providers out on 2026.8.1+ (#114033) and does nothing before that.
       const agentDir = path.join(openclawStateDir, 'agents', 'main', 'agent');
       const profilesPath = path.join(agentDir, 'auth-profiles.json');
-      const sqlitePath = path.join(agentDir, 'openclaw-agent.sqlite');
       if (legacyAuthProfilesBlockProviders(openclawVersion) && fs.existsSync(profilesPath)) {
-        // OpenClaw 2.0 line: the legacy JSON is not inert any more — it blocks
-        // providers with AUTH_PROFILE_MIGRATION_REQUIRED (#114033). Older
-        // aquaman-plugin versions rewrote it on every load; 0.15.0+ doesn't.
         console.log(`  \u2717 ${aqua('Auth profiles')} legacy auth-profiles.json blocks anthropic/openai on ${openclawVersion} (AUTH_PROFILE_MIGRATION_REQUIRED)`);
         if (!secretRefFullyWired) {
           console.log('    \u2192 First: aquaman openclaw setup   (wires the SecretRef provider that replaces it)');
         }
-        console.log('    \u2192 Then run once: openclaw doctor --fix   (archives the file; aquaman-plugin 0.15.0+ never recreates it)');
+        console.log('    \u2192 Then run once: openclaw doctor --fix   (archives the file)');
         issues++;
-      } else if (secretRefFullyWired) {
-        console.log(`  ✓ ${aqua('Auth profiles')} not needed (SecretRef wiring replaces the placeholder flow)`);
-        if (fs.existsSync(profilesPath)) {
-          console.log('    → Optional: the legacy auth-profiles.json placeholder is inert and may be deleted');
-          console.log('      (`openclaw secrets audit` flags its plaintext placeholder as PLAINTEXT_FOUND)');
-        }
-      } else if (authProfilesAreSqliteOnly(openclawVersion)) {
-        if (fs.existsSync(profilesPath)) {
-          console.log(`  \u2717 ${aqua('Auth profiles')} JSON present but ${openclawVersion} reads from SQLite`);
-          console.log('    \u2192 Import the placeholder once: openclaw doctor --fix  (backs up openclaw.json first)');
-          console.log('      (OpenClaw \u2265 2026.6.5 dropped the runtime auth-profiles.json read path \u2014 openclaw/openclaw#89102)');
-          issues++;
-        } else if (fs.existsSync(sqlitePath)) {
-          console.log(`  \u2713 ${aqua('Auth profiles')} (SQLite store present; OpenClaw \u2265 2026.6.5)`);
-        } else {
-          console.log(`  \u2717 ${aqua('Auth profiles')} missing: no credential wiring for OpenClaw ${openclawVersion}`);
-          console.log('    \u2192 Run: aquaman openclaw setup   (wires the SecretRef provider; the plugin no longer writes auth-profiles.json here)');
-          issues++;
-        }
       } else if (fs.existsSync(profilesPath)) {
-        console.log(`  \u2713 ${aqua('Auth profiles')} exist`);
-      } else {
-        console.log(`  \u2717 ${aqua('Auth profiles')} missing`);
-        console.log('    \u2192 Run: aquaman setup');
+        console.log(`  • ${aqua('Auth profiles')} the auth-profiles.json an older aquaman-plugin wrote does nothing and may be deleted (${profilesPath})`);
+      }
+
+      // 10. Addresses that `aquaman openclaw configure` once wrote to a shell
+      //     start-up file. Nothing answers at them, for any program.
+      const dead = Object.keys(process.env).filter((k) => process.env[k]?.startsWith('http://aquaman.local/')).sort();
+      if (dead.length > 0) {
+        console.log(`  \u2717 ${aqua('Environment')} ${dead.join(', ')} ${dead.length === 1 ? 'points' : 'point'} at aquaman.local, an address that does not exist`);
+        console.log('    \u2192 Remove the lines between "# aquaman environment" and "# end aquaman environment" from ~/.zshrc or ~/.bashrc, and open a new terminal');
         issues++;
       }
     }
@@ -3591,6 +3621,10 @@ openclaw
         const credentialsDir = path.join(openclawStateDir, 'credentials');
 
         let plaintext: { source: string; service: string; key: string }[] = [];
+        // A channel's token is OpenClaw's to send. Only one whose requests can go through the proxy can leave the file.
+        const inUse: typeof plaintext = [];
+        const toMove: typeof plaintext = [];
+        const lost: string[] = [];
 
         // Scan openclaw.json channels + plugin configs
         if (fs.existsSync(openclawJsonPath)) {
@@ -3598,8 +3632,9 @@ openclaw
             const openclawConfig = JSON.parse(fs.readFileSync(openclawJsonPath, 'utf-8'));
             const channelCreds = extractCredentials(openclawConfig);
             for (const c of channelCreds) {
-              plaintext.push({ source: 'openclaw.json', service: c.service, key: c.key });
+              (channelCanBeRouted(openclawConfig, c.jsonPath[1]!) ? toMove : inUse).push({ source: 'openclaw.json', service: c.service, key: c.key });
             }
+            lost.push(...channelsWithPlaceholder(openclawConfig));
             const pluginCreds = extractPluginCredentials(openclawConfig);
             for (const c of pluginCreds) {
               plaintext.push({ source: 'openclaw.json', service: c.service, key: c.key });
@@ -3647,11 +3682,27 @@ openclaw
           for (const c of needsCleanup) {
             console.log(`    ${c.service}/${c.key} \u2190 ${c.source}`);
           }
-          console.log('    \u2192 Remove plaintext sources listed above (credentials are already in secure store)');
+          console.log('    \u2192 Run: aquaman openclaw migrate --auto --cleanup');
           issues++;
         }
 
-        if (unmigrated.length === 0 && needsCleanup.length === 0) {
+        if (toMove.length > 0) {
+          console.log(`  \u2717 ${aqua('Channel token in openclaw.json:')} ${toMove.map((c) => `${c.service}/${c.key}`).join(', ')}`);
+          console.log('    \u2192 Run: aquaman move openclaw   (moves it into your vault and routes the channel)');
+          issues++;
+        }
+
+        if (lost.length > 0) {
+          console.log(`  \u2717 ${aqua('Placeholder instead of a token:')} ${lost.join(', ')}. OpenClaw sends it as it is, so the channel cannot sign in`);
+          console.log('    \u2192 Put the token back in openclaw.json; `aquaman credentials list` shows whether your vault has it');
+          issues++;
+        }
+
+        if (inUse.length > 0) {
+          console.log(`  \u2022 ${aqua('Used by OpenClaw itself:')} ${inUse.map((c) => `${c.service}/${c.key}`).join(', ')}. These stay in openclaw.json; aquaman cannot route them`);
+        }
+
+        if (unmigrated.length === 0 && needsCleanup.length === 0 && toMove.length === 0 && inUse.length === 0 && lost.length === 0) {
           console.log(`  \u2713 ${aqua('Unmigrated:')} none (all credentials secured)`);
         }
       } catch {
@@ -3678,7 +3729,12 @@ audit
   .command('tail')
   .description('Show recent audit entries')
   .option('-n, --lines <count>', 'Number of lines', '20')
+  .option('--json', 'Print what was asked for and what became of it as one JSON object, newest first')
   .action(async (options) => {
+    if (!/^[1-9]\d{0,8}$/.test(options.lines)) {
+      console.error(`Invalid --lines: ${displayText(options.lines, 40)}. Give a whole number of 1 or more.`);
+      process.exit(1);
+    }
     const config = loadConfig();
     // Opened for reading: a proxy may be writing this log right now.
     const auditLogger = createAuditLogger({
@@ -3688,7 +3744,11 @@ audit
     });
     await auditLogger.initialize();
 
-    const entries = await auditLogger.tail(parseInt(options.lines, 10));
+    const entries = await auditLogger.tail(Number(options.lines));
+    if (options.json) {
+      printJson({ entries: activityIn(entries) });
+      return;
+    }
 
     if (entries.length === 0) {
       console.log('No audit entries found.');
@@ -3746,25 +3806,15 @@ credentials
     const config = loadConfig();
     const backend = options.backend || config.credentials.backend;
 
+    if (options.backend && options.backend !== config.credentials.backend && backendsInUse().includes(options.backend)) {
+      console.error(`${options.backend} is a vault you added, and aquaman records which keys are in it. Make it the one new keys go to, then run this without --backend.`);
+      console.error(`Fix: aquaman vault use ${options.backend}`);
+      process.exit(1);
+    }
+
     let store;
     try {
-      store = await createCredentialStore({
-        backend,
-        encryptionPassword: config.credentials.encryptionPassword,
-        vaultAddress: config.credentials.vaultAddress,
-        vaultToken: config.credentials.vaultToken,
-        vaultNamespace: config.credentials.vaultNamespace,
-        vaultMountPath: config.credentials.vaultMountPath,
-        onePasswordVault: config.credentials.onePasswordVault,
-        onePasswordAccount: config.credentials.onePasswordAccount,
-        keepassxcDatabasePath: config.credentials.keepassxcDatabasePath,
-        keepassxcKeyFilePath: config.credentials.keepassxcKeyFilePath,
-        bitwardenFolder: config.credentials.bitwardenFolder,
-        bitwardenOrganizationId: config.credentials.bitwardenOrganizationId,
-        bitwardenCollectionId: config.credentials.bitwardenCollectionId,
-        keeperFolderUid: config.credentials.keeperFolderUid,
-        keeperConfigPath: config.credentials.keeperConfigPath
-      });
+      store = await createCredentialStore(storeOptionsFromConfig({ ...config, credentials: { ...config.credentials, backend } }));
     } catch (error) {
       console.error('Credential store not available:', error instanceof Error ? error.message : error);
       process.exit(1);
@@ -3786,9 +3836,17 @@ credentials
       process.exit(1);
     }
 
-    await store!.set(service, key, value);
+    await store!.set(service, key, value).catch(vaultRefused);
     console.log(`Credential stored: ${service}/${key}`);
   });
+
+/** What a vault answered instead of doing it, with its fix. */
+function vaultRefused(err: unknown): never {
+  console.error(err instanceof Error ? err.message : String(err));
+  const fix = (err as { fix?: string } | null)?.fix;
+  if (fix) console.error(`Fix: ${fix.replace(/^Run: /, '')}`);
+  process.exit(1);
+}
 
 async function readAllStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -3812,27 +3870,12 @@ credentials
     const config = loadConfig();
     let store;
     try {
-      store = await createCredentialStore({
-        backend: config.credentials.backend,
-        encryptionPassword: config.credentials.encryptionPassword,
-        vaultAddress: config.credentials.vaultAddress,
-        vaultToken: config.credentials.vaultToken,
-        onePasswordVault: config.credentials.onePasswordVault,
-        onePasswordAccount: config.credentials.onePasswordAccount,
-        keepassxcDatabasePath: config.credentials.keepassxcDatabasePath,
-        keepassxcKeyFilePath: config.credentials.keepassxcKeyFilePath,
-        bitwardenFolder: config.credentials.bitwardenFolder,
-        bitwardenOrganizationId: config.credentials.bitwardenOrganizationId,
-        bitwardenCollectionId: config.credentials.bitwardenCollectionId,
-        keeperFolderUid: config.credentials.keeperFolderUid,
-        keeperConfigPath: config.credentials.keeperConfigPath
-      });
-    } catch {
-      console.error('Credential store not available.');
-      process.exit(1);
+      store = await createCredentialStore(storeOptionsFromConfig(config));
+    } catch (err) {
+      return vaultRefused(err);
     }
 
-    const creds = await listCredentials(store);
+    const creds = await listCredentials(store).catch(vaultRefused);
 
     if (creds.length === 0) {
       console.log('No credentials stored.');
@@ -3861,7 +3904,7 @@ Exit codes:
     const response = await proxyPost(path.join(getConfigDir(), 'proxy.sock'), '/_cache/drop', {}, 5000);
     if ('error' in response) {
       console.error('The daemon is not running, so there is no cache to drop.');
-      console.error('Fix: start it with: aquaman daemon');
+      console.error('Fix: start it with: aquaman start');
       process.exit(3);
     }
     if (response.status !== 200) {
@@ -3870,6 +3913,11 @@ Exit codes:
       process.exit(4);
     }
     if (response.json.status === 'dropped') {
+      if (loadConfig().credentials.backend !== 'keepassxc' && backendsInUse().includes('keepassxc')) {
+        console.log('The daemon dropped its cached credential values, except those of KeePassXC, which it keeps in memory.');
+        console.log('Fix: restart the daemon to make it read that vault again (aquaman stop, then aquaman daemon).');
+        process.exit(4);
+      }
       console.log('The daemon dropped its cached credential values. The next use of each reads the vault.');
       return;
     }
@@ -3899,27 +3947,20 @@ credentials
     const config = loadConfig();
     let store;
     try {
-      store = await createCredentialStore({
-        backend: config.credentials.backend,
-        encryptionPassword: config.credentials.encryptionPassword,
-        vaultAddress: config.credentials.vaultAddress,
-        vaultToken: config.credentials.vaultToken,
-        onePasswordVault: config.credentials.onePasswordVault,
-        onePasswordAccount: config.credentials.onePasswordAccount,
-        keepassxcDatabasePath: config.credentials.keepassxcDatabasePath,
-        keepassxcKeyFilePath: config.credentials.keepassxcKeyFilePath,
-        bitwardenFolder: config.credentials.bitwardenFolder,
-        bitwardenOrganizationId: config.credentials.bitwardenOrganizationId,
-        bitwardenCollectionId: config.credentials.bitwardenCollectionId,
-        keeperFolderUid: config.credentials.keeperFolderUid,
-        keeperConfigPath: config.credentials.keeperConfigPath
-      });
-    } catch {
-      console.error('Credential store not available.');
-      process.exit(1);
+      store = await createCredentialStore(storeOptionsFromConfig(config));
+    } catch (err) {
+      return vaultRefused(err);
     }
 
-    const deleted = await store.delete(service, key);
+    // The file it came from holds a local token now, so this may be the only copy.
+    const moved = (await new ProjectTokens(store).list().catch(vaultRefused)).find((t) => t.service === service && t.key === key);
+    if (moved) {
+      console.error(`Not deleted: ${displayText(moved.name, 64)} in ${displayText(moved.file, 400)} was moved here, and the file holds only a local token.`);
+      console.error(`Fix: put it back first with: aquaman keys restore ${moved.id}`);
+      console.error(`To give the key up: run aquaman keys revoke ${moved.id} twice, which ends the access and then forgets the file. Then delete it here.`);
+      process.exit(1);
+    }
+    const deleted = await store.delete(service, key).catch(vaultRefused);
     if (deleted) {
       console.log(`Credential deleted: ${service}/${key}`);
     } else {
@@ -4188,11 +4229,21 @@ policy
 policy
   .command('test <service> <method> <path>')
   .description('Test whether a request would be allowed or denied')
-  .action(async (service: string, method: string, reqPath: string) => {
+  .option('--aws-service <name>', 'For aws: the service the request is signed for, such as s3 or dynamodb')
+  .option('--aws-action <name>', 'For aws: the action the request names, such as GetItem')
+  .action(async (service: string, method: string, reqPath: string, opts: { awsService?: string; awsAction?: string }) => {
     const config = loadConfig();
     const policyConfig = loadPolicyFromConfig(config);
 
-    const result = matchPolicy(service, method.toUpperCase(), reqPath, policyConfig);
+    const signed = createServiceRegistry({ configPath: config.services.configPath }).get(service)?.authMode === 'sigv4';
+    if (signed && policyConfig[service] && !opts.awsService) {
+      console.error('Rules for AWS are about a service, and the path does not name it.');
+      console.error(`Run: aquaman policy test ${service} ${method} ${reqPath} --aws-service s3   (and --aws-action <name> for an API with actions)`);
+      process.exitCode = 1;
+      return;
+    }
+    const result = matchPolicy(service, method.toUpperCase(), reqPath, policyConfig,
+      signed && opts.awsService ? { service: opts.awsService, ...(opts.awsAction ? { action: opts.awsAction } : {}) } : undefined);
 
     if (!policyConfig[service]) {
       console.log(`  \u2713 ALLOWED (no policy for service "${service}")`);
@@ -4224,7 +4275,7 @@ function updateOpenShellDriverConfig(enabled: boolean, socketPath?: string): voi
   const current = raw.openshell?.driver && typeof raw.openshell.driver === 'object' ? raw.openshell.driver : {};
   raw.openshell = { ...(raw.openshell && typeof raw.openshell === 'object' ? raw.openshell : {}), driver: { ...current, enabled } };
   if (socketPath) raw.openshell.driver.socketPath = socketPath;
-  fs.writeFileSync(configPath, yamlStringify(raw), { encoding: 'utf-8', mode: 0o600 });
+  writeConfigText(configPath, yamlStringify(raw));
 }
 
 openshell
@@ -4353,11 +4404,64 @@ function auditMaxArchives(config: WrapperConfig): number | undefined {
   return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : undefined;
 }
 
+/** The proxy that answers on the socket: its process, and whether it is the daemon or one a gateway started. */
+async function proxyState(socketPath: string): Promise<{ pid: number; role?: string; version?: string } | null> {
+  return new Promise((resolve) => {
+    const req = http.request({ socketPath, path: '/_health', timeout: 2000 }, (res) => {
+      let text = '';
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => {
+        try {
+          const { pid, role, version } = JSON.parse(text);
+          resolve(Number.isSafeInteger(pid) && pid > 1 ? { pid, ...(typeof role === 'string' ? { role } : {}), ...(typeof version === 'string' ? { version } : {}) } : null);
+        } catch { resolve(null); }
+      });
+      res.on('error', () => resolve(null));
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.end();
+  });
+}
+
+/**
+ * Two proxies cannot serve one socket and one port, so where `aquaman daemon`
+ * runs, the process a gateway starts serves nothing: it says where the daemon
+ * is, and ends when the daemon does, so that the plugin starts one of its own.
+ */
+async function joinDaemon(socketPath: string, pid: number, config: ReturnType<typeof loadServingConfig>): Promise<void> {
+  const end = (): void => process.exit(0);
+  process.on('SIGINT', end);
+  process.on('SIGTERM', end);
+  const hostMap = Object.fromEntries(createServiceRegistry({ configPath: config.services.configPath }).buildHostMap());
+  console.log(JSON.stringify({ ready: true, socketPath, services: config.credentials.proxiedServices, backend: config.credentials.backend, hostMap }));
+  for (let missed = 0; missed < 3;) {
+    await new Promise((r) => setTimeout(r, 1000));
+    missed = isProcessRunning(pid) ? 0 : missed + 1;
+  }
+  console.error('The aquaman daemon ended.');
+  process.exit(1);
+}
+
+/** Ends a proxy a gateway started for itself, so that the daemon can serve. Its process is known from the owner-only socket. */
+async function endGatewayProxy(socketPath: string): Promise<void> {
+  const other = await proxyState(socketPath);
+  if (other?.role !== 'openclaw') return;
+  try { process.kill(other.pid, 'SIGTERM'); } catch { return; }
+  for (let i = 0; i < 50 && isProcessRunning(other.pid); i++) await new Promise((r) => setTimeout(r, 100));
+}
+
 /** Start the proxy; a socket path too long to bind ends the command with the reason and the fix, not a stack trace. */
 async function startProxyOrExit(proxy: { start(): Promise<void> }): Promise<void> {
   try {
     await proxy.start();
   } catch (err) {
+    const { code, port } = err as NodeJS.ErrnoException & { port?: number };
+    if (code === 'EADDRINUSE' && port) {
+      console.error(`  \u2717 Another program uses port ${port}, where apps reach aquaman`);
+      console.error(`    \u2192 See which one: lsof -nP -iTCP:${port} -sTCP:LISTEN. Quit it and start aquaman again. If no key was moved yet you can set another loopback.port in ${getConfigPath()} instead`);
+      process.exit(1);
+    }
     if (!(err instanceof SocketPathError)) throw err;
     console.error(`  \u2717 ${err.message}`);
     console.error(`    \u2192 ${err.fix}`);
@@ -4537,6 +4641,7 @@ Example:
         stream(`${result.status}: ${ref}${result.reason ? ` (${result.reason})` : ''}`);
         if (result.error) stream(String(result.error));
         if (result.env) stream(result.via_proxy ? `Bound to ${result.env} for this project, through the proxy` : `Bound to ${result.env} for this project`);
+        if (result.note) stream(String(result.note));
         if (result.fix) stream(`Fix: ${result.fix}`);
       }
       process.exit(code);
@@ -4585,7 +4690,7 @@ Example:
         out({ status: 'error', ref, ...routeKeyMismatch(parsedRef.service, routeKeys, parsedRef.key, def!.authMode) }, 1);
       }
       if (routeConfig.loopback?.enabled !== true || !routeConfig.loopback.token) {
-        out({ status: 'error', ref, error: 'The loopback listener is off, so there is nowhere for the program to send its requests', fix: 'aquaman init --agent <agent> --loopback' }, 1);
+        out({ status: 'error', ref, error: 'The loopback listener is off, so there is nowhere for the program to send its requests', fix: 'aquaman init --agent <agent> --no-hooks --loopback' }, 1);
       }
       routeArgs.push('--via-proxy', opts.viaProxy!);
       if (opts.basePath !== undefined) routeArgs.push('--base-path', opts.basePath);
@@ -4675,6 +4780,11 @@ Example:
         result.env = opts.env;
         if (opts.viaProxy) {
           try { result.via_proxy = JSON.parse(bind.stdout).via_proxy; } catch { result.via_proxy = { url_env: opts.viaProxy }; }
+          // Read after the binding, which may have been the last thing that declared it.
+          if (daemonBrokerScope(loadConfig())?.check(parsed!.service, parsed!.key, 'uds').allowed) {
+            result.also_direct = true;
+            result.note = `The app is routed, but commands can still be given the key itself, because it was allowed for that too. To end it: aquaman broker revoke ${ref}, then this command again`;
+          }
         }
       } else {
         result.env_error = bind.error
@@ -4706,7 +4816,8 @@ openclaw
       scanCredentialsDir,
       readCredentialFromFile,
       getCleanupCommands,
-      cleanupSources
+      cleanupSources,
+      staysInConfig
     } = await import('../migration/openclaw-migrator.js');
     const appConfig = loadConfig();
     const os = await import('node:os');
@@ -4838,33 +4949,30 @@ openclaw
       }
 
       // Display preview
-      const dim = noColor ? (s: string) => s : (s: string) => `\x1b[2m${s}\x1b[0m`;
-      const green = noColor ? (s: string) => s : (s: string) => `\x1b[32m${s}\x1b[0m`;
-
       console.log(`  Found ${allCredentials.length} credential${allCredentials.length > 1 ? 's' : ''}:\n`);
 
       if (fromConfig.length > 0) {
-        console.log(`    From ${dim('openclaw.json channels')}:`);
+        console.log(`    From ${grey('openclaw.json channels')}:`);
         for (const c of fromConfig) {
           if (allCredentials.some(a => a.service === c.service && a.key === c.key && a.source === c.source)) {
-            console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${dim(c.source)}`);
+            console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${grey(c.source)}`);
           }
         }
       }
 
       if (fromPlugins.length > 0) {
-        console.log(`    From ${dim('openclaw.json plugins')}:`);
+        console.log(`    From ${grey('openclaw.json plugins')}:`);
         for (const c of fromPlugins) {
           if (allCredentials.some(a => a.service === c.service && a.key === c.key && a.source === c.source)) {
-            console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${dim(c.source)}`);
+            console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${grey(c.source)}`);
           }
         }
       }
 
       if (fromDir.length > 0) {
-        console.log(`    From ${dim('~/.openclaw/credentials/')}:`);
+        console.log(`    From ${grey('~/.openclaw/credentials/')}:`);
         for (const c of fromDir) {
-          console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${dim(c.source.replace('credentials-dir.', ''))}`);
+          console.log(`      ${aqua(`${c.service}/${c.key}`)}    \u2190 ${grey(c.source.replace('credentials-dir.', ''))}`);
         }
       }
 
@@ -4888,7 +4996,7 @@ openclaw
             for (const svc of newServices) {
               const info = upstreamMap.get(svc);
               if (info) {
-                console.log(`    ${aqua(svc)}: upstream ${dim(info.upstream)} (from ${info.sourceField})`);
+                console.log(`    ${aqua(svc)}: upstream ${grey(info.upstream)} (from ${info.sourceField})`);
               }
             }
             console.log(`  Would add to proxiedServices: ${newServices.join(', ')}`);
@@ -4939,7 +5047,7 @@ openclaw
         }
       }
 
-      console.log(`\n  ${green('\u2713')} Migrated ${migrated} credential${migrated > 1 ? 's' : ''}\n`);
+      console.log(`\n  ${aqua('\u2713')} Migrated ${migrated} credential${migrated > 1 ? 's' : ''}\n`);
 
       // Auto-register unknown plugin services in services.yaml + proxiedServices
       if (!opts.dryRun && fromPlugins.length > 0) {
@@ -4993,9 +5101,9 @@ openclaw
             });
 
             if (info) {
-              console.log(`  ${green('\u2713')} Added ${aqua(serviceName)} to services.yaml (upstream: ${info.upstream})`);
+              console.log(`  ${aqua('\u2713')} Added ${aqua(serviceName)} to services.yaml (upstream: ${info.upstream})`);
             } else {
-              console.log(`  ${green('\u2713')} Added ${aqua(serviceName)} to services.yaml`);
+              console.log(`  ${aqua('\u2713')} Added ${aqua(serviceName)} to services.yaml`);
               todoServices.push(serviceName);
             }
           }
@@ -5005,7 +5113,7 @@ openclaw
 
           // Add to proxiedServices in config.yaml
           // The stored form, so no environment override is written back.
-          const updatedConfig = loadStoredConfig();
+          const updatedConfig = configToChange();
           let addedToProxied = false;
           for (const serviceName of unknownServices.keys()) {
             if (!updatedConfig.credentials.proxiedServices.includes(serviceName)) {
@@ -5015,13 +5123,13 @@ openclaw
           }
           if (addedToProxied) {
             saveConfig(updatedConfig);
-            console.log(`  ${green('\u2713')} Updated proxiedServices in config.yaml`);
+            console.log(`  ${aqua('\u2713')} Updated proxiedServices in config.yaml`);
           }
 
           if (todoServices.length > 0) {
             console.log('');
-            console.log(`  ${dim('Note: Set the upstream URL for new services in:')}`);
-            console.log(`  ${dim(servicesYamlPath)}`);
+            console.log(`  ${grey('Note: Set the upstream URL for new services in:')}`);
+            console.log(`  ${grey(servicesYamlPath)}`);
             console.log('');
           }
         }
@@ -5034,6 +5142,13 @@ openclaw
         source: c.source
       }));
 
+      const staying = allCredentials.filter((c) => staysInConfig(c.source));
+      if (staying.length > 0) {
+        console.log(`  ${staying.map((c) => aqua(c.source)).join(', ')}: copied, and still in openclaw.json, because OpenClaw sends it itself.`);
+        if (staying.some((c) => c.service === 'telegram')) console.log('  For Telegram: aquaman move openclaw   (routes it, so the token can leave the file)');
+        console.log('');
+      }
+
       // Determine whether to clean up
       let shouldCleanup = false;
       if (opts.cleanup === true) {
@@ -5041,7 +5156,7 @@ openclaw
       } else if (opts.cleanup === false) {
         // --no-cleanup: skip
         shouldCleanup = false;
-      } else if (isTTY) {
+      } else if (isTTY && migratedResults.some((m) => !staysInConfig(m.source))) {
         // Interactive: prompt
         const readline = await import('node:readline');
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -5068,7 +5183,7 @@ openclaw
             env: { ...process.env, OPENCLAW_CONFIG_PATH: openclawConfigPath },
           }));
         for (const d of cleanupResult.deleted) {
-          console.log(`  ${green('\u2713')} ${d.description}`);
+          console.log(`  ${aqua('\u2713')} ${d.description}`);
         }
         for (const e of cleanupResult.errors) {
           console.log(`  \u2717 ${e.source}: ${e.error}`);
@@ -5144,7 +5259,7 @@ openclaw
     }
 
     if (!opts.dryRun && result.migrated.length > 0) {
-      console.log('\nCredentials stored securely. You can now remove plaintext tokens from openclaw.json.');
+      console.log('\nCopied into your vault. Leave the tokens of channels in openclaw.json: OpenClaw sends them itself. Telegram can be routed: aquaman move openclaw');
       console.log('Add the migrated services to your aquaman config: services: [...]');
     }
   });
@@ -5153,7 +5268,7 @@ openclaw
 // openclaw status — deep status for the OpenClaw integration.
 openclaw
   .command('status')
-  .description('OpenClaw-specific status (plugin lifecycle, sentinel env vars)')
+  .description('The vault, the proxied services and the request policies. `doctor` checks whether the proxy runs')
   .action(async () => {
     const config = loadConfig();
 
@@ -5207,11 +5322,7 @@ openclaw
     }
 
     // Check for OpenClaw
-    const registry = createServiceRegistry({ configPath: config.services.configPath });
-    const registryServices = registry.getAll().filter(s =>
-      config.credentials.proxiedServices.includes(s.name)
-    );
-    const integration = createOpenClawIntegration(config, registryServices);
+    const integration = createOpenClawIntegration(config);
     const info = await integration.detectOpenClaw();
 
     console.log(`\nOpenClaw: ${info.installed ? `installed (${info.version})` : 'not found'}`);
@@ -5277,10 +5388,31 @@ if (process.argv[2] === 'coder') {
 
 // `aquaman service`: the login item that keeps the daemon running across reboots.
 const serviceCliHelpers: ServiceCliHelpers = {
-  cliPath: __cliFilename, proxyPost, proxyHealthy, proxyPid, readPidFile, removePidFile, isProcessRunning,
+  cliPath: stablePath(__cliFilename), proxyPost, proxyHealthy, proxyPid, readPidFile, removePidFile, isProcessRunning,
 };
 registerServiceCommands(program, serviceCliHelpers);
 registerUnlockCommands(program, proxyPost);
+const keyCliHelpers: KeyCliHelpers = {
+  version: VERSION, proxyPost, proxyPid, loginItemPresent,
+  readLog: async () => {
+    const logger = createAuditLogger({ logDir: loadConfig().audit.logDir, enabled: true, readOnly: true });
+    await logger.initialize();
+    return logger.tail(20_000);
+  },
+  bringUp: async (json, address) => {
+    const result: Record<string, any> = { ok: false, version: VERSION, human_steps: [] as string[] };
+    const finish = (code: number): never => {
+      if (json) printJson(result);
+      process.exit(code);
+    };
+    await bringUp(result, (line) => { if (!json) console.log(line); }, address, json, finish, true);
+    result['ok'] = true;
+    return result;
+  },
+};
+registerKeyCommands(program, keyCliHelpers);
+registerAgentCommands(program, keyCliHelpers);
+registerVaultCommand(program, keyCliHelpers);
 registerPolkitCommands(program);
 
 // Register the `coder` namespace so it shows up in `aquaman --help`.

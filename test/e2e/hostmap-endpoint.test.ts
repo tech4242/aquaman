@@ -8,6 +8,7 @@
  * 4. Custom service defined in services.yaml is routable through proxy
  */
 
+import { runTs } from '../helpers/run-ts.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { CredentialProxy, createCredentialProxy, createServiceRegistry } from 'aquaman-proxy';
 import { MemoryStore } from 'aquaman-core';
@@ -200,15 +201,12 @@ describe('plugin-mode hostMap in startup JSON', () => {
     child = null;
   });
 
-  // Flaky: plugin-mode spawn sometimes exits before producing output
-  it.skip('startup JSON includes hostMap with builtin patterns', async () => {
-    // Even though this test is currently it.skip, isolate the config dir
-    // so re-enabling it doesn't trigger a 1Password biometric prompt for
-    // developers whose ~/.aquaman/config.yaml uses the 1password backend.
+  it('startup JSON includes hostMap with builtin patterns', async () => {
+    // A config of its own: the developer's vault could ask for a fingerprint.
     const { createTempEnv } = await import('../helpers/temp-env.js');
     const isolated = createTempEnv({ withConfig: true });
     const connectionInfo = await new Promise<any>((resolve, reject) => {
-      const proc = spawn('npx', ['tsx', CLI_PATH, 'openclaw', 'plugin-mode'], {
+      const proc = spawn(process.execPath, [...runTs(CLI_PATH), 'openclaw', 'plugin-mode'], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, ...isolated.env },
       });

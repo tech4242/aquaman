@@ -278,9 +278,9 @@ describe('aquaman openclaw setup (cli-hosts coverage)', () => {
 
     it('declining policies writes none; accepting the plugin installs and configures it', async () => {
       fs.mkdirSync(sb.openclawDir);
-      installFakeOpenClaw(sb.bin, { version: '2026.5.12' });
+      installFakeOpenClaw(sb.bin, { version: '2026.9.37' });
       const r = await runCli(sb, ['openclaw', 'setup', '--backend', 'encrypted-file'], {
-        env: { AQUAMAN_OPENCLAW_VERSION: '2026.5.12' },
+        env: { AQUAMAN_OPENCLAW_VERSION: '2026.9.37' },
         answers: [
           ['? Enter your Anthropic API key: ', ''],
           ['? Enter your OpenAI API key (or press Enter to skip): ', 'sk-openai-typed-value'],
@@ -321,7 +321,6 @@ describe('aquaman openclaw setup (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('✓ Loopback listener enabled on http://127.0.0.1:8585 (token-gated, loopback-bound)');
       expect(r.stdout).toContain('✓ SecretRef wiring for anthropic (canonical credential surface)');
       expect(r.stdout).toContain('✓ Model traffic routed through the proxy for anthropic');
-      expect(r.stdout).toContain('Legacy auth-profiles.json placeholder skipped (SecretRef wiring replaces it)');
       expect(r.stdout).toContain('No plugins.allow list in openclaw.json; left it unset');
 
       const oc = sb.readOpenClawJson();

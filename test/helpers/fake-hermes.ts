@@ -1,15 +1,14 @@
 /**
  * A stand-in for the `hermes` program, for tests of `aquaman hermes ...`.
  *
- * It does what the commands aquaman runs do in Hermes 0.23.1, as read in its
- * source and run by hand against a real install: `--version`,
+ * It does what the commands aquaman runs do in Hermes 0.23.1: `--version`,
  * `[-p <profile>] config env-path`, `[-p <profile>] config set KEY VALUE`,
  * which replaces the line in the profile's `.env` or appends one, keeps
  * everything else in the file, and creates the file owner-only, and
- * `[-p <profile>] config get KEY --raw` (run on 0.23.4), which prints the
+ * `[-p <profile>] config get KEY --raw` which prints the
  * value the profile has stored, or the calling environment's variable when it
  * has none, and exits 1 with "Config key not set" when there is neither. An
- * earlier version has no `--raw` (run on 0.19.0: "unrecognized arguments",
+ * earlier version has no `--raw` ("unrecognized arguments",
  * exit 2), and so it is here. Before 0.21.4
  * a name that is not a credential (`*_BASE_URL`, `AQUAMAN_LOOPBACK_URL`) goes
  * to the top of `config.yaml` instead, and so it does here.
@@ -23,12 +22,16 @@ import * as path from 'node:path';
 
 export interface FakeHermesOptions {
   version?: string;
+  /** What `--version` prints for the version, when Hermes does not know it. */
+  says?: string;
   /** `config set` of this key fails the way a managed key does. */
   refuseKey?: string;
   /** `config set` reports success and stores nothing. */
   storeNothing?: boolean;
   /** `config env-path` fails. */
   noEnvPath?: boolean;
+  /** `plugins install` fails, as without a network. */
+  noPlugins?: boolean;
   /** `config get` is not a command of this Hermes. */
   noConfigGet?: boolean;
 }
@@ -41,7 +44,7 @@ const argv = process.argv.slice(2);
 fs.appendFileSync(path.join(path.dirname(__filename), 'hermes-calls.jsonl'), JSON.stringify(argv) + '\n');
 
 if (argv[0] === '--version') {
-  console.log('Hermes Agent v' + opts.version + ' (2026.11.1) · stable');
+  console.log('Hermes Agent v' + (opts.says || opts.version) + ' (2026.11.1) · stable');
   process.exit(0);
 }
 
@@ -133,6 +136,14 @@ if (rest[0] === 'config' && rest[1] === 'set' && rest.length === 4) {
   else lines[at] = key + '=' + value;
   fs.writeFileSync(envPath, lines.join('\n') + '\n', existed ? {} : { mode: 0o600 });
   console.log('✓ Set ' + key + ' in ' + envPath);
+  process.exit(0);
+}
+
+const plugins = path.join(home, 'plugins', 'aquaman');
+if (rest[0] === 'plugins' && rest[1] === 'list') { console.log(fs.existsSync(plugins) ? 'aquaman  enabled' : 'No plugins installed.'); process.exit(0); }
+if (rest[0] === 'plugins' && rest[1] === 'install' && rest[2] === 'aquaman' && rest[3] === '--enable') {
+  if (opts.noPlugins) { console.error('Could not reach the plugin catalog.'); process.exit(1); }
+  fs.mkdirSync(plugins, { recursive: true });
   process.exit(0);
 }
 

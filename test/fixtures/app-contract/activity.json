@@ -1,0 +1,39 @@
+{
+  "v": 1,
+  "entries": [
+    {
+      "id": "d530589b-abba-4ba7-9b0a-fd649cbc4f8f",
+      "at": "2026-12-29T17:24:52.981Z",
+      "caller": "loopback",
+      "service": "anthropic",
+      "kind": "request",
+      "what": "POST /",
+      "status": 403,
+      "result": "blocked",
+      "error": "agent_access_ended: The person using this machine ended this agent's access to their keys. Only they can turn it on again",
+      "sent": false
+    },
+    {
+      "id": "fb30e4e2-e9c4-4423-b737-97b5c798a347",
+      "at": "2026-12-29T17:24:52.682Z",
+      "caller": "operator",
+      "service": "aquaman-proxy",
+      "kind": "change",
+      "what": "OpenClaw's access ended",
+      "status": 200,
+      "result": "ok"
+    },
+    {
+      "id": "c7eee5c9-e06b-401a-ab28-0673028ded37",
+      "at": "2026-12-29T17:24:52.595Z",
+      "caller": "loopback",
+      "service": "anthropic",
+      "kind": "request",
+      "what": "POST /v1/messages",
+      "status": 200,
+      "result": "ok",
+      "sent": true,
+      "to": "api.anthropic.com"
+    }
+  ]
+}

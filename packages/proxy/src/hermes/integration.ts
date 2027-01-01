@@ -16,6 +16,7 @@
 import * as os from 'node:os';
 import { spawn } from 'node:child_process';
 import {
+  HERMES_SUPPORTED_SERVICES,
   generateHermesEnv,
   formatHermesEnvForDisplay,
   formatHermesConfigSetCommands,
@@ -30,12 +31,16 @@ import {
   parseHermesConfigGet,
   type HermesStoredValue,
 } from './config-writer.js';
+import { isOurAddress, isVendorAddress } from '../move/openclaw-routes.js';
 import type { HermesConfig } from '../core/index.js';
 import { helperEnv } from '../core/credentials/vault-cli.js';
 
 export interface HermesInfo {
   installed: boolean;
+  /** `x.y.z`. Not there when Hermes does not know its own version, which it reads with git. */
   version?: string;
+  /** What to call it in a message. */
+  label?: string;
   path?: string;
 }
 
@@ -56,6 +61,8 @@ export interface HermesIntegrationOptions {
  * What became of storing the settings in Hermes.
  *
  * `applied`: Hermes was asked for every setting afterwards and has each one.
+ * `own` names the providers left alone, because Hermes sends their requests to
+ * an address of the person's own (a local model, a gateway).
  * `manual`: nothing was run, and `commands` or `lines` is what a person does
  * instead (`not_installed`: no Hermes program; `old_hermes`: its
  * `config set` would put some settings in `config.yaml`).
@@ -66,7 +73,7 @@ export interface HermesIntegrationOptions {
  * Settings before the failing one are stored.
  */
 export type HermesApplyResult =
-  | { status: 'applied'; envPath: string; set: string[] }
+  | { status: 'applied'; envPath: string; set: string[]; own: string[] }
   | { status: 'manual'; reason: 'not_installed' | 'old_hermes'; envPath: string; version?: string }
   | { status: 'refused'; envPath: string; realKeys: string[] }
   | { status: 'failed'; envPath: string; set: string[]; key?: string; detail: string };
@@ -106,25 +113,29 @@ function runHermes(
  * Parses lines like "Hermes Agent v0.16.0 (2026.6.5)".
  */
 export async function detectHermes(binaryPath = 'hermes'): Promise<HermesInfo> {
-  return new Promise((resolve) => {
-    const proc = spawn(binaryPath, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], env: helperEnv(process.env, 'hermes') });
-    let stdout = '';
+  const { code, stdout } = await runHermes(binaryPath, ['--version'], 20_000);
+  if (code !== 0 || !stdout) return { installed: false };
+  const version = stdout.match(/Hermes(?:\s+Agent)?\s+v?(\d+\.\d+\.\d+)/i)?.[1];
+  return { installed: true, ...(version ? { version } : {}), label: version ? `Hermes ${version}` : 'Hermes (it does not say which version it is)', path: binaryPath };
+}
 
-    proc.stdout?.on('data', (d) => { stdout += d.toString(); });
-    proc.on('error', () => resolve({ installed: false }));
-    proc.on('close', (code) => {
-      if (code === 0 && stdout) {
-        const match = stdout.match(/Hermes(?:\s+Agent)?\s+v?(\d+\.\d+\.\d+)/i);
-        resolve({
-          installed: true,
-          version: match ? match[1] : stdout.trim().split('\n')[0],
-          path: binaryPath,
-        });
-      } else {
-        resolve({ installed: false });
-      }
-    });
-  });
+/**
+ * The settings without those of a provider whose requests Hermes sends to an
+ * address of the person's own: a local model, a gateway. That is theirs.
+ */
+export function withoutOwn(stored: Record<string, HermesStoredValue>, env: Record<string, string>): { own: string[]; env: Record<string, string> } {
+  const own: string[] = [];
+  const left = { ...env };
+  const valueOf = (name: string): string => { const v = stored[name]; return v?.state === 'set' ? v.value : ''; };
+  for (const service of HERMES_SUPPORTED_SERVICES) {
+    const key = `${service.toUpperCase()}_API_KEY`, address = `${service.toUpperCase()}_BASE_URL`;
+    const at = valueOf(address);
+    if (!(address in env) || at === '' || at === env[address] || isVendorAddress(service, at) || isOurAddress(at, valueOf(key))) continue;
+    own.push(service);
+    delete left[key];
+    delete left[address];
+  }
+  return { own, env: left };
 }
 
 export class HermesIntegration {
@@ -187,6 +198,17 @@ export class HermesIntegration {
     return Object.fromEntries(keys.map((k, i) => [k, parseHermesConfigGet(answers[i])]));
   }
 
+  /**
+   * Whether `hermes config set` of this Hermes puts our settings into `.env`.
+   * Told by its version, or, when it does not know that, by whether it
+   * answers `hermes config get <KEY> --raw`, which came with the same release.
+   */
+  async takesSettings(info: HermesInfo): Promise<boolean> {
+    if (info.version) return hermesConfigSetWritesEnv(info.version);
+    const key = 'AQUAMAN_LOOPBACK_URL';
+    return (await this.storedSettings([key]))[key]!.state !== 'unknown';
+  }
+
   /** The `hermes config set` commands that store `env`, for a person to run. */
   commandsForDisplay(env: Record<string, string>, profile?: string): string {
     return formatHermesConfigSetCommands(env, profile);
@@ -209,7 +231,7 @@ export class HermesIntegration {
       return { status: 'manual', reason: 'not_installed', envPath: this.envPath(opts.profile) };
     }
     const envPath = await this.resolveEnvPath(opts.profile);
-    if (!hermesConfigSetWritesEnv(info.version)) {
+    if (!(await this.takesSettings(info))) {
       return { status: 'manual', reason: 'old_hermes', envPath, version: info.version };
     }
     const scrub = (text: string) => {
@@ -223,7 +245,13 @@ export class HermesIntegration {
       const have = stored[key];
       return `\`hermes config get ${key}\` did not answer: ${scrub(have.state === 'unknown' ? have.detail : '')}`;
     };
+    let own: string[] = [];
     if (!opts.replaceKeys) {
+      const names = Object.keys(env).filter((k) => k.endsWith('_API_KEY') || k.endsWith('_BASE_URL')).sort((a, b) => Number(a.endsWith('_URL')) - Number(b.endsWith('_URL')));
+      const have = await this.storedSettings(names, opts.profile);
+      const silent = notAnswered(have, names);
+      if (silent) return { status: 'failed', envPath, set: [], detail: silent };
+      ({ own, env } = withoutOwn(have, env));
       const keyNames = Object.keys(env).filter((k) => k.endsWith('_API_KEY'));
       const stored = await this.storedSettings(keyNames, opts.profile);
       const detail = notAnswered(stored, keyNames);
@@ -254,7 +282,12 @@ export class HermesIntegration {
         detail: `Hermes reported success, but ${absent.join(', ')} ${absent.length === 1 ? 'is' : 'are'} not stored with the value that was set (${envPath})`,
       };
     }
-    return { status: 'applied', envPath, set };
+    return { status: 'applied', envPath, set, own };
+  }
+
+  /** Stores one setting; false when Hermes did not take it. */
+  async setOne(key: string, value: string, profile?: string): Promise<boolean> {
+    return (await runHermes(this.binary(), hermesConfigSetArgs({ [key]: value }, profile)[0]!)).code === 0;
   }
 
   getEnvForDisplay(): string {

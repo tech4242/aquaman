@@ -13,7 +13,8 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as crypto from 'node:crypto';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import type { WrapperConfig } from '../types.js';
+import type { LoopbackConfig, WrapperConfig } from '../types.js';
+import { AGENT_HOSTS, type AgentHost } from '../credentials/agent-access.js';
 
 const DEFAULT_CONFIG_DIR = path.join(os.homedir(), '.aquaman');
 const CONFIG_FILE = 'config.yaml';
@@ -61,6 +62,46 @@ export const LOOPBACK_TOKEN_PREFIX = 'aqm_lb_';
 
 export function generateLoopbackToken(): string {
   return LOOPBACK_TOKEN_PREFIX + crypto.randomBytes(24).toString('hex');
+}
+
+const LOOPBACK_TOKEN = /^aqm_lb_[0-9a-f]{48}$/;
+
+/** The token this agent host presents: its own, or the shared one when it was set up without. */
+export function agentToken(loopback: LoopbackConfig | undefined, host: AgentHost): string | undefined {
+  return loopback?.[`${host}Token`] || loopback?.token;
+}
+
+/** The listener's settings with a token of its own for this agent host, kept if there is one. */
+export function withAgentToken<T extends Partial<LoopbackConfig>>(loopback: T, host: AgentHost): T {
+  return { ...loopback, [`${host}Token`]: loopback[`${host}Token`] || generateLoopbackToken() };
+}
+
+/**
+ * The agent hosts' own tokens as config.yaml has them now, so that a host set
+ * up while the proxy runs is known at once. The file is read again when it
+ * changed. One that is empty or does not parse at the moment (it is being written) leaves
+ * the tokens as they were; anything not made by `generateLoopbackToken` is
+ * not a token.
+ */
+export function agentTokensIn(file: string): () => Partial<Record<AgentHost, string>> {
+  let stamp = '';
+  let known: Partial<Record<AgentHost, string>> = {};
+  return () => {
+    let now: string;
+    try { const s = fs.statSync(file); now = `${s.ino} ${s.size} ${s.mtimeMs}`; } catch { return known; }
+    if (now === stamp) return known;
+    try {
+      const config = parseYaml(fs.readFileSync(file, 'utf-8')) as { loopback?: Record<string, unknown> } | null;
+      if (config === null) return known;
+      const loopback = config.loopback;
+      known = Object.fromEntries(AGENT_HOSTS.flatMap((h) => {
+        const token = loopback?.[`${h}Token`];
+        return typeof token === 'string' && LOOPBACK_TOKEN.test(token) ? [[h, token]] : [];
+      }));
+      stamp = now;
+    } catch { /* read again next time */ }
+    return known;
+  };
 }
 
 /**
@@ -151,6 +192,17 @@ export function loadStoredConfig(): WrapperConfig {
     console.error(`Warning: Failed to load config from ${configPath}, using defaults`);
     return defaultConfig;
   }
+}
+
+/**
+ * The same for a command that writes the file back. One that cannot be read is
+ * the person's to correct: the defaults saved in its place would take their
+ * request policy and declared references away.
+ */
+export function loadConfigToChange(): WrapperConfig {
+  const problem = configFileProblem();
+  if (problem) throw new Error(`${problem}. It was left as it is. Correct the file, or move it away to start from the defaults`);
+  return loadStoredConfig();
 }
 
 /**
@@ -404,6 +456,33 @@ export function ensureConfigDir(): void {
   }
 }
 
+/** Replaces config.yaml in one step: a running proxy reads it at any moment, and half a file has no tokens in it. */
+export function writeConfigText(file: string, text: string): void {
+  let target = file;
+  try { target = fs.realpathSync(file); } catch {
+    // There is none yet, or links to a file that is not there yet: they stay.
+    for (let n = 0; n < 10; n++) {
+      try { target = path.resolve(path.dirname(target), fs.readlinkSync(target)); } catch { break; }
+    }
+  }
+  const temp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    const fd = fs.openSync(temp, 'wx', 0o600);
+    try {
+      // Run as root, the file stays its owner's, whose proxy has to read it. By descriptor: the name is in a folder that owner can change.
+      if (process.getuid?.() === 0) {
+        const of = fs.statSync(fs.existsSync(target) ? target : path.dirname(target));
+        fs.fchownSync(fd, of.uid, of.gid);
+      }
+      fs.writeFileSync(fd, text, 'utf-8');
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(temp, target);
+  } catch (err) {
+    fs.rmSync(temp, { force: true });
+    throw err;
+  }
+}
+
 export function saveConfig(config: WrapperConfig): void {
   ensureConfigDir();
   const configPath = getConfigPath();
@@ -413,5 +492,5 @@ export function saveConfig(config: WrapperConfig): void {
   // command) would leak the password into config.yaml in plaintext.
   const { encryptionPassword: _omit, ...credsToPersist } = config.credentials;
   const sanitized: WrapperConfig = { ...config, credentials: credsToPersist };
-  fs.writeFileSync(configPath, stringifyYaml(sanitized), { encoding: 'utf-8', mode: 0o600 });
+  writeConfigText(configPath, stringifyYaml(sanitized));
 }

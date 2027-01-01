@@ -93,7 +93,7 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
     expect(r.stdout).toContain('✓ Plugin allowed (no plugins.allow trust list');
     expect(r.stdout).toContain('✓ SecretRef wiring active (anthropic, openai)');
     expect(r.stdout).toContain('✓ Model routing through the proxy for anthropic, openai');
-    expect(r.stdout).toContain('✓ Auth profiles not needed (SecretRef wiring replaces the placeholder flow)');
+    expect(r.stdout).not.toContain('Auth profiles');
     expect(r.stdout).toContain('✓ Unmigrated: none (all credentials secured)');
     expect(r.stdout).toContain('All checks passed.');
     expect(r.stdout).not.toContain('✗');
@@ -138,7 +138,7 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       expect(r.code).toBe(1);
       expect(r.stdout).toContain('✓ Proxy running on socket (v0.0.1)');
       expect(r.stdout).toContain(`✗ Version mismatch: CLI v${VERSION} ≠ proxy v0.0.1`);
-      expect(r.stdout).toContain('→ Update: npm install -g aquaman-proxy');
+      expect(r.stdout).toContain('→ Update the older of the two, then run: aquaman start');
     }, T);
 
     it('accepts a proxy that reports no version', async () => {
@@ -272,7 +272,7 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('- OpenClaw not detected (skipping plugin checks)');
       expect(r.stdout).not.toContain('Plugin');
       expect(r.stdout).not.toContain('Unmigrated');
-      expect(r.stdout).toContain('→ Install plugin first: aquaman setup');
+      expect(r.stdout).toContain('→ Install plugin first: aquaman openclaw setup');
     }, T);
 
     it('detects OpenClaw from its state dir alone', async () => {
@@ -283,7 +283,6 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('✓ OpenClaw detected (state dir found)');
       expect(r.stdout).toContain('✗ Plugin not installed');
       expect(r.stdout).toContain('✗ openclaw.json not found');
-      expect(r.stdout).toContain('✗ Auth profiles missing');
     }, T);
 
     it('still counts OpenClaw as installed when its --version fails', async () => {
@@ -305,7 +304,7 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('✓ Plugin installed v0.14.0');
       expect(r.stdout).toContain('→ Plugin source OpenClaw 2026.11+ reports "can\'t verify where this plugin came from"');
       expect(r.stdout).toContain(`✗ Version mismatch: CLI v${VERSION} ≠ plugin v0.14.0`);
-      expect(r.stdout).toContain('→ Update: openclaw plugins install aquaman-plugin');
+      expect(r.stdout).toContain('→ Update: openclaw plugins install clawhub:@tech4242/aquaman-plugin');
     }, T);
 
     it('says nothing about provenance below 2026.11, and reads no version from a plugin without package.json', async () => {
@@ -462,43 +461,22 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       expect(r.stdout).toContain('✗ Auth profiles legacy auth-profiles.json blocks anthropic/openai on 2026.9.37 (AUTH_PROFILE_MIGRATION_REQUIRED)');
       expect(r.stdout).toContain('→ First: aquaman openclaw setup   (wires the SecretRef provider that replaces it)');
       expect(r.stdout).toContain('→ Then run once: openclaw doctor --fix');
-      expect(r.stdout).toContain('→ SecretRef wiring available on this OpenClaw — run: aquaman openclaw setup');
+      expect(r.stdout).toContain('✗ SecretRef wiring missing: ');
     }, T);
 
-    it('2026.6.5-2026.7.x without SecretRef wiring: JSON present fails, SQLite passes, neither fails', async () => {
-      sb.writeConfig(baseConfig(sb));
-      installPlugin(sb);
-      sb.writeOpenClawJson({ plugins: { entries: { 'aquaman-plugin': PLUGIN_ENTRY } } });
-      const env = { AQUAMAN_OPENCLAW_VERSION: '2026.7.33' };
-
-      const neither = await doctor(env);
-      expect(neither.stdout).toContain('✗ Auth profiles missing: no credential wiring for OpenClaw 2026.7.33');
-      expect(neither.stdout).toContain('→ Run: aquaman openclaw setup   (wires the SecretRef provider; the plugin no longer writes auth-profiles.json here)');
-
-      writeAuthProfiles(sb, 'openclaw-agent.sqlite');
-      const sqlite = await doctor(env);
-      expect(sqlite.stdout).toContain('✓ Auth profiles (SQLite store present; OpenClaw ≥ 2026.6.5)');
-
-      writeAuthProfiles(sb);
-      const json = await doctor(env);
-      expect(json.code).toBe(1);
-      expect(json.stdout).toContain('✗ Auth profiles JSON present but 2026.7.33 reads from SQLite');
-      expect(json.stdout).toContain('→ Import the placeholder once: openclaw doctor --fix  (backs up openclaw.json first)');
-    }, T);
-
-    it('below 2026.6.5 the JSON file is the working surface', async () => {
+    it('before 2026.8.1 the file does nothing, and is named as something to delete', async () => {
       sb.writeConfig(baseConfig(sb));
       installPlugin(sb);
       sb.writeOpenClawJson({ plugins: { entries: { 'aquaman-plugin': PLUGIN_ENTRY } } });
       writeAuthProfiles(sb);
-      const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.5.12' });
-      expect(r.stdout).toContain('✓ Auth profiles exist');
-      expect(r.stdout).not.toContain('SecretRef');
+      const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.7.33' });
+      expect(r.stdout).toContain('• Auth profiles the auth-profiles.json an older aquaman-plugin wrote does nothing and may be deleted');
+      expect(r.stdout).not.toContain('AUTH_PROFILE_MIGRATION_REQUIRED');
     }, T);
   });
 
   describe('plaintext credentials left in OpenClaw', () => {
-    const PLAINTEXT = { channels: { telegram: { accounts: { mybot: { botToken: '123456:PLAINTEXT-BOT-TOKEN' } } } } };
+    const PLAINTEXT = { channels: { telegram: { botToken: '123456:PLAINTEXT-BOT-TOKEN' } } };
     const writeCredFile = () => {
       const dir = path.join(sb.openclawDir, 'credentials');
       fs.mkdirSync(dir, { recursive: true });
@@ -521,10 +499,10 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       writeCredFile();
       const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
       expect(r.code).toBe(1);
-      expect(r.stdout).toContain('✗ Unmigrated: 3 plaintext credentials exposed in OpenClaw config');
+      expect(r.stdout).toContain('✗ Unmigrated: 2 plaintext credentials exposed in OpenClaw config');
       expect(r.stdout).toContain('notion-skill/api_token ← openclaw.json');
       expect(r.all).not.toContain('ntn_plaintext_plugin_token');
-      expect(r.stdout).toContain('telegram/bot_token ← openclaw.json');
+      expect(r.stdout).toContain('✗ Channel token in openclaw.json: telegram/bot_token\n    → Run: aquaman move openclaw');
       expect(r.stdout).toContain('xai/api_key ← credentials/xai.json');
       expect(r.stdout).toContain('→ Run: aquaman openclaw migrate --auto');
       expect(r.stdout).not.toContain('Cleanup needed');
@@ -541,8 +519,8 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       writeCredFile();
       const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
       expect(r.code).toBe(1);
-      expect(r.stdout).toContain('✗ Cleanup needed: 2 plaintext sources remain after migration');
-      expect(r.stdout).toContain('→ Remove plaintext sources listed above (credentials are already in secure store)');
+      expect(r.stdout).toContain('✗ Cleanup needed: 1 plaintext sources remain after migration');
+      expect(r.stdout).toContain('→ Run: aquaman openclaw migrate --auto --cleanup');
       expect(r.stdout).not.toContain('✗ Unmigrated');
     }, T);
 
@@ -550,10 +528,26 @@ describe('aquaman openclaw doctor (cli-hosts coverage)', () => {
       sb.writeConfig(['credentials:', '  backend: keeper', '  proxiedServices:', '    - anthropic']);
       installPlugin(sb);
       sb.writeOpenClawJson(wired(PLAINTEXT));
+      writeCredFile();
       const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
       expect(r.code).toBe(1);
       expect(r.stdout).toContain('✗ Backend not accessible');
       expect(r.stdout).toContain('✗ Unmigrated: 1 plaintext credentials exposed in OpenClaw config');
+    }, T);
+
+    it('never asks for the token of a channel OpenClaw has to send itself, and fails on a placeholder in its place', async () => {
+      sb.writeConfig(baseConfig(sb));
+      await addCredential(sb, 'slack', 'bot_token', 'xoxb-in-the-vault');
+      installPlugin(sb);
+      sb.writeOpenClawJson(wired({ channels: { slack: { botToken: 'xoxb-in-the-file' }, telegram: { accounts: { a: { botToken: '1:two-accounts' } } } } }));
+      const r = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
+      expect(r.stdout).toContain('• Used by OpenClaw itself: telegram/bot_token, slack/bot_token. These stay in openclaw.json');
+      expect(r.stdout).not.toMatch(/Unmigrated|Cleanup needed|Channel token|migrate --auto/);
+
+      sb.writeOpenClawJson(wired({ channels: { slack: { botToken: 'aquaman-proxy-managed' } } }));
+      const broken = await doctor({ AQUAMAN_OPENCLAW_VERSION: '2026.9.37' });
+      expect(broken.stdout).toContain('✗ Placeholder instead of a token: channels.slack.botToken');
+      expect(broken.code).toBe(1);
     }, T);
   });
 });

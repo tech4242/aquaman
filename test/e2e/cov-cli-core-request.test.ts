@@ -124,6 +124,16 @@ describe('cli-core: aquaman request', () => {
     const text = await sb.run(args);
     expect(text.code).toBe(0);
     expect(text.stdout).toContain('Bound to STRIPE_SECRET_KEY for this project, through the proxy');
+    expect(text.stdout).not.toContain('broker revoke');
+  }, T * 2);
+
+  it('--via-proxy for a credential that was allowed directly before says that this still holds, and how to end it', async () => {
+    sb.writeConfig(`${LOOPBACK_CONFIG}broker:\n  allowedRefs:\n    - aquaman://stripe/secret_key\n`);
+    registerProject();
+    await answer(200, { status: 'ready', ref: 'aquaman://stripe/secret_key' });
+    const args = ['request', 'aquaman://stripe/secret_key', '--env', 'STRIPE_SECRET_KEY', '--via-proxy', 'STRIPE_API_BASE'];
+    expect(JSON.parse((await sb.run([...args, '--json'])).stdout)).toMatchObject({ status: 'ready', also_direct: true });
+    expect((await sb.run(args)).stdout).toContain('To end it: aquaman broker revoke aquaman://stripe/secret_key, then this command again');
   }, T * 2);
 
   it('declined: exit 2, on stderr, with the reason and no command that would finish what the person refused', async () => {

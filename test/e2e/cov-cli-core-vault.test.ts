@@ -85,11 +85,11 @@ describe('cli-core: credentials, services, broker and audit commands', () => {
 
       const list = await sb.run(['credentials', 'list'], { env: { AQUAMAN_BACKEND: 'vault' } });
       expect(list.code).toBe(1);
-      expect(list.stderr).toContain('Credential store not available.');
+      expect(list.stderr).toContain('vaultAddress required');
 
       const del = await sb.run(['credentials', 'delete', 'github', 'token'], { env: { AQUAMAN_BACKEND: 'vault' } });
       expect(del.code).toBe(1);
-      expect(del.stderr).toContain('Credential store not available.');
+      expect(del.stderr).toContain('vaultAddress required');
       expect(del.stdout).not.toContain('Credential deleted');
     }, T * 2);
 
