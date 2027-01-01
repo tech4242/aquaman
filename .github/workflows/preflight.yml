@@ -8,7 +8,8 @@ name: Release Preflight
 # packages. Unpublishing npm packages is heavily restricted, so a half-done
 # release is expensive. Checking first is cheap.
 #
-# Nothing here uploads an artifact, creates a tag, or mutates a registry.
+# Nothing here publishes an artifact, creates a tag, or mutates a registry. The
+# Mac app is sent to Apple's notary service, which checks it and lists it nowhere.
 #
 # THIS REPOSITORY IS PUBLIC, so Actions logs are world-readable. Never print
 # raw output from an authenticated command: it can carry token prefixes, ids
@@ -87,7 +88,7 @@ jobs:
           echo "- **ClawHub**: ${out}" >> "$GITHUB_STEP_SUMMARY"
 
   mac-app:
-    name: Mac app (certificate and notary key)
+    name: Mac app (sign and notarize, not attached)
     runs-on: macos-latest
     environment: release
     steps:
@@ -113,6 +114,15 @@ jobs:
             exit 1
           fi
           echo "- **Mac app**: notary key accepted" >> "$GITHUB_STEP_SUMMARY"
+      # The same script as in the release. Apple can take long over the first app
+      # of an account or refuse it, and npm would have the version by then.
+      - name: The app is built, signed, notarized and opens
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          apps/macos/release.sh
+          echo "- **Mac app**: signed, notarized and accepted by Gatekeeper" >> "$GITHUB_STEP_SUMMARY"
       - name: Remove the certificate
         if: always()
         run: apps/macos/signing.sh down "$RUNNER_TEMP/signing"
